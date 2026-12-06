@@ -1,0 +1,334 @@
+"""주장 조작: claim add, claim 보기, premise, accept, reject, verify, claim link.
+
+함수는 출력하지 않고 결과를 dict로 돌려준다. 장부에 쓰는 것은 모두 `ledger.store`를 거친다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from .. import jsonl
+from ..ingest import shape
+from ..ingest.normalize import NORM_VERSION
+from ..ingest.shape import LocError
+from ..ledger import deps, store, verify
+from ..ledger.schema import (
+    ClaimKind,
+    Ctx,
+    LedgerView,
+    MarkBy,
+    MarkKind,
+    Relation,
+    UNVERIFIED_KINDS,
+    Mark,
+    is_claim_id,
+    parse_claim,
+    split_valid,
+)
+from ..workspace import Workspace
+
+
+def _outcome(result: store.Appended | store.Rejected) -> dict[str, Any]:
+    if isinstance(result, store.Appended):
+        return {"ok": True, "claim": result.claim, "review_marked": result.review_marked}
+    return {"ok": False, "reason": result.reason, "detail": result.detail}
+
+
+def claim_add(
+    ws: Workspace,
+    *,
+    loc: str,
+    speaker: str | None,
+    nature: str | None,
+    node: str | None = None,
+    item: str | None = None,
+    subject: str | None = None,
+    period: str | None = None,
+    supersedes: str | None = None,
+) -> dict[str, Any]:
+    """손으로 위치를 주어 사실을 적는다. 인용은 코드가 원문에서 자른다."""
+    request = {"kind": ClaimKind.FACT.value, "loc": loc, "speaker": speaker, "nature": nature, "item": item,
+               "subject": subject, "period": period, "supersedes": supersedes}
+    # item은 사용자가 쓴 글일 수 있다. 표시는 지금의 전송 모드가 정한다.
+    return _outcome(store.append(ws, request, Ctx(node_id=node, mode=ws.settings.mode)))
+
+
+def _summary(c: dict[str, Any] | None) -> dict[str, Any] | None:
+    if c is None:
+        return None
+    out = {k: c.get(k) for k in ("claim_id", "kind", "item", "label", "assumed", "published_date")}
+    if c.get("kind") == ClaimKind.FACT:
+        out.update({"quote": c.get("quote"), "loc": c.get("loc")})
+    elif c.get("kind") in (ClaimKind.PREMISE, ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
+        out["text"] = c.get("text")
+    return out
+
+
+def claim_show(ws: Workspace, claim_id: str, *, tree: bool = False) -> dict[str, Any]:
+    view = store.view(ws)
+    claim = view.get(claim_id)
+    if claim is None:
+        raise ValueError(f"없는 주장이다: {claim_id}")
+    out: dict[str, Any] = {
+        "claim": claim,
+        "current": view.is_current(claim_id),
+        "superseded_by": view.superseded_by.get(claim_id, []),
+        "supersedes": claim.get("supersedes"),
+        "marks": view.marks_of(claim_id).as_dict(),
+    }
+    if claim.get("about"):
+        out["about"] = _summary(view.get(claim["about"]))
+    if tree:
+        out["tree"] = deps.tree(ws, claim_id, view)
+    return out
+
+
+def _canonical(value: str, what: str) -> str:
+    """사용자가 친 수에서 쉼표와 앞뒤 공백을 뺀다. 나머지 표기는 schema가 확인한다."""
+    v = value.strip().replace(",", "")
+    if not v:
+        raise ValueError(f"{what}이 비었다")
+    return v
+
+
+def _none_or(value: str | None) -> str | None:
+    return None if value is not None and value.lower() == "none" else value
+
+
+def premise(
+    ws: Workspace,
+    text: str,
+    *,
+    about: str | None = None,
+    value: str | None = None,
+    like: str | None = None,
+    unit: str | None = None,
+    scale: str | None = None,
+    currency: str | None = None,
+    basis: str | None = None,
+    period: str | None = None,
+) -> dict[str, Any]:
+    """사용자 전제를 적는다. 표시는 지금의 전송 모드가 정한다."""
+    attrs = {"unit": unit, "scale": scale, "currency": currency, "basis": basis, "period": period}
+    given = {k: v for k, v in attrs.items() if v is not None}
+    if value is None and (like is not None or given):
+        raise ValueError("--like와 속성 인자는 --value와 함께만 준다")
+    if like is not None and given:
+        raise ValueError("--like와 속성 인자(--unit --scale --currency --basis --period)는 함께 주지 않는다")
+    num = None
+    if value is not None:
+        # 속성은 --like가 가리킨 주장에서 ledger가 복사한다(그 주장의 표시도 물려받는다). 미정: U28.
+        num = {"value": _canonical(value, "--value")}
+        num.update({k: (_none_or(v) if k in ("currency", "basis") else v) for k, v in given.items()})
+        if "scale" in num:
+            num["scale"] = _canonical(num["scale"], "--scale")
+    request = {"kind": ClaimKind.PREMISE.value, "text": text, "num": num, "about": about, "like": like}
+    out = _outcome(store.append(ws, request, Ctx(mode=ws.settings.mode)))
+    if about is not None:
+        out["about"] = _summary(store.get(ws, about))
+    return out
+
+
+def _judgeable(ws: Workspace, claim_id: str) -> dict[str, Any]:
+    v = LedgerView(store.load(ws))
+    claim = v.get(claim_id)
+    if claim is None:
+        raise ValueError(f"없는 주장이다: {claim_id}")
+    if claim.get("kind") not in store.JUDGEABLE:
+        raise ValueError(f"받아들이기와 기각은 추정과 제안에만 쓴다. {claim_id}는 {claim.get('kind')}다")
+    if not v.is_current(claim_id):
+        raise ValueError(f"{claim_id}는 현재 판이 아니다. {', '.join(v.superseded_by.get(claim_id, []))}를 판단한다")
+    return claim
+
+
+def accept(ws: Workspace, claim_id: str, reason: str | None = None) -> dict[str, Any]:
+    _judgeable(ws, claim_id)
+    mark = store.add_mark(ws, claim_id, MarkKind.ACCEPTED, by=MarkBy.USER, reason=reason or None)
+    return {"claim_id": claim_id, "mark": mark}
+
+
+def reject(ws: Workspace, claim_id: str, reason: str) -> dict[str, Any]:
+    """기각한다. 그 추정에 기대 보고에서 빠질 제안의 목록을 함께 낸다."""
+    claim = _judgeable(ws, claim_id)
+    mark = store.add_mark(ws, claim_id, MarkKind.REJECTED, by=MarkBy.USER, reason=reason)
+    dropped = []
+    if claim.get("kind") == ClaimKind.ESTIMATE:
+        dropped = [_summary(c) for c in store.current(ws)
+                   if c.get("kind") == ClaimKind.PROPOSAL and claim_id in (c.get("based_on") or [])]
+    return {"claim_id": claim_id, "mark": mark, "dropped_proposals": dropped}
+
+
+def link(ws: Workspace, a: str, b: str, relation: str) -> dict[str, Any]:
+    """전제와 같은 내용의 사실을 잇는다. 전제 줄은 고치지 않는다."""
+    rel = Relation(relation)
+    if rel not in (Relation.SUPPORTS, Relation.CONTRADICTS):
+        raise ValueError("전제와 사실은 supports 또는 contradicts로 잇는다")
+    v = LedgerView(store.load(ws))
+    pa, fb = v.get(a), v.get(b)
+    if pa is None or pa.get("kind") != ClaimKind.PREMISE:
+        raise ValueError(f"첫 번째는 사용자 전제의 번호다: {a}")
+    if fb is None or fb.get("kind") != ClaimKind.FACT:
+        raise ValueError(f"두 번째는 사실의 번호다: {b}")
+    mark = store.add_mark(ws, a, MarkKind.LINK, by=MarkBy.USER, link_to=b, relation=rel)
+    return {"mark": mark, "premise": _summary(pa), "fact": _summary(fb)}
+
+
+# ---------------------------------------------------------------- 다시 확인
+
+
+def _text_sha(ws: Workspace, doc_id: str) -> str:
+    texts = [shape.load_text(ws, doc_id, s["section_id"]) for s in shape.list_sections(ws, doc_id)]
+    return hashlib.sha256("\n".join(texts).encode("utf-8")).hexdigest()
+
+
+def _doc_warnings(ws: Workspace) -> list[str]:
+    out = []
+    for doc_id in ws.doc_ids():
+        try:
+            meta = shape.load_meta(ws, doc_id)
+        except Exception as e:  # noqa: BLE001 - 문서 하나가 망가져도 점검은 이어 간다
+            out.append(f"{doc_id}: 문서 정보를 읽지 못했다: {type(e).__name__}: {_first_line(e)}")
+            continue
+        if not isinstance(meta, dict):
+            out.append(f"{doc_id}: 문서 정보가 객체가 아니다")
+            continue
+        if meta.get("norm_version") != NORM_VERSION:
+            out.append(f"{doc_id}: norm_version {meta.get('norm_version')}이 코드의 {NORM_VERSION}과 다르다. "
+                       "첫 버전은 다시 적재하지 않는다")
+        try:
+            if meta.get("text_sha256") and _text_sha(ws, doc_id) != meta["text_sha256"]:
+                out.append(f"{doc_id}: 정규화 텍스트가 적재 때와 다르다(text_sha256)")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{doc_id}: 정규화 텍스트를 읽지 못했다: {type(e).__name__}: {_first_line(e)}")
+    return out
+
+
+def _structure(claims: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """식별자 중복, 없는 대체 대상, 뒤에 적힌 주장을 가리키는 deps."""
+    problems: dict[str, list[str]] = {}
+    seen: dict[str, dict[str, Any]] = {}
+    replaced: dict[str, str] = {}
+    for c in claims:
+        cid = c.get("claim_id")
+        p = problems.setdefault(cid, [])
+        if cid in seen:
+            p.append("structure: 같은 주장 번호가 두 줄에 있다")
+        old = c.get("supersedes")
+        if old:
+            if old not in seen:
+                p.append(f"structure: 대체 대상 {old}가 이 줄보다 앞에 없다")
+            elif seen[old].get("kind") != c.get("kind"):
+                p.append(f"structure: 대체 대상 {old}의 종류가 다르다")
+            if old in replaced:
+                p.append(f"structure: {old}를 {replaced[old]}도 대체했다")
+            replaced[old] = cid
+        for d in c.get("deps") or []:
+            if d not in seen:
+                p.append(f"structure: deps의 {d}가 이 줄보다 앞에 없다")
+        if old and old in (c.get("deps") or []):
+            p.append(f"structure: 대체하는 {old}에 기대기도 한다")
+        seen.setdefault(cid, c)
+    return problems
+
+
+def verify_all(ws: Workspace) -> dict[str, Any]:
+    """장부의 모든 줄을 다시 확인한다. 파일을 고치지 않는다.
+
+    읽지 못한 줄, 모양이 틀린 줄, 확인 중의 예상 밖 오류도 그 줄의 실패로 적고 다음 줄로 간다.
+    """
+    raw_claims, skipped_claims = jsonl.read_checked(ws.claims_file)
+    raw_marks, skipped_marks = jsonl.read_checked(ws.marks_file)
+    lines: list[dict[str, Any]] = []
+    for name, skipped in (("claims.jsonl", skipped_claims), ("marks.jsonl", skipped_marks)):
+        for line_no, why in skipped:
+            where = f"{line_no}번째 줄" if line_no else "파일"
+            lines.append({"claim_id": None, "ok": False, "problems": [f"unreadable: {name}의 {where}을 읽지 못했다({why})"]})
+    # 모양이 틀린 줄은 짚고, 사슬과 구조의 확인에서는 뺀다(한 줄 때문에 전체 확인이 멈추지 않게)
+    claims, bad_claims = split_valid(raw_claims, parse_claim)
+    for _, r, why in bad_claims:
+        cid = r.get("claim_id") if isinstance(r, dict) and isinstance(r.get("claim_id"), str) else None
+        lines.append({"claim_id": cid, "ok": False, "problems": [f"schema: {why}"]})
+    marks, bad_marks = split_valid(raw_marks, Mark)
+    for _, r, why in bad_marks:
+        mid = r.get("mark_id") if isinstance(r, dict) else None
+        lines.append({"claim_id": None, "ok": False, "problems": [f"mark: {mid or '번호 없는 줄'}의 모양이 틀렸다: {why}"]})
+    known = {c["claim_id"]: c for c in claims}
+    seen_marks: set[str] = set()
+    for m in marks:
+        if m["mark_id"] in seen_marks:
+            lines.append({"claim_id": None, "ok": False, "problems": [f"mark: {m['mark_id']}가 두 줄에 있다"]})
+        seen_marks.add(m["mark_id"])
+        for ref in (m["target"], m.get("link_to"), m.get("cause")):
+            if ref and is_claim_id(ref) and ref not in known:
+                lines.append({"claim_id": None, "ok": False,
+                              "problems": [f"mark: {m['mark_id']}가 가리키는 {ref}가 장부에 없다"]})
+        target = known.get(m["target"])
+        if m["mark"] in (MarkKind.ACCEPTED, MarkKind.REJECTED) and target and target.get("kind") not in store.JUDGEABLE:
+            lines.append({"claim_id": None, "ok": False,
+                          "problems": [f"mark: {m['mark_id']}가 판단을 붙인 {m['target']}는 {target.get('kind')}다"]})
+    full = LedgerView(claims, marks)
+    calls = verify.load_calls(ws)
+    structure = _structure(claims)
+    recomputer = deps.Recomputer(ws, full)
+    metas: dict[str, dict] = {}
+
+    def meta_of(doc_id: str) -> dict:
+        if doc_id not in metas:
+            metas[doc_id] = shape.load_meta(ws, doc_id)
+        return metas[doc_id]
+
+    for i, c in enumerate(claims):
+        cid = c.get("claim_id")
+        problems = list(structure.get(cid, []))
+        try:
+            _check_line(ws, c, i, full, calls, recomputer, meta_of, problems)
+        except Exception as e:  # noqa: BLE001 - 점검은 한 줄의 오류로 멈추지 않는다
+            problems.append(f"crash: {type(e).__name__}: {_first_line(e)}")
+        lines.append({"claim_id": cid, "ok": not problems, "problems": problems})
+    return {
+        "ok": all(x["ok"] for x in lines),
+        "lines": lines,
+        "warnings": _doc_warnings(ws),
+        "claims": len(claims),
+    }
+
+
+def _first_line(e: BaseException) -> str:
+    return (str(e).strip().splitlines() or [""])[0]
+
+
+def _check_line(ws: Workspace, c: dict[str, Any], i: int, full: LedgerView, calls: dict, recomputer: Any,
+                meta_of: Any, problems: list[str]) -> None:
+    kind = ClaimKind(c["kind"])
+    if kind in UNVERIFIED_KINDS:
+        problems.append(f"unchecked: {kind} 주장의 확인은 아직 없다")
+    else:
+        try:
+            req = verify.request_from_claim(c)
+            refs = verify.Refs(full.prefix(i), calls)
+            result = verify.check(ws, req, Ctx(mode="external"), refs, recheck=True)
+            if isinstance(result, verify.Failed):
+                problems.append(f"{result.reason}: {result.detail}")
+            else:
+                for k, v in result.fields.items():
+                    if c.get(k) != v:
+                        problems.append(f"stored_mismatch: {k}는 {c.get(k)!r}로 적혔지만 다시 확인하면 {v!r}다")
+        except (ValueError, LocError) as e:
+            problems.append(f"schema: {_first_line(e)}")
+    try:
+        want_deps = deps.extract_deps(kind, c)
+        if c.get("deps") != want_deps:
+            problems.append(f"deps: {c.get('deps')}로 적혔지만 다시 뽑으면 {want_deps}다")
+        label, assumed = deps.recompute_flags(ws, c, full, recomputer)
+        if c.get("label") != label:
+            problems.append(f"label: {c.get('label')}로 적혔지만 다시 계산하면 {label}다")
+        if c.get("assumed") != assumed:
+            problems.append(f"assumed: {c.get('assumed')}로 적혔지만 다시 계산하면 {assumed}다")
+        date = deps.recompute_dates(c, full, meta_of)
+        if c.get("published_date") != date:
+            problems.append(f"published_date: {c.get('published_date')}로 적혔지만 다시 계산하면 {date}다")
+    except deps.StepNotFound as e:
+        problems.append(f"label: {e}")
+    except (ValueError, LocError, KeyError) as e:
+        problems.append(f"chain: {_first_line(e)}")

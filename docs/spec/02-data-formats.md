@@ -7,7 +7,7 @@
 - JSONL은 UTF-8, 한 줄에 객체 하나다. **추가만 한다.** 고칠 때는 새 줄을 추가한다.
 - 고치는 방식은 둘이다. 주장, 개체, 관계는 새 식별자의 줄이 `supersedes`로 이전 줄을 가리킨다. 마디, 승인 대기는 같은 식별자로 새 줄을 추가하고 마지막 줄이 현재다. 현재 상태는 항상 파일을 접어서 구한다.
 - 주장의 **현재 판**은 어떤 줄의 `supersedes`에도 나오지 않는 줄이다.
-- 날짜는 `YYYY-MM-DD`, 시각은 UTC ISO 8601이다. 모든 줄은 `at`(쓴 시각)을 가진다.
+- 날짜는 `YYYY-MM-DD`, 시각은 UTC ISO 8601이다. 모든 줄은 `at`(쓴 시각)을 가진다. `at`은 마이크로초까지 적고(`2026-12-06T04:00:00.000000Z`) 한 프로세스 안에서 늘 앞의 줄보다 뒤다. 장부의 줄(주장, 탈락, 표시)은 장부 잠금 안에서 시각을 찍으므로 시각의 앞뒤가 쓴 순서다.
 - 기간은 `YYYY`, `YYYYHn`, `YYYYQn`, `YYYY-MM-DD`(시점), `YYYY-MM-DD/YYYY-MM-DD`(구간) 중 하나다.
 - 수는 JSON 문자열로 적은 십진수다(예: `"1234.5"`). 코드는 Decimal로 읽는다.
 - 확인하지 못한 값은 `"unknown"`, 해당 없는 값은 `null`이다. 코드는 `unknown`을 추측으로 채우지 않는다.
@@ -394,10 +394,10 @@ api_key_env = "TELE_DART_KEY"
 
 **premise** (사용자 전제)
 ```json
-{"text": "A사는 내년에 설비 투자를 줄인다고 들었다", "num": null, "about": "c000031", "given_by": "user"}
+{"text": "A사는 내년에 설비 투자를 줄인다고 들었다", "num": null, "about": "c000031", "like": null, "given_by": "user"}
 ```
-- 확인하지 않는다. `label`은 적은 때의 전송 모드가 정한다(`external`이면 `public`, `local`이면 `internal`). `about`이 `internal` 주장을 가리키면 `internal`이다. `about`은 반박하는 주장의 번호 또는 `null`이다.
-- 수치인 전제의 `num`은 사실의 `num`과 같은 필드를 가진다. `src`는 모두 `null`이고 속성은 사용자가 준 값(`--like`로 가리킨 주장의 것, 또는 속성 인자)이다. 주지 않은 속성은 `unknown`이고, 그런 전제는 계산의 입력이 될 수 없다(03의 U28).
+- 글은 확인하지 않는다. `label`은 적은 때의 전송 모드가 정한다(`external`이면 `public`, `local`이면 `internal`). `about`이나 `like`가 `internal` 주장을 가리키면 `internal`이다. `about`은 반박하는 주장의 번호 또는 `null`이다. `like`는 속성을 복사한 수치 주장의 번호 또는 `null`이다. `deps`는 `[like]`(없으면 빈 목록)이다. `about`은 반박 대상이라 `deps`에 넣지 않는다.
+- 수치인 전제의 `num`은 사실의 `num`과 같은 필드를 가진다. `src`는 모두 `null`이고 속성은 사용자가 준 값(`--like`로 가리킨 주장의 것, 또는 속성 인자)이다. `like`가 있으면 코드가 그 주장(현재 판의 수치 주장이어야 한다. 아니면 `ref_missing`, `ref_not_current`)에서 속성을 복사하고, 속성 인자를 함께 받지 않는다. 주지 않은 속성은 `unknown`이고, 그런 전제는 계산의 입력이 될 수 없다(03의 U28).
 - 전제를 적으면 코드가 그 전제를 `basis_claims`로 가진 `locate` 마디(`origin: user`)를 만들어 근거를 찾게 한다.
 - 같은 내용의 원문을 찾으면 사실을 새로 적고 `marks.jsonl`의 `link`로 잇는다. 전제 줄은 고치지 않는다. 수치 전제와 대상, 항목, 기간, 기준이 같은 수치 사실은 코드가 값을 견줘 `supports`나 `contradicts`로 잇는다. 그 밖에는 사용자가 `tele claim link`로 잇는다(03의 U35).
 
@@ -406,7 +406,7 @@ api_key_env = "TELE_DART_KEY"
 | 표시 | 규칙 |
 |---|---|
 | `label` | 문서 → 문장과 칸 → 주장 → 관계, 마디, 보고 문장으로 물려받는다. 하나라도 `internal`이면 `internal` |
-| `label`(사용자의 글) | 사용자가 입력한 글(계기, 전제, `say`와 `ask`의 글, 손으로 만든 마디의 질문)은 입력한 때의 `mode`가 `external`이면 `public`, `local`이면 `internal`이다. 줄에 적힌 뒤에는 모드를 바꿔도 달라지지 않는다. `NOTES.md`는 항상 `internal`이다 |
+| `label`(사용자의 글) | 사용자가 입력한 글(계기, 전제, `say`와 `ask`의 글, 손으로 만든 마디의 질문)은 입력한 때의 `mode`가 `external`이면 `public`, `local`이면 `internal`이다. 줄에 적힌 뒤에는 모드를 바꿔도 달라지지 않는다. `NOTES.md`는 항상 `internal`이다. 손으로 적은 사실(`tele claim add`)에 사용자가 `item`을 주면 그 글도 사용자의 글이라 입력한 때의 모드의 표시를 합친다 |
 | `label`(모델의 글) | 모델이 글을 쓰는 요청(추정, 제안, 마디, 개체)의 `label`은 그 걸음 묶음의 표시(`step.label`)와 근거·`deps`의 표시를 합친 값이다. 가림 보기로 부른 호출의 `step.label`은 `public`이다. `NOTES.md`를 붙인 호출의 `step.label`은 `internal`이다. 사실과 대응은 글자를 코드가 자르므로 근거와 `deps`만 본다. 계산은 근거와 `deps`에 더해 붙은 마디의 `label`(`item`이 마디 질문에서 온다)과 `step.label`(`expr`의 입력 이름을 모델이 쓴다)을 합친다. 다시 돌린 계산은 대체하는 줄의 표시도 합친다. 부재는 `deps`에 더해 `calls`가 가리키는 호출의 `query_label`(`scope_text`에 검색어 원문이 든다)과 붙은 마디의 `label`을 합친다. `not_separable`의 확인 질문도 그 부재의 표시를 가진다. 손으로 적은 줄은 묶음이 없다. `tele verify`는 실행 기록의 `step.label`, `calls.jsonl`의 `query_label`, 주장을 쓴 시각의 마디 줄로 다시 계산한다 |
 | `assumed` | 계산의 입력에 추정, 사용자 전제, 성격이 `plan`·`outlook`·`report`인 사실, `assumed`인 계산이 하나라도 있으면 `true`. 추정과 제안은 항상 `true`. 사실, 대응, 부재는 `false` |
 | 대체 | 새 줄이 `supersedes`로 들어오면 `deps.py`가 그 주장에 기댄 현재 판을 따라간다. 계산은 입력을 새 판으로 바꿔 다시 돌려 새 줄을 쓴다. 대응, 추정, 제안에는 `review_needed`를 붙인다 |
