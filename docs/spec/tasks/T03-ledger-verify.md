@@ -42,7 +42,7 @@
    - 탈락한 요청을 다른 종류로 바꿔 넣지 않는다.
 4. `deps.py`
    - `fill(ws, filled) -> (deps, label, assumed)`.
-   - `deps`는 종류별 필드에서 뽑는다: 대응은 `left`, `right`. 부재는 `structural_basis`. 계산은 `inputs`의 값과 `test.threshold`. 추정은 `based_on`, `premises`의 주장 번호, `counter.claims`, `like`. 제안은 `based_on`, `counter.claims`. 사실과 사용자 전제는 빈 목록이다.
+   - `deps`는 종류별 필드에서 뽑는다: 대응은 `left`, `right`. 부재는 `structural_basis`. 계산은 `inputs`의 값과 `test.threshold`. 추정은 `based_on`, `premises`의 주장 번호, `counter.claims`, `like`. 제안은 `based_on`, `counter.claims`. 사용자 전제는 `like`(없으면 빈 목록). 사실은 빈 목록이다.
    - `label`은 근거 문서의 표시와 `deps`의 표시를 `labels.merge`로 합친다. 추정, 제안, 계산은 `ctx.bundle_label`도 합친다. 계산과 부재는 붙은 마디의 `label`을, 부재는 `calls`가 가리키는 호출의 `query_label`도 합친다(02의 "표시의 전파"). 손으로 적은 줄은 `bundle_label`이 없다. 마디와 호출 기록은 파일에서 읽는다(`ledger`는 `agenda`를 불러오지 않는다). `assumed`는 02의 "표시의 전파" 표대로 계산한다.
    - `published_date`는 근거 문서와 `deps` 가운데 가장 늦은 날짜다. 근거가 없는 사용자 전제는 `null`이다.
    - `dependents(ws, claim_id) -> list`: 그 주장에 기댄 현재 판을 사슬 끝까지 따라간다. `tree(ws, claim_id)`: 기댄 주장을 아래로 펼친다.
@@ -51,7 +51,7 @@
 5. `ops/claims.py`와 명령
    - `tele claim add --loc <위치> --speaker <값> --nature <값> [--node --item --subject --period --supersedes <주장>]`: 사실 요청을 만들어 `append`에 넘긴다. 통과하면 주장 번호와 잘린 인용을, 탈락하면 사유와 `detail`을 내고 종료 코드 1로 끝난다.
    - `tele claim <주장> [--tree]`: 종류, 인용과 위치, 발행일, 표시, 가정 포함, 붙은 표시 줄, 현재 판 여부와 대체한 줄을 낸다. `--tree`는 기댄 주장의 사슬을 끝까지 펼친다. 사실 옆에는 항상 인용을 함께 낸다.
-   - `tele premise "<글>" [--about <주장>] [--value <수> --like <주장> | --unit --scale --currency --basis --period]`: 사용자 전제를 적는다. `--value`는 `num.value`에 넣는다. 속성은 `--like`가 가리킨 수치 주장의 것을 복사하거나 속성 인자로 받는다. 주지 않은 속성은 `unknown`이고 `src`는 모두 `null`이다(`# 미정: U28`). `--about`이 있으면 그 주장의 내용을 함께 보인다.
+   - `tele premise "<글>" [--about <주장>] [--value <수> --like <주장> | --unit --scale --currency --basis --period]`: 사용자 전제를 적는다. `--value`는 `num.value`에 넣는다. 속성은 `--like`가 가리킨 수치 주장의 것을 장부가 복사하거나(전제의 `like`에 남고 그 주장의 표시를 물려받는다) 속성 인자로 받는다. 주지 않은 속성은 `unknown`이고 `src`는 모두 `null`이다(`# 미정: U28`). `--about`이 있으면 그 주장의 내용을 함께 보인다.
    - `tele accept <주장> [--reason <글>]`, `tele reject <주장> --reason <글>`: 추정과 제안에만 받는다. 이유는 `marks.reason`에 적는다. `reject`는 그 추정에 기댄 제안(보고에서 빠질 것)의 목록을 낸다.
    - `tele verify`: `claims.jsonl`의 모든 줄에 `check`를 다시 돌리고, `recompute_flags`의 결과를 저장된 `label`, `assumed`와 견준다. 줄마다 `ok` 또는 사유를 내고, 하나라도 어긋나면 종료 코드 1이다. 파일을 고치지 않는다. `norm_version`이 코드의 `NORM_VERSION`과 다른 문서는 경고로 알린다(첫 버전은 다시 적재하지 않는다).
    - `link(ws, a, b, relation)` 함수와 `tele claim link <전제> <사실> --relation supports|contradicts` 명령을 둔다. 전제와 같은 내용의 사실을 찾았을 때 잇는 데 쓴다. 전제 줄은 고치지 않는다. 코드가 자동으로 잇는 경우와 전제의 근거를 찾는 마디는 T10이 더한다.
