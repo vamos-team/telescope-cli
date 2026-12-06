@@ -73,6 +73,9 @@ class ActionCtx:
     query_label: str | None = None
     revisited: bool = False
     chunk_chars: int = 3000
+    config: Any = None            # 사용자 설정(연결 장치의 키 환경 변수 이름)
+    mode: str | None = None       # 그 주기를 시작할 때 읽은 전송 모드(`ctx.mode`)
+    approved: bool = False        # 사용자가 승인한 요청을 실행한다
 
 
 @dataclass
@@ -209,6 +212,11 @@ def executed(ws: Workspace, node_id: str, *, revisited: bool = False,
             by_sig.setdefault(c["signature"], []).append(c)
     rev = catalog.corpus_rev(ws) if revisited else None
     out: set[str] = set()
+    # 거절된 승인 요청의 서명은 다시 내지 않는다(T08)
+    for p in jsonl.fold_last(jsonl.read(ws.pending_file), "req_id").values():
+        sig = (p.get("detail") or {}).get("signature")
+        if p.get("node_id") == node_id and p.get("status") == "denied" and isinstance(sig, str):
+            out.add(sig)
     for sig, recs in by_sig.items():
         last = recs[-1]
         if revisited and last.get("action") in CORPUS_SENSITIVE and last.get("corpus_rev") != rev:
@@ -280,7 +288,8 @@ def execute(ws: Workspace, node: Any, name: str, args: dict[str, Any] | BaseMode
         return ActionResult(call=call, note=Note(f"{name}: 실패", labels.PUBLIC, "error"), data={"signature": sig})
     call.update(result.call or {})
     call["seconds"] = time.monotonic() - started
-    result.call = call
+    # 승인 대기로 미룬 행동은 실행하지 않았으므로 호출 기록을 남기지 않는다(서명은 대기 줄의 detail에 남는다)
+    result.call = None if result.data.get("deferred") else call
     result.data.setdefault("signature", sig)
     return result
 

@@ -154,6 +154,127 @@ def cut_option(opt: Any, done_entities: set[str], done_sources: set[tuple[str, s
     return None
 
 
+# ---------------------------------------------------------------- 증거 충분성(T08 단계: 강한 단독 증거)
+
+STRONG_SINGLE = "audited"           # audited만 강한 단독(초안 §3.3). reviewed는 아니다
+SUFFICIENT_KINDS = ("value", "locate")
+#: 충분해진 마디에서 뺄 선택지(초안 §3.3 "충분해진 뒤").
+SUFFICIENT_CUT = ("find_source", "fetch", "read")
+
+
+def _metas(ws: Workspace) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for d in ws.doc_ids():
+        try:
+            out[d] = json.loads(ws.meta_file(d).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return out
+
+
+def usable_for_sufficiency(meta: dict[str, Any]) -> bool:
+    """`assurance`나 `primary`가 `unknown`인 문서는 충분성 판정에 쓰지 않는다."""
+    a = meta.get("attrs") or {}
+    return a.get("assurance", "unknown") != "unknown" and a.get("primary", "unknown") != "unknown"
+
+
+def sufficiency_off_docs(ws: Workspace) -> int:
+    """`assurance`나 `primary`가 `unknown`이라 충분성에 쓰지 못한 문서 수(보고의 `bounds.sufficiency_off_docs`)."""
+    return sum(1 for m in _metas(ws).values() if not usable_for_sufficiency(m))
+
+
+def _no_unknown(claim: dict[str, Any]) -> bool:
+    num = claim.get("num")
+    if not isinstance(num, dict):
+        return True
+    return all(num.get(k) != "unknown" for k in ("value", "unit", "scale", "currency", "basis", "period"))
+
+
+def strong_single(claim: dict[str, Any], meta: dict[str, Any] | None) -> bool:
+    """강한 단독 증거: 감사받은 1차 자료의 확정 실적이고 `unknown` 속성이 없는 사실 1건."""
+    if claim.get("kind") != "fact" or claim.get("nature") != "actual" or meta is None:
+        return False
+    a = meta.get("attrs") or {}
+    return (usable_for_sufficiency(meta) and a.get("assurance") == STRONG_SINGLE and a.get("primary") is True
+            and meta.get("fact_eligible", True) and not meta.get("after_as_of") and _no_unknown(claim))
+
+
+def sufficient(ws: Workspace, node: Any) -> bool:
+    """`value`·`locate` 마디가 충분한가. T08은 강한 단독 증거만 본다(독립 확인은 T10).
+
+    마디에 붙은 현재 판 사실 가운데 대상이 맞는 것(01의 "닫는 주장")이 강한 단독이면 참이다."""
+    kind = node.kind.value if hasattr(node.kind, "value") else node.kind
+    if kind not in SUFFICIENT_KINDS:
+        return False
+    from ..ledger import store as ledger_store
+    metas = _metas(ws)
+    want = node.target.entity
+    for c in ledger_store.view(ws).current():
+        if c.get("node_id") != node.node_id or c.get("kind") != "fact":
+            continue
+        if want is not None and c.get("subject") != want:
+            continue
+        doc = str(c.get("loc") or "").split("#")[0]
+        if strong_single(c, metas.get(doc)):
+            return True
+    return False
+
+
+def cut_sufficient(opt: Any) -> bool:
+    """충분해진 마디에서 뺄 선택지인가: `purpose: find`인 `search`, `find_source`, `fetch`, 안 읽은 구역의 `read`."""
+    args = getattr(opt, "args", {}) or {}
+    if opt.action == "search":
+        return args.get("purpose", "find") == "find"
+    if opt.action == "find_source":
+        return args.get("purpose", "find") == "find"
+    return opt.action in SUFFICIENT_CUT
+
+
+# ---------------------------------------------------------------- 확장 신호(T08: no_material)
+
+
+def _entity_docs(ws: Workspace, entity_id: str) -> list[dict[str, Any]]:
+    from ..notes import resolve
+    from ..notes import store as notes_store
+    e = notes_store.get_entity(ws, entity_id)
+    if e is None:
+        return []
+    codes = set((e.get("codes") or {}).values())
+    names = {resolve.normalize_name(e["name"])} | {resolve.normalize_name(a) for a, _ in
+                                                    notes_store.aliases_of(ws, entity_id)}
+    names.discard("")
+    out = []
+    for m in _metas(ws).values():
+        if (m.get("entity_code") and m["entity_code"] in codes) or \
+                (m.get("entity") and resolve.normalize_name(m["entity"]) in names):
+            out.append(m)
+    return out
+
+
+def signals(ws: Workspace, node: Any) -> list[str]:
+    """마디의 확장 신호(초안 §3.4의 닫힌 목록). T08은 `no_material`만 채운다. 나머지와 신호 관문은 T10이다."""
+    out: list[str] = []
+    ent = node.target.entity
+    if ent is not None:
+        docs = [m for m in _entity_docs(ws, ent) if m.get("fact_eligible", True) and not m.get("after_as_of")]
+        if not docs:
+            out.append("no_material")
+    return out
+
+
+def may_collect(ws: Workspace, node: Any) -> bool:
+    """신호 없이 `find_source`·`fetch`를 낼 수 있는 마디: 뿌리, 뿌리 대상(판단 주체는 T09 전에는 뿌리 대상)의 마디.
+    기준치 마디는 T09다. 권한 규칙과 표시 검사는 그대로다. T10의 신호 관문이 이 함수를 먼저 본다."""
+    from ..agenda import store as agenda_store
+    if node.parent is None:
+        return True
+    root = agenda_store.get(ws, node.root)
+    if root is None:
+        return False
+    rt = root.target.entity
+    return rt is not None and node.target.entity == rt
+
+
 # ---------------------------------------------------------------- 시계
 
 
@@ -284,9 +405,11 @@ def rounds_table(tree: Any, nodes: Iterable[str]) -> list[dict[str, Any]]:
 
 
 def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[dict[str, Any]],
-                 nodes: list[str]) -> dict[str, Any]:
+                 nodes: list[str], ws: Workspace | None = None) -> dict[str, Any]:
     """보고의 `bounds` 블록(초안 §3.11). 기준선과 크기 규칙은 T09 전이라 판정 불가로 적는다."""
     rt = tree.get(root)
+    off = sufficiency_off_docs(ws) if ws is not None else None
+    extra_notes = [f"출처 속성(assurance, primary)이 unknown인 문서 {off}건은 증거 충분성 판정에 쓰지 않았다"] if off else []
     return {
         "stop_kind": stop_kind(stop_reason, rt.status if rt else None, judged_reasons(tree, root, stop_reason)),
         "baseline": {"status": "not_applicable", "decision_entity": None, "base": None, "M": None, "PM": None,
@@ -299,14 +422,16 @@ def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[di
         "unmeasured": [],
         "held_candidates": [c for c in cuts if c.get("rule") in CUT_RULES],
         "held_out": [c.get("cut_id") for c in cuts if c.get("rule") in HELD_OUT_RULES and c.get("cut_id")],
-        "notes": [
+        "sufficiency_off_docs": off,
+        "notes": [*extra_notes,
             "기준치 미확정: 크기 기반 판정을 쓰지 않았다. 멈춤은 구조 조건(전파 1회, 포화)과 횟수 상한에 따른 것이다",
             "멈춤 기준은 보정되지 않은 기본값이다",
         ],
     }
 
 
-__all__ = ["CUT_RULES", "FORWARD_QUARTERS", "beyond_horizon", "boundary", "bounds_block", "branch_cut", "cut_option",
+__all__ = ["CUT_RULES", "cut_sufficient", "may_collect", "signals", "strong_single", "sufficiency_off_docs",
+           "sufficient", "usable_for_sufficiency", "FORWARD_QUARTERS", "beyond_horizon", "boundary", "bounds_block", "branch_cut", "cut_option",
            "found_sources", "horizon_end", "info_key", "input_hash", "judged_reasons", "new_keys", "propagated", "question_periods",
            "revisited_with",
            "stop_kind"]

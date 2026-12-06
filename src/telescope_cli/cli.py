@@ -12,6 +12,7 @@ from typer.core import TyperGroup
 
 from .ops import agenda as agenda_ops
 from .ops import claims, material, session
+from .ops import notes as notes_ops
 from .search.rg import SearchError
 from .workspace import find_workspace
 
@@ -118,6 +119,8 @@ def status(
         f"한도 사용: 모델 호출 {usage.get('model_calls', 0)}/{out['limits']['max_model_calls']}"
         f"  수집 {usage.get('fetch', 0)}/{out['limits']['max_fetch']}  걸음 실패 {usage.get('steps_failed', 0)}",
         *([out["warning"]] if out.get("warning") else []),
+        *([f"식별자를 찾지 못한 대상 {len(out['codes_missing'])}개(목록 캐시가 없고 local이거나 외부 전송을 막았다): "
+           + ", ".join(out["codes_missing"])] if out.get("codes_missing") else []),
     ])
 
 
@@ -154,6 +157,22 @@ def add(
     if out.get("entity_id"):
         lines.append(f"개체: {out['entity_id']}")
     _emit(out, as_json, lines)
+
+
+@app.command("fetch")
+def fetch_cmd(
+    ctx: typer.Context,
+    ref: str = typer.Argument(..., help="출처의 식별자(접수번호 등)"),
+    kind: Optional[str] = typer.Option(None, "--kind", help="후보 종류(filing | financials 등)"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """자료를 직접 받아 적재한다(승인 대기를 거치지 않는다)."""
+    try:
+        out = material.fetch(_ws(ctx), ref, kind=kind)
+    except ValueError as e:
+        _fail(e)
+    notes = [f"알림: {n}" for n in out.get("notices") or []]
+    _emit(out, as_json, [*out["lines"], *notes, f"기준 시점: {out['as_of']}"])
 
 
 @app.command("docs")
@@ -746,6 +765,33 @@ def pending_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json"
     _emit(out, as_json, lines or ["승인 대기가 없다"])
 
 
+notes_app = typer.Typer(help="관계 노트: 개체의 식별자", no_args_is_help=True)
+app.add_typer(notes_app, name="notes")
+
+
+@notes_app.command("code")
+def notes_code(
+    ctx: typer.Context,
+    entity: str = typer.Argument(..., help="개체 번호"),
+    lookup: bool = typer.Option(False, "--lookup", help="식별자를 바로 찾는다"),
+    pick: Optional[int] = typer.Option(None, "--pick", help="후보 순번(1부터)을 확정한다"),
+    set_: Optional[str] = typer.Option(None, "--set", help="<키>=<값>을 확정한다"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """대상의 외부 식별자와 후보를 보이고, 찾거나 고르거나 적는다."""
+    try:
+        out = notes_ops.code(_ws(ctx), entity, lookup=lookup, pick=pick, set_=set_)
+    except ValueError as e:
+        _fail(e)
+    lines = [f"{out['entity']} {out['name']}  식별자: " + (", ".join(f"{k}={v}" for k, v in out["codes"].items()) or "-")]
+    for i, c in enumerate(out["candidates"], 1):
+        lines.append(f"  [{i}] {c['key']}={c['value']} {c.get('name') or ''} ({c['status']}, 조회 {c.get('call_id') or '-'})")
+    if out.get("lookup"):
+        lines.append(f"찾기: {out['lookup']['status']}" + (f"  승인 대기 {out['lookup']['req_id']}"
+                                                           if out["lookup"].get("req_id") else ""))
+    _emit(out, as_json, lines)
+
+
 @app.command()
 def approve(
     ctx: typer.Context,
@@ -756,7 +802,9 @@ def approve(
 ) -> None:
     """승인한다."""
     out = _loop_call(session.approve, _ws(ctx), req_id, all_=all_, pick=pick)
-    _emit(out, as_json, [f"승인: {', '.join(out['approved']) or '-'}  건너뜀: {out['skipped']}"])
+    skipped = out.get("skipped_ids") or []
+    _emit(out, as_json, [f"승인: {', '.join(out['approved']) or '-'}  건너뜀: {out['skipped']}"
+                         + (f" ({', '.join(skipped)}. 원문을 보고 하나씩 승인한다)" if skipped else "")])
 
 
 @app.command()

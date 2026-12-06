@@ -57,7 +57,7 @@ def test_ask_run_report_level_flow(tmp_path):
     assert session.level(env.ws, "auto", config=env.config)["permission"] == "auto"
     with pytest.raises(WorkspaceError):
         session.level(env.ws, "nope")
-    assert session.approve(env.ws, all_=True, config=env.config) == {"approved": [], "skipped": 0}
+    assert session.approve(env.ws, all_=True, config=env.config) == {"approved": [], "skipped": 0, "skipped_ids": []}
     assert session.stop(env.ws)["stop_requested"]
 
 

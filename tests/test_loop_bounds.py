@@ -92,3 +92,103 @@ def test_branch_cut_horizon_and_rounds():
     assert bounds.branch_cut(question="매출은 어떤가", round_=3, **kw) == "max_rounds"
     assert bounds.branch_cut(question="매출은 어떤가", round_=1, target="e1", done_entities={"e1"},
                              **kw) == "already_propagated"
+
+
+# ---------------------------------------------------------------- T08: 증거 충분성(강한 단독), no_material, may_collect
+
+
+from tests.dartfake import dart  # noqa: E402,F401 - 고정 장치
+
+
+def _fin(env, ref, period):
+    from telescope_cli.actions import source
+    from telescope_cli.connectors import Candidate
+    from telescope_cli.notes import resolve
+    from telescope_cli.notes import store as notes_store
+    eid = resolve.ensure(env.ws, "가나전자", "company", None, "public")
+    if not notes_store.get_entity(env.ws, eid)["codes"]:
+        notes_store.add_code(env.ws, eid, "corp_code", "00000101", "public")
+    out = source.load(env.ws, Candidate("dart", "financials", ref, None, None,
+                                        {"entity": "가나전자", "entity_code": "00000101", "period": period}))
+    return eid, out["created"][0]
+
+
+def _caption_fact(env, node_id, doc, eid):
+    from telescope_cli.ingest import shape
+    from tests.t06env import add_fact
+    sec = next(s for s in shape.list_sections(env.ws, doc) if s["kind"] == "table")
+    return add_fact(env, node_id, f"{doc}#{sec['section_id']}.u001", subject=eid)
+
+
+def test_strong_single_sufficient_and_reviewed_not(tmp_path, dart):
+    from tests.loopenv import loop_env
+    from tests.t06env import node
+    env = loop_env(tmp_path)
+    eid, audited = _fin(env, "20260315000456", "2025")          # 사업보고서: audited
+    _, reviewed = _fin(env, "20261114000123", "2026Q3")         # 분기보고서: reviewed
+    a = node(env, "가나전자의 재무제표 위치", target={"entities": [eid]})
+    b = node(env, "가나전자의 분기 재무제표 위치", target={"entities": [eid]})
+    _caption_fact(env, a.node_id, audited, eid)
+    _caption_fact(env, b.node_id, reviewed, eid)
+    assert bounds.sufficient(env.ws, a) and not bounds.sufficient(env.ws, b)
+    # 수치 사실은 unknown 속성이 있으면 강한 단독이 아니다
+    meta = {"attrs": {"assurance": "audited", "primary": True}, "fact_eligible": True}
+    full = {"kind": "fact", "nature": "actual", "num": {"value": "1", "unit": "원", "scale": "1", "currency": "KRW",
+                                                       "basis": "consolidated", "period": "2025"}}
+    assert bounds.strong_single(full, meta)
+    assert not bounds.strong_single({**full, "num": {**full["num"], "unit": "unknown"}}, meta)
+    assert not bounds.strong_single({**full, "nature": "plan"}, meta)
+
+
+def test_unknown_assurance_docs_off_and_no_material(tmp_path, dart):
+    from telescope_cli.notes import resolve
+    from tests.loopenv import loop_env
+    from tests.t06env import node
+    env = loop_env(tmp_path)
+    off = bounds.sufficiency_off_docs(env.ws)
+    assert off == len(env.ws.doc_ids())                         # tele add 자료는 출처 속성이 unknown
+    other = resolve.ensure(env.ws, "다라화학", "company", None, "public")
+    n = node(env, "다라화학의 매출", target={"entities": [other]})
+    assert bounds.signals(env.ws, n) == ["no_material"]
+    eid, _ = _fin(env, "20260315000456", "2025")
+    m = node(env, "가나전자 매출", target={"entities": [eid]})
+    assert bounds.signals(env.ws, m) == []
+    assert bounds.sufficiency_off_docs(env.ws) == off            # 연결 장치가 채운 문서는 세지 않는다
+
+
+def test_may_collect_root_target(tmp_path):
+    from telescope_cli.notes import resolve
+    from tests.loopenv import loop_env
+    from tests.t06env import node
+    env = loop_env(tmp_path)
+    e1 = resolve.ensure(env.ws, "가나전자", "company", None, "public")
+    e2 = resolve.ensure(env.ws, "다라화학", "company", None, "public")
+    root = node(env, "가나전자 검토", target={"entities": [e1]})
+    same = node(env, "가나전자 매출", parent=root.node_id, target={"entities": [e1]})
+    other = node(env, "다라화학 매출", parent=root.node_id, target={"entities": [e2]})
+    assert bounds.may_collect(env.ws, root) and bounds.may_collect(env.ws, same)
+    assert not bounds.may_collect(env.ws, other)
+
+
+def test_loop_closes_by_sufficiency_and_cuts_options(tmp_path, dart):
+    from telescope_cli import labels, runlog
+    from telescope_cli.agenda import store as agenda_store
+    from telescope_cli.loop import machine
+    from tests.loopenv import Brain, io_for, loop_env
+    env = loop_env(tmp_path)
+    env.ws.save_settings(env.ws.settings.model_copy(update={"permission": "collect"}))
+    eid, audited = _fin(env, "20260315000456", "2025")
+    llms = {a: Brain(alias=a, external=a == "api-a", children=[], prefer=("search", "recall"))
+            for a in ("api-a", "local-a")}
+    out = machine.start(env.ws, io_for(env, llms), text="가나전자 재무제표 위치", label=labels.PUBLIC, yes=False)
+    root = agenda_store.update(env.ws, out["root"], target={"entities": [eid]})
+    _caption_fact(env, root.node_id, audited, eid)
+    res = machine.resume(env.ws, io_for(env, llms))
+    rid = res["run_id"]
+    node_ev = [e for e in runlog.events(env.ws, rid, "node") if e["node_id"] == root.node_id and e["to"] == "answered"]
+    assert node_ev and node_ev[0]["reason"] == "sufficient"
+    cur = agenda_store.get(env.ws, root.node_id)
+    assert (cur.status, cur.status_reason) == ("answered", "claims")
+    steps = [e for e in runlog.events(env.ws, rid, "step") if e.get("type") == "choose"]
+    assert steps and (steps[0].get("options_cut") or {}).get("sufficient", 0) >= 1
+    assert res["report"]["bounds"]["sufficiency_off_docs"] == bounds.sufficiency_off_docs(env.ws)

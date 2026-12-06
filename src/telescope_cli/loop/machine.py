@@ -23,6 +23,7 @@ from .. import ids, jsonl, labels, runlog
 from ..actions import registry
 from ..actions import local as _local_actions  # noqa: F401 - 행동 등록
 from ..actions import record as _record_actions  # noqa: F401 - 행동 등록
+from ..actions import source as source_actions
 from ..agenda import close, expand, priority
 from ..agenda import store as agenda_store
 from ..agenda.schema import SLOT, Status
@@ -251,13 +252,15 @@ class Machine:
             return 0
         return 1 + len(tree.descendants(self.root))
 
-    def node_event(self, before: dict[str, tuple[str, str | None]], **extra: Any) -> None:
+    def node_event(self, before: dict[str, tuple[str, str | None]], reasons: dict[str, str] | None = None,
+                   **extra: Any) -> None:
         tree = agenda_store.load(self.ws)
         for nid, n in tree.nodes.items():
             old = before.get(nid)
             now = (n.status.value if hasattr(n.status, "value") else n.status, n.status_reason)
             if old is None or old != now:
-                self.run.node(nid, old[0] if old else None, now[0], now[1], **extra)
+                why = (reasons or {}).get(nid, now[1])
+                self.run.node(nid, old[0] if old else None, now[0], why, **extra)
 
     def snapshot(self) -> dict[str, tuple[str, str | None]]:
         return {nid: (n.status.value if hasattr(n.status, "value") else n.status, n.status_reason)
@@ -300,6 +303,7 @@ class Machine:
             if node is None or node.stamped_from is not None or node.depth + 1 > lim.max_depth:
                 continue
             queue.extend(self.plan(node))
+        self.identify()
         self.stage("review", "draft_done")
 
     def plan(self, node: Any) -> list[str]:
@@ -401,6 +405,7 @@ class Machine:
             why = self.boundary()
             if why:
                 return why
+            self.run_approved()
             node = priority.next_node(self.ws, back=self.revisited, root=self.root, within=self.within)
             if node is None:
                 self.settle_open()
@@ -408,12 +413,82 @@ class Machine:
             if node is None:
                 if self.revisit("idle"):
                     continue
-                if any(p.get("status") == "pending" for p in permissions.waiting(self.ws)):
+                # 마디를 보류시킨 대기만 실행을 멈춘다(식별자 목록 받기 `code`는 마디를 보류하지 않는다)
+                if any(p.get("status") == "pending" and p.get("node_id") for p in permissions.waiting(self.ws)):
                     return "waiting_user"
                 return "all_closed"
             self.cycle(node)
             if self.run_idle >= idle_run:
                 return "no_new_claims"
+
+    def run_approved(self) -> list[str]:
+        """승인된 `fetch`·`external_query`를 실행한다(걸음 경계). 같은 `req_id`로 `done`·`failed`와 `call_id`를 더하고
+        마디를 다시 연다. 수집 한도에 닿았으면 실행하지 않고 승인된 채로 둔다."""
+        ws = self.ws
+        s = ws.settings
+        done: list[str] = []
+        for req in permissions.approved_runs(ws):
+            d = req.get("detail") or {}
+            action = d.get("action")
+            node = agenda_store.get(ws, req.get("node_id") or "")
+            if node is None or action not in ("find_source", "fetch"):
+                permissions.set_status(ws, req["req_id"], "failed")
+                continue
+            if action == "fetch" and self.counters().fetch_left(s.limits) <= 0:
+                continue
+            before = self.snapshot()
+            actx = registry.ActionCtx(level=s.permission, run_id=self.run_id, step_id=None, config=self.io.config,
+                                      mode=self.mode, approved=True)
+            try:
+                ar = registry.execute(ws, node, action, d.get("args") or {}, s.permission, actx)
+            except (registry.ActionArgError, registry.UnknownAction):
+                permissions.set_status(ws, req["req_id"], "failed")
+                continue
+            call_id = registry.log_call(ws, ar.call) if ar.call is not None else None
+            ok = ar.call is not None and bool(ar.call.get("ok"))
+            permissions.set_status(ws, req["req_id"], "done" if ok else "failed", call_id=call_id)
+            extra = {"fetched": int((ar.data or {}).get("fetched") or 0)} if action == "fetch" else {}
+            self.run.action(None, action, call_id, ar.skipped, req_id=req["req_id"], **extra)
+            if node.status == Status.HOLD and node.status_reason == "pending":
+                permissions.reopen(ws, node.node_id)
+            self.node_event(before)
+            self.io.say(f"[{self.mode}] {node.node_id} 승인된 {action}: {'완료' if ok else '실패'}")
+            done.append(req["req_id"])
+        return done
+
+    def identify(self) -> dict[str, Any]:
+        """식별자 찾기(01): 뿌리 나무의 대상 개체 가운데 `codes`가 비었고 `lookup` 기록이 없는 것. 모델을 부르지 않는다.
+        목록을 받으려면 승인이 필요한 개체는 `code`(`need: list`) 대기 하나로 모은다."""
+        ws = self.ws
+        s = ws.settings
+        tree = agenda_store.load(ws)
+        if self.root not in tree:
+            return {}
+        ents: list[str] = []
+        for n in [tree.need(self.root), *tree.descendants(self.root)]:
+            for e in policy._target_entities(n):
+                if e not in ents:
+                    ents.append(e)
+        from ..notes import store as notes_store
+        waiting = {e for p in permissions.waiting(ws) if p.get("kind") == "code"
+                   for e in ((p.get("detail") or {}).get("entities") or [(p.get("detail") or {}).get("entity")])}
+        out: dict[str, Any] = {}
+        need: list[str] = []
+        for e in ents:
+            ent = notes_store.get_entity(ws, e)
+            if ent is None or ent.get("codes") or e in waiting or source_actions.looked_up(ws, e):
+                continue
+            r = source_actions.lookup_entity(ws, e, level=s.permission, mode=self.mode, config=self.io.config,
+                                             run_id=self.run_id)
+            out[e] = r["status"]
+            if r["status"] == "need_list":
+                need.append(e)
+            elif r["status"] == "skipped":
+                self.io.say(f"[{self.mode}] {e}: 식별자 목록 캐시가 없어 찾지 않았다(local 또는 외부 전송 막음)")
+        if need:
+            permissions.enqueue(ws, {"kind": "code", "detail": {"need": "list", "entities": need, "candidates": []},
+                                     "label": labels.PUBLIC, "node_id": None, "run_id": self.run_id})
+        return out
 
     def settle_open(self) -> None:
         """자식이 모두 열림이 아닌데 열려 있는 마디를 아래에서 위로 다시 판정한다."""
@@ -466,14 +541,16 @@ class Machine:
         out = _Pending()
         tree = agenda_store.load(ws)
         opts = policy.options(ws, node, level, mode=self.mode, settings=s, config=self.io.config,
-                              run_id=self.run_id, revisited=revisited)
+                              run_id=self.run_id, revisited=revisited,
+                              fetch_left=self.counters().fetch_left(lim))
+        enough = bounds.sufficient(ws, node)
         # 멈춤 기준: 전파 1회로 뺄 선택지
         done_e, done_s = bounds.propagated(ws, tree), bounds.found_sources(ws)
         kept = policy.OptionList()
         kept.blocked, kept.executed = opts.blocked, opts.executed
         options_cut: dict[str, int] = {}
         for o in opts:
-            rule = bounds.cut_option(o, done_e, done_s)
+            rule = "sufficient" if enough and bounds.cut_sufficient(o) else bounds.cut_option(o, done_e, done_s)
             if rule:
                 options_cut[rule] = options_cut.get(rule, 0) + 1     # 선택지는 사건이 아니라 수로 남긴다(02)
             else:
@@ -523,9 +600,12 @@ class Machine:
         s = ws.settings
         actx = registry.ActionCtx(level=s.permission, run_id=self.run_id, step_id=step_id,
                                   step_label=picked.step_label, query_label=picked.query_label,
-                                  revisited=node.node_id in self.revisited, chunk_chars=self.chunk_chars())
+                                  revisited=node.node_id in self.revisited, chunk_chars=self.chunk_chars(),
+                                  config=self.io.config, mode=self.mode)
         ar = registry.execute(ws, node, picked.action, picked.args, s.permission, actx)
         out.action = {"name": picked.action, "skipped": ar.skipped}
+        if picked.action == "fetch":
+            out.action["fetched"] = int((ar.data or {}).get("fetched") or 0)
         if ar.note is not None:
             self.last_note[node.node_id] = ar.note
         follow_failed = False
@@ -694,21 +774,28 @@ class Machine:
                         agenda_store.set_status(ws, node.node_id, Status.HOLD.value, "pending")
                 elif req.get("op") == "status":
                     agenda_store.set_status(ws, req["node_id"], req["status"], req.get("status_reason"))
-            if ar.pending is not None and ar.pending.get("kind") == "question":
-                pend_reqs.append(ar.pending)
+            if ar.pending is not None and ar.pending.get("kind") in ("question", "fetch", "external_query"):
+                p = dict(ar.pending)
+                if p["kind"] != "question":
+                    p["detail"] = {**p["detail"], "signature": (ar.data or {}).get("signature")}
+                pend_reqs.append(p)
         cur = agenda_store.get(ws, node.node_id)
         c = cur.counters
         steps = c.steps + 1
         idle = 0 if nk else c.idle + 1
         fails = c.failures + 1 if failed else 0
         cur = agenda_store.update(ws, node.node_id, counters={"steps": steps, "idle": idle, "failures": fails})
+        reasons: dict[str, str] = {}
         if cur.status == Status.OPEN:
             decision, _ = close.check(ws, cur)
             if decision is not None and decision.closes:
                 proposed = picked is not None and picked.action == "propose_close" and ar is not None \
                     and (ar.data or {}).get("decision") is not None
-                if proposed or not self._unread(cur):
+                enough = bounds.sufficient(ws, cur)
+                if proposed or enough or not self._unread(cur):
                     close.apply(ws, cur.node_id)
+                    if enough:
+                        reasons[cur.node_id] = "sufficient"   # 상태 사유는 claims 그대로, node 사건의 reason만
         cur = agenda_store.get(ws, node.node_id)
         if cur.status == Status.OPEN:
             if steps >= lim.node_steps:
@@ -731,13 +818,14 @@ class Machine:
             self.write_step(rec)
         step_id = out.steps[0]["step_id"] if out.steps else None
         if out.action is not None:
-            self.run.action(step_id, out.action["name"], call_id, out.action["skipped"])
+            extra = {"fetched": out.action["fetched"]} if "fetched" in out.action else {}
+            self.run.action(step_id, out.action["name"], call_id, out.action["skipped"], **extra)
         if out.claims or out.drops:
             self.run.claims(step_id, [x["claim_id"] for x in added_claims], rejected)
         for cut in out.cuts:
             cut = dict(cut)
             self.run.cut(cut.pop("rule"), step_id=step_id, **cut)
-        self.node_event(before)
+        self.node_event(before, reasons=reasons)
         masked = self._masked(out.steps[0]) if out.steps else ""
         self.io.say(f"[{self.mode}] {node.node_id} {picked.action if picked else '-'}: 주장 +{len(added_claims)}, "
                     f"탈락 {rejected}{masked}")
@@ -821,7 +909,7 @@ class Machine:
             return None
         cuts = runlog.events(self.ws, self.run_id, "cut")
         node_ids = [x.node_id for x in [tree.need(top), *tree.descendants(top)]]
-        return bounds.bounds_block(stop_reason=stop_reason, tree=tree, root=top, cuts=cuts, nodes=node_ids)
+        return bounds.bounds_block(stop_reason=stop_reason, tree=tree, root=top, cuts=cuts, nodes=node_ids, ws=self.ws)
 
     def end(self, stop_reason: str, started: float) -> None:
         c = self.counters()
@@ -923,6 +1011,7 @@ def resume(ws: Workspace, io: LoopIO, *, node: str | None = None, max_steps: int
             m.stage("investigate", "resume")
         else:
             m.stage("investigate", "resume")
+        m.identify()
         if revisit:
             m.revisit("user", node)
         try:

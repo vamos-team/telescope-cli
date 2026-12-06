@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import contextvars
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterator
 
 CANDIDATE_KINDS = ("filing", "financials", "url", "file")
 
@@ -23,6 +25,8 @@ class FindQuery:
     period_from: str | None = None
     period_to: str | None = None
     queries: tuple[str, ...] = ()
+    codes: tuple[tuple[str, str], ...] = ()   # 개체의 확정된 외부 식별자. 무엇을 쓸지는 연결 장치가 고른다
+    as_of: str | None = None          # 조회의 끝 날짜는 이 날을 넘지 않는다
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,42 @@ class Fetched:
     url: str | None = None
     fetched_at: str | None = None
     parse_data: bytes | None = None
+    code_key: str | None = None        # `entity_code`를 개체의 `codes`에 넣을 때의 키. 없으면 `entity_code`
+
+
+@dataclass(frozen=True)
+class CodeCandidate:
+    """식별자 찾기(`lookup`)가 낸 후보 하나. 연결 장치가 받은 목록 안에서 이름을 맞춰 본 결과다."""
+
+    key: str
+    value: str
+    name: str
+    extra: dict[str, str] = field(default_factory=dict)   # 함께 확정할 식별자(예: 종목 코드)
+
+
+@dataclass(frozen=True)
+class ConnectorEnv:
+    """연결 장치가 읽기만 하는 문맥: 워크스페이스(이미 적재한 문서, 기준 시점)와 사용자 설정(키 환경 변수 이름)."""
+
+    ws: Any = None
+    config: Any = None
+
+
+_ENV: contextvars.ContextVar[ConnectorEnv] = contextvars.ContextVar("connector_env", default=ConnectorEnv())
+
+
+@contextmanager
+def using(ws: Any = None, config: Any = None) -> Iterator[ConnectorEnv]:
+    """연결 장치를 부르는 쪽이 문맥을 건다. 연결 장치는 `env()`로 읽는다."""
+    token = _ENV.set(ConnectorEnv(ws=ws, config=config))
+    try:
+        yield _ENV.get()
+    finally:
+        _ENV.reset(token)
+
+
+def env() -> ConnectorEnv:
+    return _ENV.get()
 
 
 class ConnectorError(ValueError):
@@ -93,3 +133,16 @@ def register(connector: Connector) -> Connector:
 
 def registered() -> list[Connector]:
     return list(_REGISTRY.values())
+
+
+def by_name(name: str) -> Connector | None:
+    return _REGISTRY.get(name)
+
+
+def unregister(name: str) -> None:
+    _REGISTRY.pop(name, None)
+
+
+def can_lookup(conn: Connector) -> bool:
+    """식별자를 찾을 수 있는 장치인가(`lookup(name, type, offline=...)`을 가진다)."""
+    return callable(getattr(conn, "lookup", None))

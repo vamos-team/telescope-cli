@@ -1,4 +1,4 @@
-"""자료 조작: add, docs, show, search. (fetch와 기존 장부와의 비교는 T08, T10에서 더한다.)
+"""자료 조작: add, fetch, docs, show, search. (기존 장부와의 비교 내용은 T10에서 채운다.)
 
 함수는 출력하지 않고 결과를 dict로 돌려준다. 연결 장치의 이름과 식별자 형식으로 가르지 않는다.
 """
@@ -72,6 +72,56 @@ def add(
         given = labels.merge([label, labels.for_input(ws.settings.mode)])
         entity_id = resolve.ensure(ws, entity or entity_code, "company", codes, given)
     return {"docs": docs, "entity_id": entity_id, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
+
+
+def fetch(ws: Workspace, ref: str, *, kind: str | None = None, config: Any = None) -> dict[str, Any]:
+    """`tele fetch`: 사용자가 직접 시킨 받기. 등록된 연결 장치에 차례로 `accepts`를 물어 처음 받는 것으로 보낸다.
+
+    승인 대기를 거치지 않고 `approved: user`로 기록한다. `allow_external`과는 무관하다(모델 호출이 아니다).
+    """
+    import time
+
+    from ..actions import registry
+    from ..actions import source
+    from ..config import load_config
+    config = config if config is not None else load_config()
+    for conn in registered():
+        cand = conn.accepts(ref, kind)
+        if cand is not None:
+            break
+    else:
+        raise ConnectorError(f"받을 수 있는 연결 장치가 없다: {ref}")
+    if cand.kind == "financials":
+        base = [m for m in catalog.list_docs(ws) if m.get("ref") == cand.ref and m.get("connector") == cand.connector
+                and m.get("period")]
+        if not base:
+            raise ConnectorError(f"{cand.ref}로 적재한 원문이 없다. 먼저 tele fetch {cand.ref}로 원문을 받는다")
+        m = base[0]
+        codes: dict[str, str] = {}
+        eid = resolve.resolve(ws, m.get("entity"), None, {"entity_code": m["entity_code"]} if m.get("entity_code") else None)
+        if eid is not None:
+            from ..notes import store as notes_store
+            codes = dict((notes_store.get_entity(ws, eid) or {}).get("codes") or {})
+        cand = dataclasses.replace(cand, params={**cand.params, "entity_code": m.get("entity_code"), "codes": codes,
+                                                 "period": m["period"], "entity": m.get("entity")})
+    args = source.candidate_dict(cand)
+    rec = {"action": "fetch", "purpose": None, "signature": registry.signature("-", "fetch", args), "args": args,
+           "hits": [], "results": [], "read": None, "follow": None, "external": True, "query_label": labels.PUBLIC,
+           "approved": "user", "corpus_rev": catalog.corpus_rev(ws), "ok": True, "error": None, "seconds": 0.0,
+           "node_id": None, "run_id": None, "step_id": None}
+    started = time.monotonic()
+    try:
+        out = source.load(ws, cand, config)
+    except ConnectorError as e:
+        rec.update(ok=False, error=str(e)[:300], seconds=time.monotonic() - started)
+        registry.log_call(ws, rec)
+        raise
+    rec.update(results=[d["doc_id"] for d in out["docs"]], corpus_rev=catalog.corpus_rev(ws),
+               seconds=time.monotonic() - started)
+    out["call_id"] = registry.log_call(ws, rec)
+    out["lines"] = source.summary_lines(out)
+    out["as_of"] = ws.settings.as_of
+    return out
 
 
 def docs(ws: Workspace) -> dict[str, Any]:

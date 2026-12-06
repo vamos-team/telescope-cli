@@ -1,4 +1,8 @@
-"""권한 수준과 승인 대기열(02의 `pending.jsonl`). 이 작업은 `branch`와 `question`을 다룬다(`fetch`, `external_query`는 T08).
+"""권한 수준과 승인 대기열(02의 `pending.jsonl`).
+
+`fetch`와 `external_query`는 승인하면 `approved`로만 적고, 루프가 다음 걸음 경계에서 실행해 같은 `req_id`로
+`done`·`failed`와 `call_id`를 더한 뒤 마디를 다시 연다(`loop.machine.Machine.run_approved`). 거절하면 마디를 다시 열고
+그 서명은 다시 내지 않는다(`actions.registry.executed`). `code`는 승인할 때 바로 처리한다.
 
 상태가 바뀌면 같은 `req_id`로 새 줄을 추가한다. 마디를 다시 열 때는 부모 사슬을 다시 판정한다.
 """
@@ -72,7 +76,49 @@ def _reopen(ws: Workspace, node_id: str) -> None:
     close.reopen_ancestors(ws, node_id)
 
 
-def decide(ws: Workspace, req_id: str, approved: bool) -> dict[str, Any]:
+def set_status(ws: Workspace, req_id: str, status: str, **extra: Any) -> dict[str, Any]:
+    req = fold(ws).get(req_id)
+    if req is None:
+        raise ValueError(f"없는 승인 요청이다: {req_id}")
+    return _set(ws, req, status, **extra)
+
+
+def reopen(ws: Workspace, node_id: str) -> None:
+    """승인 대기로 보류한 마디를 다시 열고 부모 사슬을 다시 판정한다."""
+    _reopen(ws, node_id)
+    _settle_parent(ws, node_id)
+
+
+def _decide_code(ws: Workspace, req: dict[str, Any], approved: bool, pick: int | None, config: Any) -> dict[str, Any]:
+    from ..actions import source
+    detail = req.get("detail") or {}
+    if detail.get("need") == "list":
+        if not approved:
+            return {"request": _set(ws, req, "denied"), "nodes": [], "lookups": []}
+        s = ws.settings
+        out = [source.lookup_entity(ws, e, level=s.permission, mode=s.mode, config=config, approved=True)
+               for e in detail.get("entities") or []]
+        failed = any(o["status"] == "failed" for o in out)
+        call = next((c for o in out for c in o.get("call_ids") or []), None)
+        return {"request": _set(ws, req, "failed" if failed else "done", call_id=call), "nodes": [], "lookups": out}
+    eid = detail.get("entity")
+    cands = detail.get("candidates") or []
+    if not approved:
+        source.reject_all(ws, eid, [(c["key"], c["value"]) for c in cands])
+        return {"request": _set(ws, req, "denied"), "nodes": []}
+    if pick is None:
+        raise ValueError(f"{req['req_id']}는 식별자 후보 고르기다. --pick <순번>으로 고른다(1~{len(cands)})")
+    if not 1 <= pick <= len(cands):
+        raise ValueError(f"후보 순번은 1~{len(cands)}다: {pick}")
+    c = cands[pick - 1]
+    ent = source.notes_store.get_entity(ws, eid)
+    lab = labels.merge([labels.PUBLIC, ent["label"], labels.for_input(ws.settings.mode)])
+    source.confirm(ws, eid, c["key"], c["value"], lab, extra=c.get("extra"))
+    return {"request": _set(ws, req, "done", call_id=c.get("call_id")), "nodes": []}
+
+
+def decide(ws: Workspace, req_id: str, approved: bool, *, pick: int | None = None,
+           config: Any = None) -> dict[str, Any]:
     """승인하거나 거절한다. 반영한 마디의 번호와 바뀐 대기 줄을 돌려준다."""
     req = fold(ws).get(req_id)
     if req is None:
@@ -80,9 +126,21 @@ def decide(ws: Workspace, req_id: str, approved: bool) -> dict[str, Any]:
     if req.get("status") != "pending":
         raise ValueError(f"{req_id}는 이미 {req.get('status')}다")
     kind = req["kind"]
-    if kind not in ("branch", "question"):
-        raise ValueError(f"{kind} 요청의 승인은 아직 없다(T08)")
+    if pick is not None and kind != "code":
+        raise ValueError("--pick은 식별자 후보 고르기(code)에만 쓴다")
+    if kind == "code":
+        return _decide_code(ws, req, approved, pick, config)
     touched: list[str] = []
+    if kind in ("fetch", "external_query"):
+        node_id = req.get("node_id")
+        if approved:
+            # 실행은 루프가 다음 걸음 경계에서 한다(마디는 그때 다시 연다)
+            return {"request": _set(ws, req, "approved"), "nodes": []}
+        rec = _set(ws, req, "denied")
+        if node_id:
+            reopen(ws, node_id)
+            touched.append(node_id)
+        return {"request": rec, "nodes": touched}
     if kind == "branch":
         child = (req.get("detail") or {}).get("child")
         parent = req.get("node_id")
@@ -114,4 +172,20 @@ def decide(ws: Workspace, req_id: str, approved: bool) -> dict[str, Any]:
     return {"request": rec, "nodes": touched}
 
 
-__all__ = ["KINDS", "LEVELS", "allowed", "decide", "enqueue", "fold", "waiting"]
+def approved_runs(ws: Workspace) -> list[dict[str, Any]]:
+    """승인되어 실행을 기다리는 `fetch`·`external_query`(번호 순)."""
+    return sorted((r for r in fold(ws).values() if r.get("status") == "approved"
+                   and r.get("kind") in ("fetch", "external_query")), key=lambda r: r["req_id"])
+
+
+def skip_on_all(ws: Workspace, req: dict[str, Any]) -> bool:
+    """`tele approve --all`이 건너뛸 요청: internal 표시의 `external_query`, local 모드의 모든 `external_query`, `code`."""
+    if req.get("kind") == "code":
+        return True
+    if req.get("kind") == "external_query":
+        return req.get("label") == labels.INTERNAL or ws.settings.mode == "local"
+    return False
+
+
+__all__ = ["KINDS", "LEVELS", "allowed", "approved_runs", "decide", "enqueue", "fold", "reopen", "set_status",
+           "skip_on_all", "waiting"]

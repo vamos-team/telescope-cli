@@ -111,6 +111,11 @@ def _target(b: Bundle, ws: Workspace, wv: WsView, target: tuple[str, str] | None
         return add_entity(b, e, aliases=wv.aliases, claims=wv.claims) if e else None
     if kind == "node":
         return b.handles.issue("A", real)
+    if kind == "candidate":
+        # 수집 후보(F). 제목과 날짜는 선택지 설명에 있다. 실제 식별자는 메시지에 넣지 않는다
+        h = b.handles.issue("F", real)
+        b.add(f"[{h}] 수집 후보", labels.PUBLIC, handle=h)
+        return h
     return None
 
 

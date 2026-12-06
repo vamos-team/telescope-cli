@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 from .. import ids, jsonl, labels
 from ..actions import registry
+from ..actions import source as source_actions
+from ..connectors import registered as registered_connectors
 from ..agenda.schema import NodeKind
 from ..ingest import shape
 from ..llm import gate
@@ -125,7 +127,7 @@ def _blocked(step: str, target_label: str, mode: str | None, settings: Any, conf
 
 def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked: bool = False,
             mode: str | None = None, settings: Any = None, config: Any = None, run_id: str | None = None,
-            revisited: bool = False) -> OptionList:
+            revisited: bool = False, fetch_left: int | None = None) -> OptionList:
     """지금 가능한 선택지를 `O1`부터 최대 16개. `mode`, `settings`, `config`를 주면 표시 검사로 막힐 선택지를 뺀다."""
     limits = limits or ws.settings.limits
     calls = jsonl.read(ws.calls_file)
@@ -194,6 +196,10 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     else:
         push(Option("recall", {}, blanks=("queries",), desc="장부의 기존 주장을 찾는다", label=node.label,
                     target_label=node.label))
+    # 5'. 밖에서 찾기와 받기(T08). 연결 장치마다 `can_find`를 묻는다. 수집 한도에 닿으면 둘 다 뺀다
+    if fetch_left is None or fetch_left > 0:
+        for opt in collect_options(ws, node, calls):
+            push(opt)
     # 6. 반증 탐색
     if node.kind in (NodeKind.ESTIMATE, NodeKind.OPTIONS):
         push(Option("search", {"purpose": "counter"}, blanks=("queries",), desc="반증 탐색(뒤집을 근거를 찾는다)",
@@ -229,6 +235,49 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     return result
 
 
+FETCH_OPTIONS_MAX = 5
+
+
+def _target_entities(node: Any) -> list[str]:
+    ents = list(node.target.entities)
+    if node.target.set is not None:
+        ents += [m for m in (node.target.set.members or []) if m not in ents]
+    return ents
+
+
+def _period(node: Any) -> str | None:
+    sc = node.scope
+    if sc.period_from and sc.period_to:
+        return sc.period_from if sc.period_from == sc.period_to else None   # 미정: 범위 기간을 한 기간으로 바꾸지 않는다
+    return sc.period_from or sc.period_to
+
+
+def collect_options(ws: Workspace, node: Any, calls: list[dict[str, Any]]) -> list[Option]:
+    """`find_source`(연결 장치 × 대상 개체)와, 이 마디의 탐색이 낸 아직 받지 않은 후보의 `fetch`."""
+    out: list[Option] = []
+    qs, ql = base_queries(ws, node)
+    for eid in _target_entities(node):
+        e = notes_store.get_entity(ws, eid)
+        if e is None:
+            continue
+        for conn in registered_connectors():
+            if not conn.can_find(e, node.scope):
+                continue
+            lab = labels.merge([ql, source_actions.entity_label(e)])
+            out.append(Option("find_source", {"connector": conn.name, "entity": eid, "period": _period(node),
+                                              "queries": qs, "purpose": "find"},
+                              desc=f"{conn.name}에서 목록을 찾는다", label=lab, target=("entity", eid),
+                              target_label=e["label"], queries=tuple(qs), query_label=lab))
+    for c in source_actions.node_candidates(calls, node.node_id)[:FETCH_OPTIONS_MAX]:
+        args = {k: c.get(k) for k in ("connector", "kind", "ref", "title", "published_date")}
+        args["params"] = {k: v for k, v in (c.get("params") or {}).items() if k != "loaded"}
+        desc = f"받기: {c.get('title') or c.get('ref')} ({c.get('kind')}, {c.get('published_date') or '-'})"
+        out.append(Option("fetch", args, desc=desc, label=labels.PUBLIC,
+                          target=("candidate", "|".join(source_actions.candidate_key(c))),
+                          target_label=labels.PUBLIC))
+    return out
+
+
 def default_choice(opts: list[Option], node: Any) -> Option | None:
     """`text`, `kind`, `refs`가 필요 없는 첫 선택지. `queries`가 필요하면 마디 질문의 명사 앞 5개를 쓴다.
 
@@ -246,4 +295,4 @@ def default_choice(opts: list[Option], node: Any) -> Option | None:
     return None
 
 
-__all__ = ["MAX_OPTIONS", "Option", "OptionList", "base_queries", "default_choice", "options"]
+__all__ = ["MAX_OPTIONS", "Option", "OptionList", "base_queries", "collect_options", "default_choice", "options"]

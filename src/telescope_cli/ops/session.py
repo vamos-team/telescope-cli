@@ -129,8 +129,26 @@ def status(ws: Workspace, config: Config | None = None) -> dict[str, Any]:
         "rejected": len(jsonl.read(ws.rejected_file)),
         "pending": len(pending),
         "running": ws.run_flag.exists(),
+        "codes_missing": _codes_missing(ws, nodes),
         **_run_state(ws, config),
     }
+
+
+def _codes_missing(ws: Workspace, nodes: Any) -> list[str]:
+    """식별자 찾기를 하지 못한 대상 개체(local이거나 외부 전송을 막았고 목록 캐시가 없을 때)."""
+    s = ws.settings
+    if s.mode != "local" and s.allow_external:
+        return []
+    from ..actions import source
+    from ..notes import store as notes_store
+    out = []
+    for n in nodes:
+        tgt = n.get("target") or {}
+        for e in [*(tgt.get("entities") or []), *((tgt.get("set") or {}).get("members") or [])]:
+            ent = notes_store.get_entity(ws, e)
+            if ent is not None and not ent.get("codes") and not source.looked_up(ws, e) and e not in out:
+                out.append(e)
+    return out
 
 
 # ---------------------------------------------------------------- T07: 실행과 승인
@@ -290,28 +308,28 @@ def approve(ws: Workspace, req_id: str | None = None, *, all_: bool = False, pic
     """승인한다. `--all`은 원문을 하나씩 봐야 하는 요청(`external_query`의 internal·local, 후보가 있는 `code`)과
     아직 다루지 않는 종류(T08)를 건너뛰고 건너뛴 수를 알린다."""
     from ..loop import permissions
+    if config is None:
+        config = load_config()
     if all_:
-        done, skipped = [], 0
+        done, skipped_ids = [], []
         for r in sorted(permissions.waiting(ws), key=lambda r: r["req_id"]):
-            if r["kind"] not in ("branch", "question"):
-                skipped += 1
+            if permissions.skip_on_all(ws, r):
+                skipped_ids.append(r["req_id"])
                 continue
-            permissions.decide(ws, r["req_id"], True)
+            permissions.decide(ws, r["req_id"], True, config=config)
             _approval_event(ws, r["req_id"], "approved", config)
             done.append(r["req_id"])
-        return {"approved": done, "skipped": skipped}
+        return {"approved": done, "skipped": len(skipped_ids), "skipped_ids": skipped_ids}
     if not req_id:
         raise ValueError("승인할 요청 번호나 --all을 준다")
-    if pick is not None:
-        raise ValueError("--pick은 식별자 후보 고르기(code)에만 쓴다(T08)")
-    out = permissions.decide(ws, req_id, True)
+    out = permissions.decide(ws, req_id, True, pick=pick, config=config)
     _approval_event(ws, req_id, "approved", config)
-    return {"approved": [req_id], "skipped": 0, "nodes": out["nodes"]}
+    return {"approved": [req_id], "skipped": 0, "skipped_ids": [], "nodes": out["nodes"]}
 
 
 def deny(ws: Workspace, req_id: str, *, config: Config | None = None) -> dict[str, Any]:
     from ..loop import permissions
-    out = permissions.decide(ws, req_id, False)
+    out = permissions.decide(ws, req_id, False, config=config)
     _approval_event(ws, req_id, "denied", config)
     return {"denied": req_id, "nodes": out["nodes"]}
 

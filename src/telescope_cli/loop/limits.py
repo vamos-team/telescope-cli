@@ -58,7 +58,8 @@ class Counters:
                     tout = r.get("tokens_out") or 0
                     out.cost += (Decimal(str(conf.cost_in)) * tin + Decimal(str(conf.cost_out)) * tout) / MILLION
             elif ev == "action" and r.get("name") == "fetch" and not r.get("skipped"):
-                out.fetch += 1
+                # 수집 건수: 접수번호 하나, 재무제표 응답 하나가 1건. 이미 적재한 원본과 승인 대기는 0건이다
+                out.fetch += int(r.get("fetched") or 0)
         pend = jsonl.fold_last(jsonl.read(ws.pending_file), "req_id").values()
         out.questions = sum(1 for p in pend if p.get("kind") == "question" and p.get("run_id") == run_id)
         return out
@@ -71,10 +72,13 @@ class Counters:
         if self.model_calls >= limits.max_model_calls - reserve:
             return "limit_calls"
         if self.fetch > 0 and self.fetch >= limits.max_fetch:
-            return "limit_fetch"   # 수집 행동은 T08에서 생긴다
+            return "limit_fetch"
         if limits.max_cost and self.cost >= Decimal(str(limits.max_cost)):
             return "limit_cost"
         return None
+
+    def fetch_left(self, limits: Any) -> int:
+        return max(0, limits.max_fetch - self.fetch)
 
     def as_dict(self) -> dict[str, Any]:
         return {"model_calls": self.model_calls, "fetch": self.fetch, "questions": self.questions,
