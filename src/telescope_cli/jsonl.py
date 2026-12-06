@@ -8,10 +8,11 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import threading
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterator
@@ -19,8 +20,22 @@ from typing import Any, Iterator
 from . import ids
 
 
+_clock_lock = threading.Lock()
+_last_stamp: datetime | None = None
+
+
 def now_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """UTC ISO 8601, 마이크로초까지. 한 프로세스 안에서는 앞선 값보다 항상 크다.
+
+    장부의 줄 사이 순서(표시 줄과 주장 줄)는 이 값으로 견준다. 같은 초에 쓴 줄도 순서가 갈린다.
+    """
+    global _last_stamp
+    with _clock_lock:
+        t = datetime.now(timezone.utc)
+        if _last_stamp is not None and t <= _last_stamp:
+            t = _last_stamp + timedelta(microseconds=1)
+        _last_stamp = t
+    return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _stamp(record: dict[str, Any]) -> dict[str, Any]:
@@ -90,12 +105,16 @@ def append_many(path: Path, records: Iterable[dict[str, Any]]) -> list[dict[str,
     return recs
 
 
-def _parse_lines(raw: bytes, path: Path) -> list[dict[str, Any]]:
-    text = raw.decode("utf-8")
+def _parse(raw: bytes) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
+    """줄을 읽는다. 읽지 못한 줄은 (줄 번호, 사유)로 따로 돌려준다. 사유: torn_tail, not_json, not_object, not_utf8."""
+    skipped: list[tuple[int, str]] = []
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8", "replace")
+        skipped.append((0, "not_utf8"))
     lines = text.split("\n")
     tail = lines.pop()  # 줄바꿈으로 끝나면 빈 문자열
-    if tail:
-        warnings.warn(f"{path}: 끊긴 마지막 줄을 버렸다", stacklevel=3)
     out: list[dict[str, Any]] = []
     for n, line in enumerate(lines, 1):
         if not line:
@@ -103,17 +122,39 @@ def _parse_lines(raw: bytes, path: Path) -> list[dict[str, Any]]:
         try:
             obj = json.loads(line)
         except json.JSONDecodeError:
-            warnings.warn(f"{path}:{n}: 읽을 수 없는 줄을 버렸다(이전에 끊긴 줄)", stacklevel=3)
+            skipped.append((n, "not_json"))
             continue
         if isinstance(obj, dict):
             out.append(obj)
+        else:
+            skipped.append((n, "not_object"))
+    if tail:
+        skipped.append((len(lines) + 1, "torn_tail"))
+    return out, skipped
+
+
+def _parse_lines(raw: bytes, path: Path) -> list[dict[str, Any]]:
+    out, skipped = _parse(raw)
+    for n, reason in skipped:
+        if reason == "torn_tail":
+            warnings.warn(f"{path}: 끊긴 마지막 줄을 버렸다", stacklevel=3)
+        else:
+            warnings.warn(f"{path}:{n}: 읽을 수 없는 줄을 버렸다({reason})", stacklevel=3)
     return out
 
 
 def read(path: Path) -> list[dict[str, Any]]:
+    """읽지 못한 줄은 경고만 내고 건너뛴다. 끊긴 뒤에도 루프가 이어 가게 하기 위해서다."""
     if not path.exists():
         return []
     return _parse_lines(path.read_bytes(), path)
+
+
+def read_checked(path: Path) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
+    """`read`와 같은 줄을 읽고, 건너뛴 줄을 (줄 번호, 사유)로 함께 돌려준다. 점검(`tele verify`)이 쓴다."""
+    if not path.exists():
+        return [], []
+    return _parse(path.read_bytes())
 
 
 def append_new(path: Path, id_field: str, kind: str, record: dict[str, Any]) -> str:

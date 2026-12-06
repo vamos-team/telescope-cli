@@ -110,7 +110,10 @@ def _read_json(path: Path) -> Any:
 def load_meta(ws: Workspace, doc_id: str) -> dict:
     if not ws.meta_file(doc_id).exists():
         raise LocError(f"없는 문서다: {doc_id}")
-    return _read_json(ws.meta_file(doc_id))
+    meta = _read_json(ws.meta_file(doc_id))
+    if not isinstance(meta, dict):
+        raise LocError(f"문서 정보가 객체가 아니다: {doc_id}")
+    return meta
 
 
 def list_sections(ws: Workspace, doc_id: str) -> list[dict]:

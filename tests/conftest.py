@@ -68,3 +68,46 @@ def ingest_fixture(ws):
                             label=label, published_date=date, ref=name, **kw)
 
     return _ingest
+
+
+# ---- 장부 테스트의 도움 ----
+
+
+@pytest.fixture
+def basic_doc(ingest_fixture) -> str:
+    return ingest_fixture("generic_basic.xml").doc_id
+
+
+@pytest.fixture
+def table_doc(ingest_fixture) -> str:
+    return ingest_fixture("generic_table.xml").doc_id
+
+
+@pytest.fixture
+def counter_call(ws):
+    """반증 탐색 호출 기록 한 줄을 쓰고 번호를 돌려준다(도구 호출 기록은 T06이 쓴다. 테스트만 직접 쓴다)."""
+    from telescope_cli import jsonl
+
+    def _make(purpose: str = "counter", query_label: str = "public") -> str:
+        n = len(jsonl.read(ws.calls_file)) + 1
+        call_id = f"k{n:06d}"
+        jsonl.append(ws.calls_file, {"call_id": call_id, "action": "search", "purpose": purpose,
+                                      "query_label": query_label, "ok": True})
+        return call_id
+
+    return _make
+
+
+@pytest.fixture
+def step_ctx(ws):
+    """실행 기록에 걸음 한 줄을 쓰고 그 걸음의 Ctx를 돌려준다."""
+    from telescope_cli import jsonl
+    from telescope_cli.ledger.schema import Ctx
+
+    def _make(label: str, n: int = 1, node_id: str | None = None) -> Ctx:
+        run_id, step_id = "r-0001", f"r-0001:{n:04d}"
+        jsonl.append(ws.run_file(run_id), {"event": "step", "step_id": step_id, "type": "estimate", "label": label})
+        return Ctx(node_id=node_id, run_id=run_id, step_id=step_id, model="local-a", prompt_hash="3f9c1a",
+                   bundle_label=label)
+
+    return _make

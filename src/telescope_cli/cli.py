@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 import typer
+from typer.core import TyperGroup
 
-from .ops import material, session
+from .ops import claims, material, session
 from .search.rg import SearchError
 from .workspace import find_workspace
 
@@ -221,6 +222,243 @@ def search(
     for h in out["hits"]:
         lines.append(f"{h['loc']}  {h['text']}")
     _emit(out, as_json, lines)
+
+
+# ---------------------------------------------------------------- 주장
+
+
+class _ClaimGroup(TyperGroup):
+    """`tele claim <주장>`은 `tele claim show <주장>`이다. `add`, `link`는 하위 명령이다."""
+
+    def resolve_command(self, ctx, args):  # type: ignore[override]
+        if args and args[0] not in self.commands and not args[0].startswith("-"):
+            args = ["show", *args]
+        return super().resolve_command(ctx, args)
+
+
+claim_app = typer.Typer(cls=_ClaimGroup, help="주장을 보고, 손으로 적고, 잇는다", no_args_is_help=True)
+app.add_typer(claim_app, name="claim")
+
+_KIND_KO = {"fact": "사실", "match": "대응", "absence": "부재", "calc": "계산", "estimate": "추정",
+            "proposal": "제안", "premise": "사용자 전제"}
+
+
+def _flags(c: dict[str, Any]) -> str:
+    bits = [c.get("label") or "?"]
+    if c.get("assumed"):
+        bits.append("가정 포함")
+    return ", ".join(bits)
+
+
+def _one_line(c: dict[str, Any]) -> str:
+    kind = c.get("kind")
+    head = f"{c.get('claim_id')} {_KIND_KO.get(kind, kind)} [{_flags(c)}]"
+    if c.get("item"):
+        head += f" {c['item']}"
+    if kind == "fact":
+        return f"{head}  \"{c.get('quote')}\"  ({c.get('loc')}, {c.get('published_date')})"
+    if c.get("text"):
+        return f"{head}  {c['text']}"
+    return head
+
+
+def _tree_lines(rows: list[dict[str, Any]], indent: int = 0) -> list[str]:
+    out = []
+    for row in rows:
+        c = row["claim"]
+        pad = "  " * (row["depth"] + indent)
+        if row.get("missing"):
+            out.append(f"{pad}{c['claim_id']} (장부에 없음)")
+            continue
+        line = pad + _one_line(c)
+        if not row.get("current", True):
+            line += "  [현재 판 아님]"
+        if row.get("cycle"):
+            line += "  [고리]"
+        elif row.get("repeat"):
+            line = f"{pad}{c['claim_id']}  [위에 펼침]"
+        out.append(line)
+    return out
+
+
+@claim_app.command("show")
+def claim_show(
+    ctx: typer.Context,
+    claim_id: str = typer.Argument(..., help="주장 번호"),
+    tree: bool = typer.Option(False, "--tree", help="기댄 주장의 사슬을 끝까지 펼친다"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """주장 하나를 보인다. 사실 옆에는 항상 인용을 함께 낸다."""
+    try:
+        out = claims.claim_show(_ws(ctx), claim_id, tree=tree)
+    except ValueError as e:
+        _fail(e)
+    c = out["claim"]
+    lines = [_one_line(c)]
+    lines.append(f"  종류 {c.get('kind')}  발행일 {c.get('published_date') or '-'}  기간 {c.get('period') or '-'}  "
+                 f"표시 {c.get('label')}  가정 포함 {'예' if c.get('assumed') else '아니오'}")
+    if c.get("kind") == "fact":
+        lines.append(f"  인용: \"{c.get('quote')}\"")
+        lines.append(f"  위치: {c.get('loc')}  말한 주체 {c.get('speaker')}  성격 {c.get('nature')}")
+        if c.get("num"):
+            n = c["num"]
+            lines.append(f"  수치: {n['raw']} (값 {n['value']}, 단위 {n['unit']}, 배수 {n['scale']}, 통화 {n['currency']}, "
+                         f"연결 여부 {n['basis']}, 기간 {n['period']}, 재작성 {n['restated']})")
+    if c.get("kind") == "premise" and c.get("num"):
+        n = c["num"]
+        lines.append(f"  수치: {n['value']} (단위 {n['unit']}, 배수 {n['scale']}, 통화 {n['currency']}, "
+                     f"연결 여부 {n['basis']}, 기간 {n['period']})")
+    if out.get("about"):
+        lines.append("  반박하는 주장: " + _one_line(out["about"]))
+    if c.get("deps"):
+        lines.append(f"  기댄 주장: {', '.join(c['deps'])}")
+    lines.append(f"  현재 판: {'예' if out['current'] else '아니오'}"
+                 + (f"  대체한 줄: {', '.join(out['superseded_by'])}" if out["superseded_by"] else "")
+                 + (f"  이 줄이 대체한 것: {out['supersedes']}" if out["supersedes"] else ""))
+    m = out["marks"]
+    for key in ("review", "judgment", "watch"):
+        if m[key]:
+            mk = m[key]
+            lines.append(f"  표시: {mk['mark']}" + (f" ({mk['reason']})" if mk.get("reason") else "")
+                         + (f" 원인 {mk['cause']}" if mk.get("cause") else ""))
+    for lk in m["links"]:
+        lines.append(f"  연결: {lk['target']} {lk['relation']} {lk['link_to']}")
+    if tree:
+        lines.append("사슬:")
+        lines.extend(_tree_lines(out["tree"], 1))
+    _emit(out, as_json, lines)
+
+
+@claim_app.command("add")
+def claim_add(
+    ctx: typer.Context,
+    loc: str = typer.Option(..., "--loc", help="위치 문자열(문장, 문장 범위, 수치 토큰, 표의 칸)"),
+    speaker: Optional[str] = typer.Option(None, "--speaker", help="party | auditor | regulator | third_party"),
+    nature: Optional[str] = typer.Option(None, "--nature", help="actual | term | plan | outlook | report"),
+    node: Optional[str] = typer.Option(None, "--node", help="붙일 마디"),
+    item: Optional[str] = typer.Option(None, "--item", help="짧은 항목 이름(40자 이하)"),
+    subject: Optional[str] = typer.Option(None, "--subject", help="대상 개체"),
+    period: Optional[str] = typer.Option(None, "--period", help="대상 기간. 없으면 문서의 기간"),
+    supersedes: Optional[str] = typer.Option(None, "--supersedes", help="대체할 주장"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """위치를 손으로 주어 사실을 적는다. 인용은 코드가 원문에서 자른다."""
+    try:
+        out = claims.claim_add(_ws(ctx), loc=loc, speaker=speaker, nature=nature, node=node, item=item,
+                               subject=subject, period=period, supersedes=supersedes)
+    except ValueError as e:
+        _fail(e)
+    if out["ok"]:
+        lines = [f"추가: {_one_line(out['claim'])}"]
+        if out["review_marked"]:
+            lines.append(f"  재검토 표시를 붙였다: {', '.join(out['review_marked'])}")
+        _emit(out, as_json, lines)
+        return
+    _emit(out, as_json, [f"탈락: {out['reason']}  {out['detail']}"])
+    raise typer.Exit(1)
+
+
+@claim_app.command("link")
+def claim_link(
+    ctx: typer.Context,
+    premise_id: str = typer.Argument(..., help="사용자 전제"),
+    fact_id: str = typer.Argument(..., help="사실"),
+    relation: str = typer.Option(..., "--relation", help="supports | contradicts"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """사용자 전제와 같은 내용의 사실을 잇는다. 전제 줄은 고치지 않는다."""
+    try:
+        out = claims.link(_ws(ctx), premise_id, fact_id, relation)
+    except ValueError as e:
+        _fail(e)
+    _emit(out, as_json, [f"연결: {premise_id} {relation} {fact_id}", "  " + _one_line(out["fact"])])
+
+
+@app.command()
+def premise(
+    ctx: typer.Context,
+    text: str = typer.Argument(..., help="전제의 글"),
+    about: Optional[str] = typer.Option(None, "--about", help="반박하는 주장"),
+    value: Optional[str] = typer.Option(None, "--value", help="수치 전제의 값"),
+    like: Optional[str] = typer.Option(None, "--like", help="단위와 기준을 물려받을 수치 주장"),
+    unit: Optional[str] = typer.Option(None, "--unit"),
+    scale: Optional[str] = typer.Option(None, "--scale", help="단위 낱말의 배수(예: 1000000)"),
+    currency: Optional[str] = typer.Option(None, "--currency", help="통화 코드. 금액이 아니면 none"),
+    basis: Optional[str] = typer.Option(None, "--basis", help="consolidated | separate | none"),
+    period: Optional[str] = typer.Option(None, "--period"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """사용자 전제를 적는다. 표시는 지금의 전송 모드가 정한다."""
+    try:
+        out = claims.premise(_ws(ctx), text, about=about, value=value, like=like, unit=unit, scale=scale,
+                             currency=currency, basis=basis, period=period)
+    except ValueError as e:
+        _fail(e)
+    if not out["ok"]:
+        _emit(out, as_json, [f"탈락: {out['reason']}  {out['detail']}"])
+        raise typer.Exit(1)
+    lines = [f"추가: {_one_line(out['claim'])}"]
+    n = out["claim"].get("num")
+    if n:
+        lines.append(f"  수치: {n['value']} (단위 {n['unit']}, 배수 {n['scale']}, 통화 {n['currency']}, "
+                     f"연결 여부 {n['basis']}, 기간 {n['period']})")
+    if out.get("about"):
+        lines.append("  반박하는 주장: " + _one_line(out["about"]))
+    _emit(out, as_json, lines)
+
+
+@app.command()
+def accept(
+    ctx: typer.Context,
+    claim_id: str = typer.Argument(..., help="추정 또는 제안"),
+    reason: Optional[str] = typer.Option(None, "--reason"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """추정이나 제안을 받아들인다."""
+    try:
+        out = claims.accept(_ws(ctx), claim_id, reason)
+    except ValueError as e:
+        _fail(e)
+    _emit(out, as_json, [f"받아들임: {claim_id}"])
+
+
+@app.command()
+def reject(
+    ctx: typer.Context,
+    claim_id: str = typer.Argument(..., help="추정 또는 제안"),
+    reason: str = typer.Option(..., "--reason"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """추정이나 제안을 기각한다. 기각된 추정에 기댄 제안은 보고에서 빠진다."""
+    try:
+        out = claims.reject(_ws(ctx), claim_id, reason)
+    except ValueError as e:
+        _fail(e)
+    lines = [f"기각: {claim_id}"]
+    for p in out["dropped_proposals"]:
+        lines.append(f"  보고에서 빠질 제안: {_one_line(p)}")
+    _emit(out, as_json, lines)
+
+
+@app.command("verify")
+def verify_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) -> None:
+    """장부의 모든 줄을 다시 확인한다. 파일을 고치지 않는다."""
+    try:
+        out = claims.verify_all(_ws(ctx))
+    except ValueError as e:
+        _fail(e)
+    lines = [f"경고: {w}" for w in out["warnings"]]
+    for line in out["lines"]:
+        if line["ok"]:
+            lines.append(f"{line['claim_id']} ok")
+        else:
+            for p in line["problems"]:
+                lines.append(f"{line['claim_id']} {p}")
+    bad = sum(1 for x in out["lines"] if not x["ok"])
+    lines.append(f"주장 {out['claims']}  어긋남 {bad}")
+    _emit(out, as_json, lines)
+    if not out["ok"]:
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":
