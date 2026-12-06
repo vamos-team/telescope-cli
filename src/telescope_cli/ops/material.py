@@ -1,0 +1,110 @@
+"""자료 조작: add, docs, show, search. (fetch와 기존 장부와의 비교는 T08, T10에서 더한다.)
+
+함수는 출력하지 않고 결과를 dict로 돌려준다. 연결 장치의 이름과 식별자 형식으로 가르지 않는다.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+from ..connectors import ConnectorError, registered
+from ..ids import format_loc, parse_loc
+from ..ingest import IngestError, shape, store
+from ..search import catalog, rg
+from ..workspace import Workspace
+
+
+def add(
+    ws: Workspace,
+    file: Path | str,
+    *,
+    date: str,
+    label: str,
+    entity: str | None = None,
+    entity_code: str | None = None,
+    period: str | None = None,
+    title: str | None = None,
+    fmt: str = "xml_generic",
+) -> dict[str, Any]:
+    """파일 하나를 받아 적재한다. `--label`과 `--date`는 기본값이 없다."""
+    store.check_date(date)
+    store.check_period(period)
+    if fmt not in store.FORMATS:
+        raise IngestError(f"모르는 형식이다: {fmt!r}. 형식: {', '.join(store.FORMATS)}")
+    ref = str(file)
+    for conn in registered():
+        cand = conn.accepts(ref, "file")
+        if cand is not None:
+            break
+    else:
+        raise ConnectorError(f"파일을 찾지 못했다: {ref}")
+    user = {"label": label, "published_date": date, "entity": entity, "entity_code": entity_code,
+            "period": period, "title": title, "fmt": fmt}
+    cand = dataclasses.replace(cand, params={**cand.params, **{k: v for k, v in user.items() if v is not None}})
+    docs = []
+    for f in conn.fetch(cand):
+        r = store.ingest(
+            ws, f.data, connector=cand.connector, fmt=f.fmt, ext=f.ext, title=f.title, label=f.label,
+            published_date=f.published_date, entity=f.entity, entity_code=f.entity_code, period=f.period,
+            attrs=f.attrs, ref=f.ref, url=f.url, fetched_at=f.fetched_at, parse_data=f.parse_data,
+        )
+        if r.duplicate and r.stored_label != f.label:
+            raise IngestError(
+                f"이미 {r.stored_label}로 적재한 원본이다: {r.doc_id}. 요청한 표시는 {f.label}다. "
+                "아무것도 바꾸지 않았다. 적재한 문서의 표시는 고치지 않는다"
+            )
+        docs.append(dataclasses.asdict(r))
+    return {"docs": docs, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
+
+
+def docs(ws: Workspace) -> dict[str, Any]:
+    as_of = ws.settings.as_of
+    out = []
+    for m in catalog.list_docs(ws):
+        sections = shape.list_sections(ws, m["doc_id"])
+        out.append({
+            "doc_id": m["doc_id"], "title": m.get("title"), "label": m.get("label"),
+            "connector": m.get("connector"), "format": m.get("format"),
+            "published_date": m.get("published_date"), "period": m.get("period"), "entity": m.get("entity"),
+            "after_as_of": (m.get("published_date") or "") > as_of, "fact_eligible": m.get("fact_eligible"),
+            "sections": len(sections), "tables": sum(1 for s in sections if s.get("kind") == "table"),
+        })
+    return {"docs": out, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
+
+
+def show(ws: Workspace, loc: str, around: int = 2) -> dict[str, Any]:
+    """위치의 원문과 주변. 문서를 가리키면 문서 정보와 구역 목록을 준다."""
+    parsed = parse_loc(loc)
+    out = shape.context(ws, parsed, around=around)
+    if parsed.kind == "doc":
+        out["meta"] = shape.load_meta(ws, parsed.doc_id)
+        out["sections"] = shape.list_sections(ws, parsed.doc_id)
+    out["loc"] = format_loc(parsed)
+    return out
+
+
+def search(
+    ws: Workspace,
+    queries: list[str],
+    *,
+    doc: list[str] | None = None,
+    source: list[str] | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict[str, Any]:
+    if date_from:
+        store.check_date(date_from, "--from")
+    if date_to:
+        store.check_date(date_to, "--to")
+    scope = rg.Scope(
+        doc_ids=tuple(doc) if doc else None,
+        connectors=tuple(source) if source else None,
+        published_from=date_from,
+        published_to=date_to,
+    )
+    result = rg.search(ws, queries, scope)
+    out = result.as_dict()
+    out["corpus_rev"] = catalog.corpus_rev(ws)
+    return out

@@ -203,7 +203,8 @@ class Workspace:
     def doc_ids(self) -> list[str]:
         if not self.docs_dir.exists():
             return []
-        return sorted(p.name for p in self.docs_dir.iterdir() if p.is_dir())
+        # 점으로 시작하는 폴더는 적재 중인 임시 폴더다.
+        return sorted(p.name for p in self.docs_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
 
     # ---- 아젠다, 장부, 노트, 기록 ----
     @property
