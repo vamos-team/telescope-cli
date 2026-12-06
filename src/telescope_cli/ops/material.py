@@ -12,6 +12,7 @@ from typing import Any
 from ..connectors import ConnectorError, registered
 from ..ids import format_loc, parse_loc
 from ..ingest import IngestError, shape, store
+from ..notes import resolve
 from ..search import catalog, rg
 from ..workspace import Workspace
 
@@ -33,6 +34,12 @@ def add(
     store.check_period(period)
     if fmt not in store.FORMATS:
         raise IngestError(f"모르는 형식이다: {fmt!r}. 형식: {', '.join(store.FORMATS)}")
+    if entity or entity_code:
+        # 적재한 뒤에 개체 줄에서 실패하지 않게 이름을 먼저 본다
+        try:
+            resolve.check_name(entity or entity_code, {"entity_code": entity_code} if entity_code else None)
+        except ValueError as e:
+            raise IngestError(str(e)) from None
     ref = str(file)
     for conn in registered():
         cand = conn.accepts(ref, "file")
@@ -56,7 +63,12 @@ def add(
                 "아무것도 바꾸지 않았다. 적재한 문서의 표시는 고치지 않는다"
             )
         docs.append(dataclasses.asdict(r))
-    return {"docs": docs, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
+    entity_id = None
+    if entity or entity_code:
+        # 개체 줄. 이름과 식별자는 문서에서 온 글이므로 표시는 문서의 표시다.
+        codes = {"entity_code": entity_code} if entity_code else None
+        entity_id = resolve.ensure(ws, entity or entity_code, "company", codes, label)
+    return {"docs": docs, "entity_id": entity_id, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
 
 
 def docs(ws: Workspace) -> dict[str, Any]:

@@ -12,7 +12,10 @@ from .. import jsonl
 from ..ingest import shape
 from ..ingest.normalize import NORM_VERSION
 from ..ingest.shape import LocError
+from ..agenda import close
+from ..agenda import store as agenda_store
 from ..ledger import deps, store, verify
+from ..notes import store as notes_store
 from ..ledger.schema import (
     ClaimKind,
     Ctx,
@@ -47,11 +50,40 @@ def claim_add(
     period: str | None = None,
     supersedes: str | None = None,
 ) -> dict[str, Any]:
-    """손으로 위치를 주어 사실을 적는다. 인용은 코드가 원문에서 자른다."""
+    """손으로 위치를 주어 사실을 적는다. 인용은 코드가 원문에서 자른다.
+
+    주장이 들어가면 그 마디의 닫는 조건을 다시 보고(01의 닫는 시점: 읽지 않은 탐색 결과가 없을 때),
+    대체한 주장이 있으면 그 주장으로 닫혀 있던 마디를 다시 본다.
+    """
+    if node is not None and agenda_store.get(ws, node) is None:
+        raise ValueError(f"없는 마디다: {node}")
+    if subject is not None and notes_store.get_entity(ws, subject) is None:
+        raise ValueError(f"없는 개체다: {subject}")
     request = {"kind": ClaimKind.FACT.value, "loc": loc, "speaker": speaker, "nature": nature, "item": item,
                "subject": subject, "period": period, "supersedes": supersedes}
     # item은 사용자가 쓴 글일 수 있다. 표시는 지금의 전송 모드가 정한다.
-    return _outcome(store.append(ws, request, Ctx(node_id=node, mode=ws.settings.mode)))
+    out = _outcome(store.append(ws, request, Ctx(node_id=node, mode=ws.settings.mode)))
+    out["closed"], out["reopened"] = [], []
+    if not out["ok"]:
+        return out
+    if supersedes is not None:
+        out["reopened"] = [n.node_id for n in close.reopen_affected(ws, [supersedes])]
+    if node is not None and not unread_results(ws, node):
+        out["closed"] = [n.node_id for n in close.apply(ws, node)]
+    return out
+
+
+def unread_results(ws: Workspace, node_id: str) -> list[str]:
+    """그 마디의 탐색 결과 가운데 아직 읽지 않은 구역. 남아 있으면 마디를 닫지 않는다(01의 닫는 시점).
+
+    탐색(`search`)의 `results`에서 성공한 읽기(`read`, `redo`가 빈 것)의 대상을 뺀다.
+    """
+    calls = [c for c in jsonl.read(ws.calls_file) if c.get("node_id") == node_id and c.get("ok")]
+    found = [r for c in calls if c.get("action") == "search" for r in (c.get("results") or [])
+             if isinstance(r, str)]
+    read = {(c.get("args") or {}).get("target") for c in calls
+            if c.get("action") == "read" and not ((c.get("read") or {}).get("redo"))}
+    return [r for r in dict.fromkeys(found) if r not in read]
 
 
 def _summary(c: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -156,7 +188,8 @@ def reject(ws: Workspace, claim_id: str, reason: str) -> dict[str, Any]:
     if claim.get("kind") == ClaimKind.ESTIMATE:
         dropped = [_summary(c) for c in store.current(ws)
                    if c.get("kind") == ClaimKind.PROPOSAL and claim_id in (c.get("based_on") or [])]
-    return {"claim_id": claim_id, "mark": mark, "dropped_proposals": dropped}
+    reopened = [n.node_id for n in close.reopen_affected(ws, [claim_id])]
+    return {"claim_id": claim_id, "mark": mark, "dropped_proposals": dropped, "reopened": reopened}
 
 
 def link(ws: Workspace, a: str, b: str, relation: str) -> dict[str, Any]:

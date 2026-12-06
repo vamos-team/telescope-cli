@@ -1,0 +1,364 @@
+"""아젠다 조작: show, add, edit, hold, drop, reopen, move, scope, watch. 모델을 부르지 않는다.
+
+사용자가 만든 마디는 `origin: user`, `approved: true`이고, 질문 글의 표시는 만든 때의 전송 모드가 정한다.
+사용자가 손으로 정할 수 있는 상태는 `hold`와 `open`뿐이다. 닫기는 `agenda.close`가 장부를 보고 한다.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .. import labels
+from ..agenda import close, expand, priority, store
+from ..agenda.schema import USER_HOLD_REASONS, Node, NodeKind, Scope, Status, Template
+from ..ledger import store as ledger_store
+from ..ledger.schema import ENTITY_ID_RE, NODE_ID_RE
+from ..notes import resolve
+from ..notes import store as notes_store
+from ..workspace import Workspace
+from .claims import unread_results
+
+
+def _input_label(ws: Workspace) -> str:
+    return labels.for_input(ws.settings.mode)
+
+
+def _entity_ref(ws: Workspace, ref: str, type_: str | None, *, create: bool = True) -> str:
+    """개체 번호 또는 이름. 이름은 규칙으로 풀고, 없으면(`create`) 개체 줄을 만든다.
+
+    종류(`type_`)를 주지 않으면 종류와 관계없이 풀고, 새로 만들 때만 `other`로 둔다.
+    """
+    ref = (ref or "").strip()
+    if not ref:
+        raise ValueError("개체가 비었다")
+    if ENTITY_ID_RE.fullmatch(ref):
+        if notes_store.get_entity(ws, ref) is None:
+            raise ValueError(f"없는 개체다: {ref}")
+        return notes_store.get_entity(ws, ref)["entity_id"]
+    if not create or type_ is None:
+        found = resolve.resolve(ws, ref)
+        if found is not None:
+            return found
+        if not create:
+            raise ValueError(f"개체를 찾지 못했다: {ref!r}")
+    # 사용자가 친 이름이므로 표시는 지금의 전송 모드가 정한다
+    return resolve.ensure(ws, ref, type_ or "other", None, _input_label(ws))
+
+
+def _settle(ws: Workspace, node_id: str | None) -> tuple[list[str], list[str]]:
+    """나무가 바뀐 뒤 마디 하나의 닫힘을 다시 맞춘다. (닫힌 마디, 다시 연 마디).
+
+    열린 마디는 읽지 않은 탐색 결과가 없을 때만 닫는다(01의 닫는 시점). 닫힌 마디는 근거를 다시 본다.
+    """
+    if node_id is None:
+        return [], []
+    tree = store.load(ws)
+    node = tree.need(node_id)
+    if node.status == Status.OPEN:
+        # 닫는 시점의 규칙은 잎에만 쓴다. 자식이 있는 마디는 자식으로만 닫힌다(close.apply의 위로 오르기와 같다).
+        if not tree.children(node_id) and unread_results(ws, node_id):
+            return [], []
+        return [n.node_id for n in close.apply(ws, node_id)], []
+    if node.status in close.CLOSED:
+        return [], [n.node_id for n in close.recheck(ws, node_id)]
+    return [], []
+
+
+def _entity_key(ws: Workspace, ref: str, type_: str | None) -> str:
+    """`_entity_ref`가 쓸 개체를 파일을 쓰지 않고 미리 정한다. 틀린 참조는 여기서 ValueError다.
+
+    이미 있는 개체면 그 번호, 새로 만들 이름이면 `new:<정규화한 이름>`이다(같은 키는 한 개체로 합쳐진다).
+    """
+    ref = (ref or "").strip()
+    if not ref:
+        raise ValueError("개체가 비었다")
+    if ENTITY_ID_RE.fullmatch(ref):
+        ent = notes_store.get_entity(ws, ref)
+        if ent is None:
+            raise ValueError(f"없는 개체다: {ref}")
+        return ent["entity_id"]
+    found = resolve.resolve(ws, ref, type_)
+    if found is None and type_ is None:
+        found = resolve.resolve(ws, ref)
+    if found is not None:
+        return found
+    resolve.check_name(ref)
+    return f"new:{type_ or 'other'}:{resolve.normalize_name(ref)}"
+
+
+def _node_row(n: Node, tree: store.Tree, claim_counts: dict[str, int], watched: set[str], base: int) -> dict[str, Any]:
+    return {
+        "node_id": n.node_id, "parent": n.parent, "kind": n.kind, "question": n.question, "status": n.status,
+        "status_reason": n.status_reason, "closed_by": list(n.closed_by), "depth": n.depth, "indent": n.depth - base,
+        "order": n.order, "label": n.label, "approved": n.approved, "origin": n.origin,
+        "size": n.size.ratio if n.size else None, "claims": claim_counts.get(n.node_id, 0),
+        "watched": priority.is_watched(n, watched), "target": n.target.model_dump(mode="json"),
+        "scope": n.scope.model_dump(mode="json"), "stamped_from": n.stamped_from, "stamp_slot": n.stamp_slot,
+        "children": len(tree.children(n.node_id)),
+    }
+
+
+def show(ws: Workspace, node_id: str | None = None) -> dict[str, Any]:
+    tree = store.load(ws)
+    if node_id is not None:
+        top = tree.need(node_id)
+        nodes, base = [top, *tree.descendants(node_id)], top.depth
+    else:
+        nodes, base = tree.walk(), 0
+    counts: dict[str, int] = {}
+    for c in ledger_store.view(ws).current():
+        if c.get("node_id"):
+            counts[c["node_id"]] = counts.get(c["node_id"], 0) + 1
+    watched = priority.watched_ids(ws)
+    return {"nodes": [_node_row(n, tree, counts, watched, base) for n in nodes], "total": len(tree),
+            "limits": {"max_nodes": ws.settings.limits.max_nodes, "max_depth": ws.settings.limits.max_depth,
+                       "max_children": ws.settings.limits.max_children}}
+
+
+def add(
+    ws: Workspace,
+    question: str,
+    *,
+    kind: str,
+    parent: str | None = None,
+    target: str | None = None,
+    target_type: str | None = None,
+    set_name: str | None = None,
+    members: list[str] | None = None,
+    child_kind: str = NodeKind.VALUE.value,
+) -> dict[str, Any]:
+    """사용자의 마디를 만든다. 대상이 집합이면 질문을 틀 하나로 써서 바로 하위 마디를 찍는다."""
+    kind = NodeKind(kind).value
+    members = list(members or [])
+    if target and (set_name or members):
+        raise ValueError("--target과 --set은 함께 쓰지 않는다")
+    if bool(set_name) != bool(members):
+        raise ValueError("집합은 --set 이름과 --member 하나 이상을 함께 준다")
+    if not question or not question.strip():
+        raise ValueError("질문이 비었다")
+    label = _input_label(ws)
+    template = None
+    if set_name:
+        template = Template(kind=child_kind, question=question)   # {대상} 자리가 없으면 ValueError
+    lim = ws.settings.limits
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        # 개체 줄을 쓰기 전에 참조와 한도를 모두 본다. 마디가 거부되면 어느 파일도 바뀌지 않는다.
+        # 집합이면 찍어 낼 하위 마디(같은 개체로 풀리는 대상은 하나로 센다)의 자리와 깊이도 함께 본다.
+        if target_type is not None:
+            notes_store.EntityType(target_type)
+        keys = [_entity_key(ws, r, target_type) for r in ([target] if target else members)]
+        extra = len(dict.fromkeys(keys)) if template is not None else 0
+        depth = store.check_add(tree, lim, parent, nodes=1 + extra)
+        if template is not None and depth + 1 > lim.max_depth:
+            raise store.LimitError("max_depth", f"찍어 낼 마디의 깊이 {depth + 1}가 max_depth={lim.max_depth}를 넘는다")
+        tgt: dict[str, Any] = {}
+        if target:
+            tgt = {"entities": [_entity_ref(ws, target, target_type)]}
+        elif set_name:
+            ids = list(dict.fromkeys(_entity_ref(ws, m, target_type) for m in members))
+            tgt = {"set": {"name": set_name.strip(), "members": ids}}
+        trigger = {"type": "question", "text": question.strip(), "doc_id": None} if parent is None else None
+        node = store.add_node(ws, parent=parent, kind=kind, question=question, target=tgt, origin="user",
+                              label=label, approved=True, trigger=trigger)
+        reopened = close.reopen_ancestors(ws, node.node_id)
+        out: dict[str, Any] = {"node": node.to_record(), "stamped": [], "trimmed": 0,
+                               "reopened": [n.node_id for n in reopened]}
+        if template is not None:
+            r = expand.stamp(ws, node.node_id, [template], label)
+            out.update(node=r.set_node.to_record(), stamped=[n.to_record() for n in r.created], trimmed=r.trimmed)
+        return out
+
+
+def edit(ws: Workspace, node_id: str, *, question: str | None = None, kind: str | None = None,
+         target: str | None = None, target_type: str | None = None) -> dict[str, Any]:
+    """질문, 종류, 대상을 고친다. 질문을 고치면 표시는 이전 표시와 새 글의 표시를 합친다.
+
+    닫힌 마디를 고치면 `open`으로 돌리고 닫는 조건을 다시 본다.
+    """
+    if question is None and kind is None and target is None:
+        raise ValueError("고칠 것이 없다(--question, --kind, --target)")
+    with store.agenda_lock(ws):
+        node = store.load(ws).need(node_id)
+        changes: dict[str, Any] = {}
+        if question is not None:
+            if not question.strip():
+                raise ValueError("질문이 비었다")
+            changes["question"] = question.strip()
+            changes["label"] = labels.merge([node.label, _input_label(ws)])
+            if node.trigger is not None and node.trigger.type == "question":
+                changes["trigger"] = {**node.trigger.model_dump(mode="json"), "text": question.strip()}
+        if kind is not None:
+            changes["kind"] = NodeKind(kind).value
+        if target is not None:
+            if node.target.set is not None:
+                raise ValueError("대상이 집합인 마디의 대상은 바꾸지 않는다")
+            if node.stamped_from is not None:
+                raise ValueError("집합 마디가 찍어 낸 마디의 대상은 바꾸지 않는다")
+            changes["target"] = {"entities": [_entity_ref(ws, target, target_type)]}
+        was_closed = node.status in close.CLOSED
+        if was_closed:
+            changes.update(status=Status.OPEN.value, status_reason=None, closed_by=[])
+        updated = store.update(ws, node_id, **changes)
+        reopened = [n.node_id for n in close.reopen_ancestors(ws, node_id)] if was_closed else []
+        closed, _ = _settle(ws, node_id)
+        return {"node": (store.get(ws, node_id) or updated).to_record(), "reopened": reopened, "closed": closed}
+
+
+def _hold(ws: Workspace, node_id: str, reason: str) -> dict[str, Any]:
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        node = tree.need(node_id)
+        changed = [store.set_status(ws, node_id, Status.HOLD, reason)]
+        for d in tree.descendants(node_id):
+            if d.status == Status.OPEN:
+                changed.append(store.set_status(ws, d.node_id, Status.HOLD, reason))
+        # 마지막으로 열려 있던 가지를 보류하면 부모가 닫힐 수 있다
+        closed, _ = _settle(ws, node.parent)
+        return {"node": changed[0].to_record(), "changed": [n.node_id for n in changed], "was": node.status,
+                "closed": closed}
+
+
+def hold(ws: Workspace, node_id: str) -> dict[str, Any]:
+    return _hold(ws, node_id, "user_hold")
+
+
+def drop(ws: Workspace, node_id: str) -> dict[str, Any]:
+    """지우지 않는다. `hold`(`user_drop`)로 둔다. 마디 수에는 계속 든다."""
+    return _hold(ws, node_id, "user_drop")
+
+
+def _open(ws: Workspace, node_id: str) -> Node:
+    return store.update(ws, node_id, status=Status.OPEN.value, status_reason=None, closed_by=[],
+                        counters={"steps": 0, "idle": 0, "failures": 0})
+
+
+def reopen(ws: Workspace, node_id: str) -> dict[str, Any]:
+    """`open`으로 돌리고 계수기를 0으로 한다. 사용자가 보류한 후손도 연다. 닫혀 있던 조상도 연다."""
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        tree.need(node_id)
+        changed = [_open(ws, node_id)]
+        ancestors = close.reopen_ancestors(ws, node_id)
+        for d in tree.descendants(node_id):
+            if d.status == Status.HOLD and d.status_reason in USER_HOLD_REASONS:
+                changed.append(_open(ws, d.node_id))
+                # 사이에 닫혀 있던 마디도 연다(열린 자식을 둔 닫힌 마디가 남지 않게)
+                ancestors += close.reopen_ancestors(ws, d.node_id)
+        return {"node": changed[0].to_record(), "changed": [n.node_id for n in changed],
+                "reopened_ancestors": list(dict.fromkeys(n.node_id for n in ancestors))}
+
+
+def move(ws: Workspace, node_id: str, *, parent: str, order: int | None = None) -> dict[str, Any]:
+    """가지를 다른 부모 밑으로 옮긴다. 자기 후손 밑, 한도 밖으로는 옮기지 못한다."""
+    lim = ws.settings.limits
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        node = tree.need(node_id)
+        new_parent = tree.need(parent)
+        if node.parent is None:
+            raise ValueError("뿌리 마디는 옮기지 않는다")
+        if node.stamped_from is not None:
+            raise ValueError("집합 마디가 찍어 낸 마디는 옮기지 않는다")
+        subtree = [node, *tree.descendants(node_id)]
+        if parent == node_id or parent in {d.node_id for d in subtree}:
+            raise ValueError("자기 자신이나 자기 후손 밑으로는 옮기지 못한다")
+        if order is not None and order < 1:
+            raise ValueError("--order는 1부터다")
+        shift = new_parent.depth + 1 - node.depth
+        deepest = max(d.depth for d in subtree) + shift
+        if deepest > lim.max_depth:
+            raise store.LimitError("max_depth", f"옮기면 깊이가 {deepest}가 되어 max_depth={lim.max_depth}를 넘는다")
+        siblings = [k for k in tree.children(parent) if k.node_id != node_id]
+        if node.parent != parent and len(siblings) >= lim.max_children:
+            raise store.LimitError("max_children", f"{parent}의 가지가 이미 max_children={lim.max_children}개다")
+        old_parent = node.parent
+        pos = len(siblings) if order is None else min(order - 1, len(siblings))
+        line = [*siblings[:pos], node, *siblings[pos:]]
+        changed: list[str] = []
+        for i, k in enumerate(line, 1):
+            if k.node_id == node_id:
+                continue
+            if k.order != i:
+                store.update(ws, k.node_id, order=i)
+                changed.append(k.node_id)
+        new_order = line.index(node) + 1
+        store.update(ws, node_id, parent=parent, order=new_order, depth=node.depth + shift, root=new_parent.root)
+        changed.append(node_id)
+        for d in subtree[1:]:
+            if shift or d.root != new_parent.root:
+                store.update(ws, d.node_id, depth=d.depth + shift, root=new_parent.root)
+                changed.append(d.node_id)
+        # 이전 형제들의 순서를 1부터 다시 매긴다
+        if old_parent != parent:
+            for i, k in enumerate(store.load(ws).children(old_parent), 1):
+                if k.order != i:
+                    store.update(ws, k.node_id, order=i)
+                    changed.append(k.node_id)
+        reopened: list[str] = []
+        if any(d.status == Status.OPEN for d in store.load(ws).descendants(node_id)) or \
+                store.load(ws).need(node_id).status == Status.OPEN:
+            reopened = [n.node_id for n in close.reopen_ancestors(ws, node_id)]
+        # 이전 부모는 가지를 잃었고 새 부모는 가지를 얻었다. 둘 다 닫힘을 다시 맞춘다.
+        closed: list[str] = []
+        for nid in ([old_parent] if old_parent != parent else []) + [parent]:
+            c, r = _settle(ws, nid)
+            closed += c
+            reopened += r
+        return {"node": store.load(ws).need(node_id).to_record(), "changed": list(dict.fromkeys(changed)),
+                "reopened": list(dict.fromkeys(reopened)), "closed": list(dict.fromkeys(closed))}
+
+
+def scope(ws: Workspace, node_id: str, *, sources: list[str] | None = None, period_from: str | None = None,
+          period_to: str | None = None) -> dict[str, Any]:
+    """그 마디와 후손의 범위를 바꾼다. 찾지 못함과 한도 도달인 마디는 다시 연다.
+
+    닫혀 있던 마디는 새 범위로 닫는 조건을 다시 보고, 깨졌으면 연다.
+    """
+    if sources is None and period_from is None and period_to is None:
+        raise ValueError("바꿀 범위가 없다(--sources, --from, --to)")
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        top = tree.need(node_id)
+        targets = [top, *tree.descendants(node_id)]
+        new_scopes = {}
+        for n in targets:
+            data = n.scope.model_dump(mode="json")
+            if sources is not None:
+                data["sources"] = list(sources)
+            if period_from is not None:
+                data["period_from"] = period_from
+            if period_to is not None:
+                data["period_to"] = period_to
+            new_scopes[n.node_id] = Scope.model_validate(data).model_dump(mode="json")   # 틀리면 아무것도 쓰기 전에 ValueError
+        affected, reopened = [], []
+        for n in targets:
+            changes: dict[str, Any] = {"scope": new_scopes[n.node_id]}
+            if n.status in (Status.NOT_FOUND, Status.LIMIT):
+                changes.update(status=Status.OPEN.value, status_reason=None, closed_by=[],
+                               counters={"steps": 0, "idle": 0, "failures": 0})
+                reopened.append(n.node_id)
+            store.update(ws, n.node_id, **changes)
+            affected.append(n.node_id)
+        # 닫혀 있던 마디는 새 범위에서 다시 본다. 아래에서 위로, 조상까지.
+        # 깨졌으면 열고, 여전히 닫히면 새 범위에서 세는 주장으로 closed_by를 고친다.
+        for n in sorted(targets, key=lambda x: (-x.depth, x.node_id)):
+            reopened.extend(x.node_id for x in close.recheck(ws, n.node_id))
+        for nid in list(reopened):
+            reopened.extend(n.node_id for n in close.reopen_ancestors(ws, nid))
+        return {"affected": affected, "reopened": list(dict.fromkeys(reopened)), "scope": new_scopes[node_id]}
+
+
+def watch(ws: Workspace, target: str, *, off: bool = False) -> dict[str, Any]:
+    """개체나 마디에 지켜보기를 적는다. 바뀐 순서를 낸다. 다시 조사하지는 않는다."""
+    target = (target or "").strip()
+    if NODE_ID_RE.fullmatch(target):
+        store.load(ws).need(target)
+        tid = target
+    else:
+        tid = _entity_ref(ws, target, None, create=False)
+    ledger_store.add_mark(ws, tid, "unwatch" if off else "watch", by="user")
+    return {"target": tid, "watched": not off, "ranked": [n.node_id for n in priority.ranked(ws)]}
+
+
+__all__ = ["add", "drop", "edit", "hold", "move", "reopen", "scope", "show", "watch"]

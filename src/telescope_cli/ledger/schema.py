@@ -217,6 +217,33 @@ def period_str(value: Any) -> str:
     return value
 
 
+def period_bounds(value: str) -> tuple[str, str]:
+    """기간의 첫날과 끝날(`YYYY-MM-DD`). 범위 비교에 쓴다. 형식이 아니면 ValueError."""
+    period_str(value)
+    if "/" in value:
+        a, b = value.split("/")
+        return a, b
+    if "-" in value:
+        return value, value
+    year = int(value[:4])
+    if len(value) == 4:
+        return f"{year:04d}-01-01", f"{year:04d}-12-31"
+    n = int(value[5])
+    first, last = ((1, 6) if n == 1 else (7, 12)) if value[4] == "H" else (3 * n - 2, 3 * n)
+    end_day = {3: 31, 6: 30, 9: 30, 12: 31}[last]
+    return f"{year:04d}-{first:02d}-01", f"{year:04d}-{last:02d}-{end_day:02d}"
+
+
+def period_within(value: str, start: str | None, end: str | None) -> bool:
+    """`value` 기간 전체가 [`start`의 첫날, `end`의 끝날] 안에 드는가. 한쪽이 None이면 그쪽은 열려 있다."""
+    lo, hi = period_bounds(value)
+    if start is not None and lo < period_bounds(start)[0]:
+        return False
+    if end is not None and hi > period_bounds(end)[1]:
+        return False
+    return True
+
+
 def is_period(value: Any) -> bool:
     try:
         period_str(value)

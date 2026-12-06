@@ -56,6 +56,44 @@ def _default(value: Any) -> Any:
     raise TypeError(f"JSON으로 쓸 수 없는 값이다: {type(value).__name__}")
 
 
+_dir_locks: dict[str, threading.RLock] = {}
+_dir_locks_guard = threading.Lock()
+_dir_depth = threading.local()
+
+
+@contextmanager
+def dir_lock(lock_file: Path) -> Iterator[None]:
+    """여러 파일에 걸친 확인과 쓰기를 하나씩 하게 하는 잠금(장부, 아젠다, 관계 노트).
+
+    프로세스 사이는 `lock_file`의 파일 잠금, 스레드 사이는 RLock으로 막는다. 같은 스레드는 다시 들어가도 된다.
+    """
+    key = str(lock_file)
+    with _dir_locks_guard:
+        rlock = _dir_locks.setdefault(key, threading.RLock())
+    with rlock:
+        depths: dict[str, int] = getattr(_dir_depth, "d", None) or {}
+        _dir_depth.d = depths
+        if depths.get(key, 0):
+            depths[key] += 1
+            try:
+                yield
+            finally:
+                depths[key] -= 1
+            return
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                depths[key] = 1
+                yield
+            finally:
+                depths[key] = 0
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+
 @contextmanager
 def _locked(path: Path) -> Iterator[Any]:
     path.parent.mkdir(parents=True, exist_ok=True)

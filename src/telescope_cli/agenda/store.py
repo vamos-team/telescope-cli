@@ -1,0 +1,234 @@
+"""`agenda.jsonl`의 추가와 접기. 마디는 지우지 않는다. 고칠 때는 같은 `node_id`로 새 줄을 추가한다."""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Iterable
+from contextlib import contextmanager
+from typing import Any, Iterator
+
+from .. import ids, jsonl, labels
+from ..workspace import Workspace
+from .schema import Node, Status, Trigger, check_status, parse_node
+
+
+class LimitError(ValueError):
+    """아젠다 한도(`max_depth`, `max_children`, `max_nodes`)에 걸려 쓰지 않았다."""
+
+    def __init__(self, limit: str, message: str):
+        super().__init__(message)
+        self.limit = limit
+
+
+class Tree:
+    """접은 아젠다. 마디는 `Node`다. 형제는 `order`, 그다음 `node_id` 순이다."""
+
+    def __init__(self, nodes: Iterable[Node]):
+        self.nodes: dict[str, Node] = {n.node_id: n for n in nodes}
+        self._kids: dict[str | None, list[Node]] = {}
+        for n in self.nodes.values():
+            self._kids.setdefault(n.parent, []).append(n)
+        for kids in self._kids.values():
+            kids.sort(key=lambda n: (n.order, n.node_id))
+
+    def __len__(self) -> int:
+        return len(self.nodes)
+
+    def __contains__(self, node_id: object) -> bool:
+        return node_id in self.nodes
+
+    def get(self, node_id: str) -> Node | None:
+        return self.nodes.get(node_id)
+
+    def need(self, node_id: str) -> Node:
+        n = self.nodes.get(node_id)
+        if n is None:
+            raise ValueError(f"없는 마디다: {node_id}")
+        return n
+
+    def children(self, node_id: str) -> list[Node]:
+        return list(self._kids.get(node_id, []))
+
+    def roots(self) -> list[Node]:
+        return list(self._kids.get(None, []))
+
+    def ancestors(self, node_id: str) -> list[Node]:
+        """부모부터 뿌리까지."""
+        out: list[Node] = []
+        seen = {node_id}
+        cur = self.need(node_id).parent
+        while cur is not None and cur not in seen and cur in self.nodes:
+            seen.add(cur)
+            out.append(self.nodes[cur])
+            cur = self.nodes[cur].parent
+        return out
+
+    def descendants(self, node_id: str) -> list[Node]:
+        """앞에서부터(전위) 자손 전체. 자기는 넣지 않는다."""
+        out: list[Node] = []
+        seen = {node_id}
+        stack = list(reversed(self.children(node_id)))
+        while stack:
+            n = stack.pop()
+            if n.node_id in seen:
+                continue
+            seen.add(n.node_id)
+            out.append(n)
+            stack.extend(reversed(self.children(n.node_id)))
+        return out
+
+    def leaves(self) -> list[Node]:
+        return [n for n in self.walk() if not self._kids.get(n.node_id)]
+
+    def walk(self) -> list[Node]:
+        """뿌리마다 전위 순서로 모든 마디."""
+        out: list[Node] = []
+        for r in self.roots():
+            out.append(r)
+            out.extend(self.descendants(r.node_id))
+        return out
+
+
+@contextmanager
+def agenda_lock(ws: Workspace) -> Iterator[None]:
+    """번호 발급, 한도 검사, 여러 줄의 고침을 하나씩 한다."""
+    with jsonl.dir_lock(ws.root / ".agenda.lock"):
+        yield
+
+
+def _records(ws: Workspace) -> list[dict[str, Any]]:
+    return jsonl.read(ws.agenda_file)
+
+
+def load(ws: Workspace) -> Tree:
+    """`agenda.jsonl`을 같은 `node_id`의 마지막 줄로 접는다. 모양이 틀린 마지막 줄은 경고하고 건너뛴다."""
+    nodes = []
+    for node_id, rec in jsonl.fold_last(_records(ws), "node_id").items():
+        try:
+            nodes.append(parse_node(rec))
+        except ValueError as e:
+            first = (str(e).strip().splitlines() or [""])[0]
+            warnings.warn(f"{ws.agenda_file}: 모양이 틀린 마디 줄을 건너뛰었다({node_id}: {first})", stacklevel=2)
+    return Tree(nodes)
+
+
+def get(ws: Workspace, node_id: str) -> Node | None:
+    return load(ws).get(node_id)
+
+
+def history(ws: Workspace, node_id: str) -> list[dict[str, Any]]:
+    """그 마디의 모든 줄(앞에서부터)."""
+    return [r for r in _records(ws) if r.get("node_id") == node_id]
+
+
+def _next_id(ws: Workspace) -> str:
+    best = 0
+    last = None
+    for r in _records(ws):
+        v = r.get("node_id")
+        if isinstance(v, str):
+            try:
+                n = ids.id_number("node", v)
+            except ValueError:
+                continue
+            if n > best:
+                best, last = n, v
+    return ids.next_id("node", last)
+
+
+def _write(ws: Workspace, node: Node) -> Node:
+    rec = node.to_record()
+    rec.pop("at", None)   # 쓰는 시각은 jsonl이 찍는다
+    written = jsonl.append(ws.agenda_file, rec)
+    return parse_node(written)
+
+
+def _limits(ws: Workspace):
+    return ws.settings.limits
+
+
+def check_add(tree: "Tree", lim: Any, parent: str | None, *, stamped: bool = False, nodes: int = 1) -> int:
+    """마디 `nodes`개를 `parent` 밑에 더할 수 있는지 본다. 한도에 걸리면 `LimitError`. 새 마디의 깊이를 돌려준다.
+
+    파일을 쓰지 않는다. 마디를 쓰기 전에 다른 파일(개체 줄)을 먼저 쓰는 조작이 미리 부른다.
+    """
+    if parent is not None:
+        p = tree.need(parent)
+        depth = p.depth + 1
+        if depth > lim.max_depth:
+            raise LimitError("max_depth", f"깊이 {depth}가 한도 max_depth={lim.max_depth}를 넘는다")
+        if not stamped and len(tree.children(parent)) >= lim.max_children:
+            raise LimitError("max_children", f"{parent}의 가지가 이미 max_children={lim.max_children}개다")
+    else:
+        depth = 0
+    if len(tree) + nodes > lim.max_nodes:
+        raise LimitError("max_nodes", f"마디 {nodes}개를 더할 자리가 없다(max_nodes={lim.max_nodes}, 지금 {len(tree)}개)")
+    return depth
+
+
+def add_node(
+    ws: Workspace,
+    *,
+    parent: str | None,
+    kind: str,
+    question: str,
+    target: dict[str, Any] | None = None,
+    origin: str,
+    label: str,
+    basis_claims: Iterable[str] = (),
+    approved: bool = True,
+    stamped_from: str | None = None,
+    stamp_slot: int | None = None,
+    trigger: dict[str, Any] | Trigger | None = None,
+    scope: dict[str, Any] | None = None,
+    run_id: str | None = None,
+) -> Node:
+    """새 번호로 한 줄을 추가한다. 한도에 걸리면 `LimitError`이고 아무것도 쓰지 않는다.
+
+    `label`은 부르는 쪽이 02의 아젠다 `label` 규칙으로 구해 넘긴다. 부모, 조상, 대상 개체의 표시는 합치지 않는다.
+    `scope`를 주지 않으면 부모의 범위를 물려받는다. 찍어 낸 마디(`stamped_from`)는 `max_children`을 보지 않는다.
+    """
+    labels.check(label)
+    with agenda_lock(ws):
+        tree = load(ws)
+        check_add(tree, _limits(ws), parent, stamped=stamped_from is not None)
+        if parent is not None:
+            p = tree.need(parent)
+            depth, root = p.depth + 1, p.root
+            order = max((k.order for k in tree.children(parent)), default=0) + 1
+            inherited = p.scope.model_dump(mode="json")
+        else:
+            depth, root = 0, None
+            order = max((r.order for r in tree.roots()), default=0) + 1
+            inherited = None
+        node_id = _next_id(ws)
+        node = Node(
+            node_id=node_id, parent=parent, root=root or node_id, kind=kind, question=question.strip(),
+            target=target or {}, origin=origin, basis_claims=list(basis_claims), approved=approved,
+            stamped_from=stamped_from, stamp_slot=stamp_slot,
+            scope=scope if scope is not None else (inherited or {}),
+            order=order, depth=depth, label=label, trigger=trigger, run_id=run_id,
+        )
+        return _write(ws, node)
+
+
+def update(ws: Workspace, node_id: str, **changes: Any) -> Node:
+    """바뀐 값을 넣은 마디 전체를 같은 `node_id`의 새 줄로 추가한다. 이전 줄은 남는다."""
+    if "node_id" in changes or "at" in changes:
+        raise ValueError("node_id와 at은 고치지 않는다")
+    with agenda_lock(ws):
+        cur = load(ws).need(node_id)
+        data = cur.to_record()
+        data.update(changes)
+        return _write(ws, parse_node(data))
+
+
+def set_status(ws: Workspace, node_id: str, status: str, reason: str | None,
+               closed_by: Iterable[str] = ()) -> Node:
+    """02의 짝 검사를 거쳐 상태를 바꾼다. `open`은 `closed_by`를 비운다."""
+    status, reason = check_status(status, reason)
+    closed = [] if status == Status.OPEN else list(dict.fromkeys(closed_by))
+    return update(ws, node_id, status=status, status_reason=reason, closed_by=closed)
+
+
+__all__ = ["LimitError", "Tree", "add_node", "check_add", "agenda_lock", "get", "history", "load", "set_status", "update"]

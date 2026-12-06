@@ -10,6 +10,7 @@ from typing import Any, Optional
 import typer
 from typer.core import TyperGroup
 
+from .ops import agenda as agenda_ops
 from .ops import claims, material, session
 from .search.rg import SearchError
 from .workspace import find_workspace
@@ -121,7 +122,7 @@ def add(
     file: Path = typer.Argument(..., help="넣을 파일"),
     date: str = typer.Option(..., "--date", help="발행일 YYYY-MM-DD"),
     label: str = typer.Option(..., "--label", help="public | internal. 기본값이 없다"),
-    entity: Optional[str] = typer.Option(None, "--entity", help="대상 개체의 이름(문서 정보에만 적는다)"),
+    entity: Optional[str] = typer.Option(None, "--entity", help="대상 개체의 이름. 문서 정보에 적고 개체 줄을 만든다"),
     entity_code: Optional[str] = typer.Option(None, "--entity-code", help="대상 개체의 외부 식별자"),
     period: Optional[str] = typer.Option(None, "--period", help="대상 기간(YYYY, YYYYHn, YYYYQn, 날짜, 구간)"),
     title: Optional[str] = typer.Option(None, "--title", help="제목. 없으면 파일 이름"),
@@ -145,6 +146,8 @@ def add(
         lines.append(f"  구역 {d['sections']}  문장 단위 {d['units']}  표 {d['tables']}  글로 저장한 표 {d['text_tables']}")
         if d["after_as_of"]:
             lines.append(f"  주의: 발행일이 기준 시점({out['as_of']}) 뒤다. 저장했지만 근거로 쓰지 못한다")
+    if out.get("entity_id"):
+        lines.append(f"개체: {out['entity_id']}")
     _emit(out, as_json, lines)
 
 
@@ -352,6 +355,10 @@ def claim_add(
         lines = [f"추가: {_one_line(out['claim'])}"]
         if out["review_marked"]:
             lines.append(f"  재검토 표시를 붙였다: {', '.join(out['review_marked'])}")
+        if out["closed"]:
+            lines.append(f"  닫힌 마디: {', '.join(out['closed'])}")
+        if out["reopened"]:
+            lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
         _emit(out, as_json, lines)
         return
     _emit(out, as_json, [f"탈락: {out['reason']}  {out['detail']}"])
@@ -437,6 +444,8 @@ def reject(
     lines = [f"기각: {claim_id}"]
     for p in out["dropped_proposals"]:
         lines.append(f"  보고에서 빠질 제안: {_one_line(p)}")
+    if out["reopened"]:
+        lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
     _emit(out, as_json, lines)
 
 
@@ -459,6 +468,177 @@ def verify_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")
     _emit(out, as_json, lines)
     if not out["ok"]:
         raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------- 아젠다
+
+agenda_app = typer.Typer(help="아젠다(질문 나무)를 보고 고친다. 마디를 지우지 않는다", no_args_is_help=True)
+app.add_typer(agenda_app, name="agenda")
+
+_STATUS_KO = {"open": "열림", "answered": "답함", "not_found": "이 범위에서 찾지 못함", "hold": "보류", "limit": "한도 도달"}
+
+
+def _node_line(r: dict[str, Any]) -> str:
+    status = _STATUS_KO.get(r["status"], r["status"])
+    if r.get("status_reason"):
+        status += f"({r['status_reason']})"
+    bits = [f"{r['node_id']} [{r['kind']}] {status}"]
+    if r.get("size") is not None:
+        bits.append(f"크기 {r['size']}")
+    bits.append(f"주장 {r['claims']}")
+    if r.get("watched"):
+        bits.append("지켜보기")
+    if r.get("label") == "internal":
+        bits.append("internal")
+    if r.get("closed_by"):
+        bits.append(f"닫은 주장 {', '.join(r['closed_by'])}")
+    return "  " * r["indent"] + "  ".join(bits) + f"  {r['question']}"
+
+
+def _agenda_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as e:   # LimitError 포함
+        _fail(e)
+
+
+@agenda_app.command("show")
+def agenda_show(
+    ctx: typer.Context,
+    node: Optional[str] = typer.Argument(None, help="이 마디부터. 없으면 나무 전체"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """나무를 들여쓰기로 낸다. 마디마다 번호, 종류, 상태와 사유, 크기, 주장 수, 지켜보기 여부."""
+    out = _agenda_call(agenda_ops.show, _ws(ctx), node)
+    lines = [_node_line(r) for r in out["nodes"]] or ["마디가 없다"]
+    lines.append(f"마디 {out['total']}/{out['limits']['max_nodes']}")
+    _emit(out, as_json, lines)
+
+
+@agenda_app.command("add")
+def agenda_add(
+    ctx: typer.Context,
+    question: str = typer.Argument(..., help="질문. 집합이면 대상 자리 {대상}을 둔다"),
+    kind: str = typer.Option(..., "--kind", help="locate | value | match | criterion | compare | estimate | options"),
+    parent: Optional[str] = typer.Option(None, "--parent", help="부모 마디. 없으면 뿌리 마디"),
+    target: Optional[str] = typer.Option(None, "--target", help="대상 개체(번호 또는 이름)"),
+    target_type: Optional[str] = typer.Option(None, "--target-type", help="이름의 개체 종류. 없으면 종류와 관계없이 풀고 새 개체는 other"),
+    set_name: Optional[str] = typer.Option(None, "--set", help="대상 집합의 이름"),
+    member: Optional[list[str]] = typer.Option(None, "--member", help="집합의 대상(여러 번)"),
+    child_kind: str = typer.Option("value", "--child-kind", help="집합에서 찍어 낼 마디의 종류"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """마디를 만든다. 사용자가 만든 마디는 승인된 것이고, 표시는 지금의 전송 모드가 정한다."""
+    out = _agenda_call(agenda_ops.add, _ws(ctx), question, kind=kind, parent=parent, target=target,
+                       target_type=target_type, set_name=set_name, members=member, child_kind=child_kind)
+    n = out["node"]
+    lines = [f"추가: {n['node_id']} [{n['kind']}] {n['label']}  {n['question']}"]
+    for k in out["stamped"]:
+        lines.append(f"  찍음: {k['node_id']} [{k['kind']}] {k['question']}")
+    if out["trimmed"]:
+        lines.append(f"  마디 수 한도로 줄인 틀: {out['trimmed']}개")
+    if out["reopened"]:
+        lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
+    _emit(out, as_json, lines)
+
+
+@agenda_app.command("edit")
+def agenda_edit(
+    ctx: typer.Context,
+    node: str = typer.Argument(...),
+    question: Optional[str] = typer.Option(None, "--question"),
+    kind: Optional[str] = typer.Option(None, "--kind"),
+    target: Optional[str] = typer.Option(None, "--target"),
+    target_type: Optional[str] = typer.Option(None, "--target-type"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """질문, 종류, 대상을 고친다. 닫힌 마디는 다시 열고 닫는 조건을 다시 본다."""
+    out = _agenda_call(agenda_ops.edit, _ws(ctx), node, question=question, kind=kind, target=target,
+                       target_type=target_type)
+    n = out["node"]
+    lines = [f"고침: {n['node_id']} [{n['kind']}] {n['status']} {n['label']}  {n['question']}"]
+    if out["reopened"]:
+        lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
+    if out["closed"]:
+        lines.append(f"  닫힌 마디: {', '.join(out['closed'])}")
+    _emit(out, as_json, lines)
+
+
+def _hold_cmd(ctx: typer.Context, fn, node: str, as_json: bool, verb: str) -> None:
+    out = _agenda_call(fn, _ws(ctx), node)
+    _emit(out, as_json, [f"{verb}: {', '.join(out['changed'])}"])
+
+
+@agenda_app.command("hold")
+def agenda_hold(ctx: typer.Context, node: str = typer.Argument(...), as_json: bool = typer.Option(False, "--json")) -> None:
+    """보류한다(user_hold). 열린 후손도 함께."""
+    _hold_cmd(ctx, agenda_ops.hold, node, as_json, "보류")
+
+
+@agenda_app.command("drop")
+def agenda_drop(ctx: typer.Context, node: str = typer.Argument(...), as_json: bool = typer.Option(False, "--json")) -> None:
+    """지우지 않고 보류(user_drop)로 둔다. 열린 후손도 함께."""
+    _hold_cmd(ctx, agenda_ops.drop, node, as_json, "뺌(보류 user_drop)")
+
+
+@agenda_app.command("reopen")
+def agenda_reopen(ctx: typer.Context, node: str = typer.Argument(...), as_json: bool = typer.Option(False, "--json")) -> None:
+    """다시 연다. 계수기를 0으로 하고 사용자가 보류한 후손도 연다."""
+    out = _agenda_call(agenda_ops.reopen, _ws(ctx), node)
+    lines = [f"다시 엶: {', '.join(out['changed'])}"]
+    if out["reopened_ancestors"]:
+        lines.append(f"  함께 열린 조상: {', '.join(out['reopened_ancestors'])}")
+    _emit(out, as_json, lines)
+
+
+@agenda_app.command("move")
+def agenda_move(
+    ctx: typer.Context,
+    node: str = typer.Argument(...),
+    parent: str = typer.Option(..., "--parent"),
+    order: Optional[int] = typer.Option(None, "--order", help="형제 사이의 자리(1부터)"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """가지를 옮긴다. 자기 후손 밑이나 한도 밖으로는 옮기지 못한다."""
+    out = _agenda_call(agenda_ops.move, _ws(ctx), node, parent=parent, order=order)
+    n = out["node"]
+    lines = [f"옮김: {n['node_id']} → {n['parent']} (자리 {n['order']}, 깊이 {n['depth']})"]
+    if out["reopened"]:
+        lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
+    if out["closed"]:
+        lines.append(f"  닫힌 마디: {', '.join(out['closed'])}")
+    _emit(out, as_json, lines)
+
+
+@app.command("scope")
+def scope_cmd(
+    ctx: typer.Context,
+    node: str = typer.Argument(...),
+    sources: Optional[list[str]] = typer.Option(None, "--sources", help="출처(여러 번)"),
+    period_from: Optional[str] = typer.Option(None, "--from", help="기간의 시작"),
+    period_to: Optional[str] = typer.Option(None, "--to", help="기간의 끝"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """마디와 후손의 조사 범위를 바꾼다. 찾지 못함과 한도 도달인 마디는 다시 연다."""
+    out = _agenda_call(agenda_ops.scope, _ws(ctx), node, sources=sources, period_from=period_from, period_to=period_to)
+    lines = [f"범위를 바꾼 마디: {', '.join(out['affected'])}"]
+    if out["reopened"]:
+        lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
+    _emit(out, as_json, lines)
+
+
+@app.command("watch")
+def watch_cmd(
+    ctx: typer.Context,
+    target: str = typer.Argument(..., help="개체(번호 또는 이름) 또는 마디"),
+    off: bool = typer.Option(False, "--off", help="지켜보기를 끈다"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """지켜볼 대상으로 표시한다. 다음에 다룰 마디의 순서가 바뀐다. 다시 조사하지는 않는다."""
+    out = _agenda_call(agenda_ops.watch, _ws(ctx), target, off=off)
+    lines = [f"{'지켜보기 끔' if off else '지켜보기'}: {out['target']}",
+             f"다음 순서: {', '.join(out['ranked']) or '(열린 잎 마디 없음)'}"]
+    _emit(out, as_json, lines)
 
 
 if __name__ == "__main__":

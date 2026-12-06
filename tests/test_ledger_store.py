@@ -200,20 +200,20 @@ def test_lock_blocks_other_threads_and_reenters_same_thread(ws) -> None:
 
 
 def test_lock_does_not_leak_when_open_fails(ws, monkeypatch) -> None:
-    real = store.os.open
+    real = jsonl.os.open
 
     def boom(path, *a, **k):
         if str(path).endswith(".ledger.lock"):
             raise OSError("열 수 없다")
         return real(path, *a, **k)
 
-    monkeypatch.setattr(store.os, "open", boom)
+    monkeypatch.setattr(jsonl.os, "open", boom)
     with pytest.raises(OSError):
         with store._ledger_lock(ws):
             pass
-    monkeypatch.setattr(store.os, "open", real)
+    monkeypatch.setattr(jsonl.os, "open", real)
     calls = []
-    monkeypatch.setattr(store.fcntl, "flock", lambda fd, op: calls.append(op))
+    monkeypatch.setattr(jsonl.fcntl, "flock", lambda fd, op: calls.append(op))
     with store._ledger_lock(ws):
         pass
     assert calls      # 다음 쓰기는 다시 파일 잠금을 잡는다
