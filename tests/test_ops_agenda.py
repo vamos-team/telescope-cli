@@ -635,3 +635,37 @@ def test_needs_info_node_that_lost_children_becomes_open_leaf(ws, basic_doc) -> 
     out = agenda.move(ws, c, parent=q)
     assert status(ws, p) == ("open", None) and p in out["reopened"]
     assert status(ws, q) == ("hold", "needs_info")
+
+
+def test_reopen_and_scope_leave_no_stuck_open_parent(ws, basic_doc) -> None:
+    from telescope_cli.agenda import close
+    # 1. 승인 대기 마디 밑의 사용자 보류는 열지 않는다
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    p = nid(agenda.add(ws, "가", kind="locate", parent=r))
+    q = nid(agenda.add(ws, "나", kind="locate", parent=p))
+    agenda.hold(ws, q)
+    store.set_status(ws, p, "hold", "pending")
+    agenda.reopen(ws, r)
+    assert status(ws, q) == ("hold", "user_hold")
+    # 2. 사용자 보류였던 후손 밑의 한도 잎도 연다
+    y = nid(agenda.add(ws, "다", kind="locate", parent=r))
+    y1 = nid(agenda.add(ws, "라", kind="locate", parent=y))
+    store.set_status(ws, y1, "limit", "node_steps")
+    close.apply(ws, y)
+    agenda.hold(ws, y)
+    agenda.reopen(ws, r)
+    assert status(ws, y) == ("open", None) and status(ws, y1) == ("open", None)
+    # 3. scope로 다시 연 자식 있는 마디는 다시 판정된다
+    x = nid(agenda.add(ws, "마", kind="locate", parent=r))
+    x1 = nid(agenda.add(ws, "바", kind="locate", parent=x))
+    agenda.drop(ws, x1)
+    store.set_status(ws, x, "limit", "node_steps")
+    agenda.scope(ws, x, period_from="2026", period_to="2026")
+    assert status(ws, x) == ("hold", "needs_info")
+    # 4. 자식이 모두 답한 부모를 reopen하면 다시 answered로 돌아간다(U51)
+    s = nid(agenda.add(ws, "새 뿌리", kind="locate"))
+    a = nid(agenda.add(ws, "사", kind="locate", parent=s))
+    tele(ws, "claim", "add", "--loc", f"{basic_doc}#s0002.u004", "--speaker", "party", "--nature", "actual", "--node", a)
+    assert status(ws, s)[0] == "answered"
+    agenda.reopen(ws, s)
+    assert status(ws, s)[0] == "answered"
