@@ -27,7 +27,7 @@ MAX_OPTIONS = 16
 QUERIES_MAX = 5
 #: 뒤따를 걸음과 그 역할(표시 검사로 막힐 선택지를 미리 뺄 때 쓴다).
 FOLLOW_ROLE = {"extract": "extract", "pick_cells": "extract", "calc": "investigate", "estimate": "synthesize",
-               "propose": "synthesize"}
+               "propose": "synthesize", "match": "investigate"}
 CLOSE_KINDS = ("answered", "not_found")
 NODE_KINDS = tuple(k.value for k in NodeKind)
 
@@ -72,23 +72,11 @@ class OptionList(list):
 
 
 def base_queries(ws: Workspace, node: Any) -> tuple[list[str], str]:
-    """기준 검색어(마디 질문의 명사, 대상 개체의 이름과 별칭)와 그 표시(재료마다의 표시를 합친 값)."""
-    qs: list[str] = []
-    parts = [node.label]
-    for q in nouns(node.question)[:3]:
-        qs.append(q)
-    for eid in node.target.entities:
-        e = notes_store.get_entity(ws, eid)
-        if e is None:
-            continue
-        qs.append(e["name"])
-        parts.append(e["label"])
-        for alias, v in sorted(notes_store.load_aliases(ws).items()):
-            if v.get("entity_id") == eid:
-                qs.append(alias)
-                parts.append(v["label"])
-    out = list(dict.fromkeys(q.strip() for q in qs if q.strip()))[:QUERIES_MAX]
-    return out, labels.merge(parts)
+    """기준 검색어(마디 질문의 명사, 대상 개체의 이름과 별칭)와 그 표시(재료마다의 표시를 합친 값).
+    부재의 최소 탐색 조건과 같은 함수(`ledger.absence.baseline_queries`)를 쓴다(T10 요구 9)."""
+    from ..ledger import absence
+    pairs = absence.baseline_queries(ws, node, limit=QUERIES_MAX)
+    return [q for q, _ in pairs], labels.merge([node.label, *(lab for _, lab in pairs)])
 
 
 def _doc_label(ws: Workspace, doc_id: str) -> str:
@@ -213,6 +201,18 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
         if node.kind in (NodeKind.VALUE, NodeKind.ESTIMATE) and node.size is None:
             push(Option("compute", {"as_size": True}, desc="크기를 잰다(결과는 배나 %)", label=node.label,
                         target_label=node.label, follow="calc"))
+    # 6''. 대응(T10). 마디에 사실이 2개 이상일 때만. match 마디와 불일치 해소 마디는 코드가 후보를 채운다
+    if pre("try_match"):
+        from ..actions.record import node_facts
+        facts = node_facts(ws, node)
+        basis = [c for c in (getattr(node, "basis_claims", None) or []) if c in facts]
+        if node.kind == NodeKind.MATCH or basis:
+            left = basis[0] if basis else facts[0]
+            cands = [c for c in facts if c != left][:6]
+            push(Option("try_match", {"refs": [left, *cands]}, desc=f"대응: 왼쪽 사실 1개와 후보 {len(cands)}개",
+                        label=node.label, target_label=node.label, follow="match"))
+        push(Option("try_match", {}, blanks=("refs",), desc="대응: 왼쪽 사실 하나와 후보를 고른다(refs 첫째가 왼쪽)",
+                    label=node.label, target_label=node.label, follow="match"))
     # 7~8. 초안
     if pre("draft_estimate"):
         push(Option("draft_estimate", {}, desc="추정 초안", label=node.label, target_label=node.label,
@@ -220,6 +220,13 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     if pre("draft_proposal"):
         push(Option("draft_proposal", {}, desc="제안 초안", label=node.label, target_label=node.label,
                     follow="propose"))
+    # 8'. 부재(T10). 탐색이 있고 부재로 닫을 수 있는 마디만
+    if pre("record_absence"):
+        push(Option("record_absence", {"kind": "not_found", "refs": []}, desc="찾지 못했다고 기록한다(범위는 코드가 쓴다)",
+                    label=node.label, target_label=node.label))
+        push(Option("record_absence", {"kind": "not_separable"}, blanks=("refs",),
+                    desc="구조상 따로 드러날 수 없다고 기록한다(refs: 합산 구조를 보이는 사실)",
+                    label=node.label, target_label=node.label))
     # 9. 닫기 제안
     push(Option("propose_close", {}, blanks=("kind",), desc="마디를 닫자고 제안한다", label=node.label,
                 target_label=node.label, kinds=CLOSE_KINDS))

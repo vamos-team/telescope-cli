@@ -323,7 +323,7 @@ class Machine:
         if bl.status != "unresolved" or bl.decision_entity is None:
             return None
         for n in tree.nodes.values():
-            if n.origin == "code" and n.target.entity == bl.decision_entity:
+            if n.origin == "code" and n.target.entity == bl.decision_entity and n.kind == "value":
                 return None
         from ..notes import store as notes_store
         ent = notes_store.get_entity(self.ws, bl.decision_entity) or {}
@@ -485,7 +485,17 @@ class Machine:
                 return why
             self.check_bound()
             self.run_approved()
-            node = priority.next_node(self.ws, back=self.revisited, root=self.root, within=self.within)
+            if self.pass_no() == 1:
+                node = priority.next_node(self.ws, exclude=self.pass1_done_nodes(), back=self.revisited,
+                                          root=self.root, within=self.within)
+                if node is None or self.pass1_spent():
+                    if priority.next_node(self.ws, back=self.revisited, root=self.root, within=self.within) is not None:
+                        self.end_pass1()
+                        continue
+            else:
+                node = priority.next_node(self.ws, back=self.revisited, root=self.root, within=self.within)
+                if node is not None and self.over_share(node):
+                    continue
             if node is not None and self.size_check(node):
                 continue
             if node is None:
@@ -501,6 +511,147 @@ class Machine:
             self.cycle(node)
             if self.run_idle >= idle_run:
                 return "no_new_claims"
+
+    # ---- 두 단계 훑기와 가지별 예산 몫(T10, 초안 §3.5)
+
+    def _root_runs(self) -> list[str]:
+        out = []
+        for rid in runlog.run_ids(self.ws):
+            st = runlog.events(self.ws, rid, "run_start")
+            if st and st[0].get("root") == self.root:
+                out.append(rid)
+        return out
+
+    def pass_no(self) -> int:
+        """`investigate` 안의 단계. 이 뿌리의 실행 기록에 `stage`(`pass1_done`)가 있으면 2다."""
+        if getattr(self, "_pass", None) == 2:
+            return 2
+        for rid in self._root_runs():
+            if any(r.get("reason") == "pass1_done" for r in runlog.events(self.ws, rid, "stage")):
+                self._pass = 2
+                return 2
+        return 1
+
+    def pass1_done_nodes(self) -> set[str]:
+        """1단계에서 더 다루지 않을 마디: `pass1_steps` 주기를 다 쓴 마디."""
+        n1 = int(self.ws.settings.bounds.pass1_steps)
+        tree = agenda_store.load(self.ws)
+        return {n.node_id for n in tree.nodes.values()
+                if n.counters.steps >= n1 or (n.origin != "code" and self.branch_of(n.node_id, tree) is None)}
+
+    def pass1_spent(self) -> bool:
+        """1단계 몫(`pass1_share` × 조사 예산)을 다 썼는가. 조사 예산은 이 실행에서 1단계를 시작할 때의 잔량이다."""
+        from decimal import Decimal
+        lim = self.ws.settings.limits
+        c = self.counters()
+        if not hasattr(self, "_pass1_base"):
+            self._pass1_base = (c.model_calls, c.calls_left(lim, self.reserve()))
+        start, left = self._pass1_base
+        share = Decimal(str(self.ws.settings.bounds.pass1_share)) * Decimal(max(0, left))
+        return left > 0 and Decimal(c.model_calls - start) >= share
+
+    def branch_of(self, node_id: str, tree: Any = None) -> str | None:
+        """뿌리의 직속 가지(마디 번호). 뿌리 자신이면 None."""
+        tree = tree or agenda_store.load(self.ws)
+        n = tree.get(node_id)
+        while n is not None and n.parent is not None and n.parent != self.root:
+            n = tree.get(n.parent)
+        return n.node_id if n is not None and n.parent == self.root else None
+
+    def branch_signals(self) -> dict[str, list[str]]:
+        """1단계 끝에 정한 가지별 신호(`node` 사건의 `signals`)."""
+        out: dict[str, list[str]] = {}
+        for rid in self._root_runs():
+            for r in runlog.events(self.ws, rid, "node"):
+                if r.get("reason") == "pass1_done" and "signals" in r:
+                    out[r["node_id"]] = list(r.get("signals") or [])
+        return out
+
+    def end_pass1(self) -> None:
+        """1단계 끝: 가지마다 신호를 한 번 정해 남기고, 신호 없는 가지는 닫거나 `limit`/`no_signal`로 둔다.
+        가지별 예산 몫을 한 번 정해 `budget` 사건으로 고정한다."""
+        from decimal import Decimal
+        ws = self.ws
+        tree = agenda_store.load(ws)
+        if self.root not in tree:
+            return
+        before = self.snapshot()
+        branches = [k for k in tree.children(self.root)]
+        sigs: dict[str, list[str]] = {}
+        for b in branches:
+            sub = [b, *tree.descendants(b.node_id)]
+            sig: list[str] = []
+            for n in sub:
+                for x in bounds.signals(ws, n):
+                    if x not in sig:
+                        sig.append(x)
+            sigs[b.node_id] = sig
+            st = b.status.value if hasattr(b.status, "value") else b.status
+            self.run.node(b.node_id, st, st, "pass1_done", signals=sig)
+            if sig or b.origin == "code":
+                continue
+            for n in sorted(sub, key=lambda x: -x.depth):
+                cur = agenda_store.get(ws, n.node_id)
+                if cur.status != Status.OPEN or [k for k in tree.children(n.node_id)]:
+                    continue
+                decision, _ = close.check(ws, cur)
+                if decision is not None and decision.closes:
+                    close.apply(ws, cur.node_id)
+                    self.settle_parent(cur.node_id)
+                else:
+                    self.set_status(cur.node_id, Status.LIMIT.value, "no_signal")
+        # 가지별 예산 몫
+        lim = ws.settings.limits
+        left = self.counters().calls_left(lim, self.reserve())
+        live = [b.node_id for b in branches if sigs.get(b.node_id) or b.origin == "code"]
+        shares: dict[str, int] = {}
+        if live and left > 0:
+            bl = baseline_mod.baseline(ws, tree.get(self.root))
+            ws_ = {}
+            for nid in live:
+                v = None
+                if bl.status == "set":
+                    v = baseline_mod.exposure(ws, tree.need(nid), bl).value
+                ws_[nid] = v
+            known = sum((v for v in ws_.values() if v is not None), Decimal(0))
+            floor = Decimal(str(ws.settings.bounds.budget_floor)) / len(live)
+            w = {nid: (v / known if v is not None and known > 0 else Decimal(1) / len(live)) for nid, v in ws_.items()}
+            w = {nid: max(floor, x) for nid, x in w.items()}
+            tot = sum(w.values())
+            shares = {nid: max(1, int(Decimal(left) * x / tot)) for nid, x in w.items()}
+        self.run.event("budget", root=self.root, left=left, shares=shares, label=labels.PUBLIC)
+        self.run.stage("investigate", "investigate", "pass1_done")
+        self._pass = 2
+        self.node_event(before, reasons={})
+        self.io.say(f"[{self.mode}] 1단계 끝: 신호 있는 가지 {len(live)}/{len(branches)}")
+
+    def budget_shares(self) -> tuple[dict[str, int], str | None]:
+        last = None
+        for rid in self._root_runs():
+            for r in runlog.events(self.ws, rid, "budget"):
+                last = r
+        return (dict(last.get("shares") or {}), last.get("at")) if last else ({}, None)
+
+    def over_share(self, node: Any) -> bool:
+        """몫을 다 쓴 가지의 열린 마디는 `limit`/`budget_share`. 멈췄으면 True."""
+        from .limits import step_calls
+        shares, since = self.budget_shares()
+        tree = agenda_store.load(self.ws)
+        b = self.branch_of(node.node_id, tree)
+        if b is None or b not in shares or since is None:
+            return False
+        sub = {b, *(d.node_id for d in tree.descendants(b))}
+        used = 0
+        for rid in self._root_runs():
+            for r in runlog.events(self.ws, rid, "step"):
+                if (r.get("at") or "") >= since and r.get("node_id") in sub:
+                    used += step_calls(r)
+        if used < shares[b]:
+            return False
+        before = self.snapshot()
+        self.set_status(node.node_id, Status.LIMIT.value, "budget_share")
+        self.node_event(before)
+        return True
 
     def run_approved(self) -> list[str]:
         """승인된 `fetch`·`external_query`를 실행한다(걸음 경계). 같은 `req_id`로 `done`·`failed`와 `call_id`를 더하고
@@ -630,14 +781,29 @@ class Machine:
         kept = policy.OptionList()
         kept.blocked, kept.executed = opts.blocked, opts.executed
         options_cut: dict[str, int] = {}
+        p1 = self.pass_no() == 1 and (node.origin == "code" or self.branch_of(node.node_id, tree) is not None)
+        collect_ok = bounds.may_collect(ws, node)
         for o in opts:
             rule = "sufficient" if enough and bounds.cut_sufficient(o) else bounds.cut_option(o, done_e, done_s)
+            if rule is None and p1 and (o.action == "propose_branch"
+                                        or (o.action in ("find_source", "fetch") and not collect_ok)):
+                rule = "pass1"      # 1단계(넓고 얕게)에서는 가지를 늘리지 않고, 신호 없이 수집하지 않는다
             if rule:
                 options_cut[rule] = options_cut.get(rule, 0) + 1     # 선택지는 사건이 아니라 수로 남긴다(02)
             else:
                 kept.append(o)
         opts = kept
         before = self.snapshot()
+        if node.counters.idle >= lim.idle_node and self.absence_due(node):
+            # 새 정보가 끊긴 마디: 모델 없이 부재 기록을 한 번 해 본다(T10). 조건 미달이면 거부가 남는다
+            step_id = self.next_step_id()
+            picked = policy.Option("record_absence", {"kind": "not_found", "refs": []}, label=node.label,
+                                   target_label=node.label, node_id=node.node_id, step_label=node.label)
+            out.steps.append({**aborted_record(step_id, node.node_id, self.mode), "type": "choose",
+                              "outcome": "ok", "fail_reason": None, "label": node.label})
+            ar, _ = self.act(node, picked, step_id, out)
+            self.finish(node, out, before, added=None, new_keys=None, failed=False, picked=picked, ar=ar)
+            return
         if not opts:
             reason = "blocked_label" if opts.blocked else "no_options"
             self.set_status(node.node_id, Status.LIMIT.value, reason)
@@ -683,6 +849,8 @@ class Machine:
                                   step_label=picked.step_label, query_label=picked.query_label,
                                   revisited=node.node_id in self.revisited, chunk_chars=self.chunk_chars(),
                                   config=self.io.config, mode=self.mode)
+        if picked.action == "draft_estimate":
+            actx.counter_req = bounds.counter_requirement(ws, node, agenda_store.get(ws, self.root))
         ar = registry.execute(ws, node, picked.action, picked.args, s.permission, actx)
         out.action = {"name": picked.action, "skipped": ar.skipped}
         if picked.action == "fetch":
@@ -690,9 +858,24 @@ class Machine:
         if ar.note is not None:
             self.last_note[node.node_id] = ar.note
         follow_failed = False
+        if not ar.skipped:
+            # 코드가 만든 주장 요청(try_match의 코드 판정, record_absence)과 거부(T10)
+            cctx = Ctx(node_id=node.node_id, run_id=self.run_id, step_id=step_id,
+                       bundle_label=picked.step_label or node.label)
+            for req in ar.claim_requests:
+                out.claims.append((req, cctx))
+            data = ar.data or {}
+            rej = data.get("reject")
+            mo = data.get("match")
+            if mo is not None and getattr(mo, "reject", None):
+                rej = mo.reject
+            if rej:
+                out.drops.append(({"kind": picked.action, **dict(picked.args or {})}, rej[0], cctx, rej[1]))
         if ar.follow is None or ar.skipped:
             return ar, False
         f = ar.follow
+        if f.step == "match":
+            return ar, self._match(node, ar, out)
         if f.step == "extract":
             follow_failed = self._extract(node, ar, out)
         elif f.step == "pick_cells":
@@ -846,6 +1029,32 @@ class Machine:
             ar.call = dict(ar.call, follow="failed" if r.outcome == "failed" else r.outcome)
         return r.outcome == "failed" and r.fail_reason != "blocked_label"
 
+    def _match(self, node: Any, ar: Any, out: _Pending) -> bool:
+        """`match` 걸음(T10): 코드가 가르지 못한 `name`만 모델이 고르고, 판정은 `ledger.match.decide`가 한다."""
+        from ..ledger import match as match_mod
+        from ..steps import match as match_step
+        if self.counters_with(out).exceeded(self.ws.settings.limits) is not None:
+            return False
+        b = match_step.build(self.ws, node, ar.follow.inputs)
+        sid = self.next_step_id()
+        r = run_step(match_step.SPEC, b, self.step_ctx(node.node_id, sid))
+        out.steps.append(r.record)
+        ctx = self._ctx_for(node, r)
+        for item, why in r.dropped:
+            out.drops.append((item, why, ctx))
+        pick = match_step.pick_of(r, b)
+        if ar.call is not None:
+            ar.call = dict(ar.call, follow="failed" if r.outcome == "failed" else r.outcome)
+        if pick is False:
+            return r.fail_reason != "blocked_label"
+        res = match_mod.decide(ledger_store.view(self.ws), ar.follow.inputs["evaluation"], pick, model=True)
+        if res.claim is not None:
+            out.claims.append((res.claim, ctx))
+        elif res.reject is not None:
+            out.drops.append(({"kind": "match", "left": ar.follow.inputs["left"], "pick": pick}, res.reject[0], ctx,
+                              res.reject[1]))
+        return False
+
     def _read_call(self, ar: Any, done_chunks: list, skipped: list, blocked: bool) -> bool:
         failed_chunks = sorted({b.meta.get("chunk") for r, b in done_chunks if r.outcome == "failed"} - {None})
         oks = [r for r, _ in done_chunks if r.outcome != "failed"]
@@ -917,6 +1126,7 @@ class Machine:
             call_id = registry.log_call(ws, ar.call)
         # 2. 장부
         added_claims: list[dict[str, Any]] = []
+        pend_after: list[dict[str, Any]] = []
         rejected = 0
         for req, ctx in out.claims:
             ctx = ctx.model_copy(update={"call_id": call_id})
@@ -928,14 +1138,18 @@ class Machine:
                 continue
             if r.ok:
                 added_claims.append(r.claim)
+                self._after_append(node, r, pend_after)
                 if req.get("kind") == "calc" and req.get("as_size") and ctx.node_id:
                     # 크기 재기(T09 요구 13): 결과 단위가 배나 %일 때만 장부가 받는다
                     agenda_store.update(ws, ctx.node_id, size={"claim_id": r.claim_id,
                                                                "ratio": r.claim["result"]["value"]})
             else:
                 rejected += 1
-        for item, why, ctx in out.drops:
-            ledger_store.reject_item(ws, item, why if why in _REJECT_OK else "schema", ctx.model_copy(update={"call_id": call_id}))
+        for d in out.drops:
+            item, why, ctx = d[:3]
+            ledger_store.reject_item(ws, item, why if why in _REJECT_OK else "schema",
+                                     ctx.model_copy(update={"call_id": call_id}),
+                                     detail=str(d[3])[:200] if len(d) > 3 else "")
             rejected += 1
         nk = bounds.new_keys(known, added_claims)
         self.run_idle = 0 if nk else self.run_idle + 1
@@ -976,6 +1190,14 @@ class Machine:
                 if p["kind"] != "question":
                     p["detail"] = {**p["detail"], "signature": (ar.data or {}).get("signature")}
                 pend_reqs.append(p)
+        for x in pend_after:
+            if "pending" in x:
+                pend_reqs.append(x["pending"])
+                agenda_store.set_status(ws, x["hold"], Status.HOLD.value, "ask_user")
+            elif "discrepancy" in x:
+                cut = self.discrepancy_node(node, *x["discrepancy"])
+                if cut is not None:
+                    out.cuts.append(cut)
         cur = agenda_store.get(ws, node.node_id)
         c = cur.counters
         steps = c.steps + 1
@@ -1001,6 +1223,8 @@ class Machine:
                 decision, _ = close.check(ws, cur)
                 if decision is not None and decision.status == Status.NOT_FOUND:
                     close.apply(ws, cur.node_id)
+                elif self.absence_due(cur):
+                    pass        # 다음 주기에 부재 기록을 한 번 해 본다(T10)
                 else:
                     self.set_status(cur.node_id, Status.LIMIT.value, "no_new_claims")
             elif fails >= lim.step_failures:
@@ -1027,6 +1251,76 @@ class Machine:
         self.io.say(f"[{self.mode}] {node.node_id} {picked.action if picked else '-'}: 주장 +{len(added_claims)}, "
                     f"탈락 {rejected}{masked}")
 
+    def _after_append(self, node: Any, r: Any, later: list[dict[str, Any]]) -> None:
+        """장부에 들어간 주장 뒤의 일(T10). 아젠다와 대기열에 쓸 것은 `later`에 모아 정해진 순서에 쓴다.
+
+        - `not_separable` 부재: 구조 근거의 인용을 보이는 확인 질문을 올리고 마디를 `hold`(`ask_user`)로 둔다(U36).
+        - `conflicts` 연결: 불일치를 푸는 `match` 마디를 코드가 만든다. 차이가 CT 이하면 만들지 않고 `cut`.
+        - 전제의 근거 찾기 마디에 붙은 수치 사실: 전제와 값을 견줘 잇는다(U35)."""
+        from ..ledger import conflict
+        c = r.claim
+        if c.get("kind") == "absence" and c.get("type") == "not_separable":
+            view = ledger_store.view(self.ws)
+            quotes = [str((view.get(x) or {}).get("quote") or "") for x in c.get("structural_basis") or []]
+            later.append({"pending": {"kind": "question", "label": c["label"], "node_id": node.node_id,
+                                      "status": "pending",
+                                      "detail": {"text": "구조상 따로 드러날 수 없다고 볼까요? 받아들이려면 "
+                                                         f"tele accept {c['claim_id']}",
+                                                 "claim_id": c["claim_id"], "quotes": quotes}},
+                          "hold": node.node_id})
+        for rel, other in r.links or []:
+            if rel == "conflicts":
+                later.append({"discrepancy": (other, c["claim_id"])})
+        cur = agenda_store.get(self.ws, node.node_id)
+        if c.get("kind") == "fact" and cur is not None:
+            for pid in cur.basis_claims or []:
+                try:
+                    conflict.link_premise(self.ws, pid, c["claim_id"])
+                except (ValueError, KeyError):
+                    continue
+
+    def absence_due(self, node: Any) -> bool:
+        """부재 기록을 아직 해 보지 않았고 해 볼 수 있는 마디인가."""
+        from ..actions import record as record_actions
+        for c in jsonl.read(self.ws.calls_file):
+            if c.get("node_id") == node.node_id and c.get("action") == "record_absence":
+                return False
+        ctx = registry.ActionCtx(level=self.ws.settings.permission)
+        return record_actions._pre_absence(self.ws, node, None, ctx) is None
+
+    def discrepancy_node(self, node: Any, a: str, b: str) -> dict[str, Any] | None:
+        """불일치 두 사실을 근거로 `match` 마디 하나(`origin: code`, 승인됨). 같은 쌍의 마디가 있으면 만들지 않는다.
+        기준선이 있고 차이가 CT 이하면 `cut`(`below_tolerance`)를 돌려준다."""
+        from decimal import Decimal
+        from ..ledger import conflict
+        tree = agenda_store.load(self.ws)
+        for n in tree.nodes.values():
+            if n.origin == "code" and set(n.basis_claims or []) == {a, b}:
+                return None
+        view = ledger_store.view(self.ws)
+        ca, cb = view.get(a), view.get(b)
+        if ca is None or cb is None:
+            return None
+        lab = labels.merge([ca["label"], cb["label"]])
+        d = conflict.diff(ca, cb)
+        bl = baseline_mod.baseline(self.ws, tree.get(self.root)) if self.root in tree else None
+        if bl is not None and bl.status == "set" and bl.CT is not None and d is not None and Decimal(d) <= bl.CT:
+            return {"rule": "below_tolerance", "node_id": node.node_id, "value": format(d, "f"),
+                    "threshold": format(bl.CT, "f"), "basis": [a, b],
+                    "proposed": {"kind": "match", "question": None, "target": None},
+                    "label": labels.merge([lab, bl.label])}
+        later = cb if (cb.get("at") or "") >= (ca.get("at") or "") else ca
+        parent = later.get("node_id") or node.node_id
+        q = f"{ca.get('item') or '항목'}의 두 값이 다르다: 어느 쪽이 같은 대상·기간·기준인가"
+        tgt = {"entities": [ca["subject"]]} if ca.get("subject") else {}
+        try:
+            child = agenda_store.add_node(self.ws, parent=parent, kind="match", question=q, target=tgt,
+                                          origin="code", label=lab, basis_claims=[a, b], approved=True,
+                                          run_id=self.run_id)
+        except (agenda_store.LimitError, ValueError):
+            return None
+        return None
+
     def branch_cut(self, parent: str, question: str, target: dict[str, Any], basis: list[str]) -> str | None:
         """가지를 만들기 전의 검사(01의 "라운드"): 개체 전파 1회, `max_rounds`, 시계. 걸리면 규칙 이름."""
         s = self.ws.settings
@@ -1038,6 +1332,18 @@ class Machine:
                                 max_rounds=s.bounds.max_rounds, target=ent, done_entities=done)
         if cut is not None:
             return cut
+        if self.pass_no() == 2 and self.root in tree:
+            # 신호 관문(초안 §3.5): 신호 없는 가지에는 더하지 않고, 확정 뒤 가지 추가는 `branch_growth` 비율까지
+            from decimal import Decimal
+            sigs = self.branch_signals()
+            b = self.branch_of(parent, tree)
+            if b is not None and b in sigs and not sigs[b]:
+                return "no_signal"
+            n_branch = len(tree.children(self.root))
+            grown = sum(1 for n in tree.descendants(self.root) if n.origin == "model" and n.basis_claims)
+            cap = max(1, int(Decimal(str(s.bounds.branch_growth)) * n_branch))
+            if grown >= cap:
+                return "no_signal"
         # 크기 규칙(T09 요구 28): 근거 노출 < CT면 `below_trivial`, 부모가 CT ≤ 노출 < PM이면 `below_materiality`
         bl = baseline_mod.baseline(self.ws, tree.get(self.root))
         if bl.status != "set":

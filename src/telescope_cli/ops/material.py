@@ -1,4 +1,4 @@
-"""자료 조작: add, fetch, docs, show, search. (기존 장부와의 비교 내용은 T10에서 채운다.)
+"""자료 조작: add, fetch, docs, show, search. 적재 뒤에는 기존 장부와 견준다(`ledger.conflict.compare_new_doc`).
 
 함수는 출력하지 않고 결과를 dict로 돌려준다. 연결 장치의 이름과 식별자 형식으로 가르지 않는다.
 """
@@ -71,7 +71,25 @@ def add(
         codes = {"entity_code": entity_code} if entity_code else None
         given = labels.merge([label, labels.for_input(ws.settings.mode)])
         entity_id = resolve.ensure(ws, entity or entity_code, "company", codes, given)
-    return {"docs": docs, "entity_id": entity_id, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
+    notices = compare(ws, [d["doc_id"] for d in docs if not d.get("duplicate")])
+    return {"docs": docs, "entity_id": entity_id, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws),
+            "notices": notices}
+
+
+def compare(ws: Workspace, doc_ids: list[str]) -> list[dict[str, Any]]:
+    """새로 적재한 문서와 기존 장부를 견준다(T10). 재검토가 붙은 주장으로 닫힌 마디는 다시 확인한다."""
+    from ..agenda import close
+    from ..ledger import conflict
+    notices: list[dict[str, Any]] = []
+    for d in doc_ids:
+        notices.extend(conflict.compare_new_doc(ws, d))
+    # `corpus_changed`는 알림에만 둔다. 마디를 다시 열지 않는다(T10 요구 15). 정정(`amended`)만 다시 확인한다
+    marked = [n["claim_id"] for n in notices if n.get("kind") == "amended" and n.get("claim_id")]
+    if marked:
+        reopened = close.reopen_affected(ws, marked)
+        for n in reopened:
+            notices.append({"kind": "reopened", "node_id": n.node_id, "text": f"마디 {n.node_id}를 다시 열었다"})
+    return notices
 
 
 def fetch(ws: Workspace, ref: str, *, kind: str | None = None, config: Any = None) -> dict[str, Any]:

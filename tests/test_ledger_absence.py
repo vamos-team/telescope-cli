@@ -74,3 +74,61 @@ def test_proposal_label_merges_counter_query_label(tmp_path) -> None:
         "ok": True, "error": None, "seconds": 0.0, "node_id": n.node_id, "run_id": "r-0001", "step_id": None})
     line = next(x for x in verify_all(env.ws)["lines"] if x["claim_id"] == pr.claim_id)
     assert not [p for p in line["problems"] if p.startswith("stored_mismatch")], line
+
+
+def test_record_absence_action(tmp_path) -> None:
+    """조건 미달이면 min_search_unmet로 거부하고, 채우면 코드가 범위 문장을 쓴 부재가 장부에 들어간다."""
+    from telescope_cli.ledger import store as ls
+    from telescope_cli.ledger.schema import Ctx
+
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 얼마인가")
+    sec = f"{env.pub_doc}#s0002"
+    log_search(env, n.node_id, [sec], query="매출")
+    ar = registry.execute(env.ws, n, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    assert ar.data["reject"][0] == "min_search_unmet" and not ar.claim_requests
+    log_search(env, n.node_id, [sec], query="매출액 규모")
+    _read(env, n.node_id, sec)
+    ar = registry.execute(env.ws, n, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    assert ar.claim_requests, ar.data
+    r = ls.append(env.ws, ar.claim_requests[0], Ctx(node_id=n.node_id))
+    assert r.ok, r
+    assert r.claim["scope_text"] and "없다" not in r.claim["scope_text"] and r.claim["corpus_rev"]
+
+
+def test_corpus_changed_does_not_reopen_not_found_node(tmp_path) -> None:
+    """자료가 늘어 부재에 corpus_changed 재검토가 붙어도 마디는 다시 열지 않는다(T10 요구 15). 알림에만 남는다."""
+    from telescope_cli.agenda import close
+    from telescope_cli.agenda import store as agenda_store
+    from telescope_cli.ledger import store as ls
+    from telescope_cli.ledger.schema import Ctx
+    from telescope_cli.ops import material
+
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 얼마인가")
+    sec = f"{env.pub_doc}#s0002"
+    log_search(env, n.node_id, [sec], query="매출")
+    log_search(env, n.node_id, [sec], query="매출액 규모")
+    _read(env, n.node_id, sec)
+    ar = registry.execute(env.ws, n, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    assert ls.append(env.ws, ar.claim_requests[0], Ctx(node_id=n.node_id)).ok
+    close.apply(env.ws, n.node_id)
+    assert agenda_store.get(env.ws, n.node_id).status == "not_found"
+    extra = tmp_path / "extra.xml"
+    extra.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<report><title>추가 자료</title><section>'
+                     '<title>추가 구역</title><p>관계없는 문장이다.</p></section></report>', encoding="utf-8")
+    out = material.add(env.ws, extra, date="2026-11-30", label="public")
+    kinds = {x["kind"] for x in out["notices"]}
+    assert "corpus_changed" in kinds and "reopened" not in kinds, out["notices"]
+    assert agenda_store.get(env.ws, n.node_id).status == "not_found"
+
+
+def test_counter_requirement_counts_only_usable_connectors(tmp_path) -> None:
+    """등록만 된 연결 장치는 세지 않는다. 문서가 있는 장치와 can_find가 참인 장치만 센다."""
+    from telescope_cli.loop import bounds
+
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 얼마인가", target={"entities": [env.ent_a]})
+    used = bounds.usable_connectors(env.ws, n)
+    assert used == {"local"}          # 문서는 모두 local이고 A사에는 외부 식별자가 없다
+    assert bounds.counter_requirement(env.ws, n, None)["available"] == 1

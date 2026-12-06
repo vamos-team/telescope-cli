@@ -1,4 +1,4 @@
-"""탐색 기록에서 읽음 여부와 범위 문장을 만든다(02의 "도구 호출 기록"). 최소 탐색 조건의 검사는 T10이다.
+"""탐색 기록에서 읽음 여부, 범위 문장, 최소 탐색 조건(02의 "도구 호출 기록")을 만든다.
 
 모델과 네트워크를 쓰지 않는다. 범위 문장은 고정된 틀로 쓰고 "없다"는 말을 쓰지 않는다. 같은 호출 목록에서는
 항상 같은 글이 나온다. 읽은 구역은 결과가 있던 탐색마다 상위 `min_read_hits`개 가운데 성공한 읽기만 센다
@@ -84,8 +84,27 @@ def scope_text_from(records: list[dict[str, Any]], all_calls: list[dict[str, Any
     p_to = max((p for _, p in periods if p), default=None)
     period = f"{p_from or '처음'}~{p_to or '기준 시점'}" if (p_from or p_to) else "전체 기간"
     q_text = f"검색어 {len(queries)}개({', '.join(queries)})" if queries else "검색어 0개"
-    return (f"문서 {docs}건에서 {q_text}로 찾았다. 결과 {hits}건의 구역 {len(results)}개 가운데 {len(read)}개를 읽었고 "
+    text = (f"문서 {docs}건에서 {q_text}로 찾았다. 결과 {hits}건의 구역 {len(results)}개 가운데 {len(read)}개를 읽었고 "
             f"{len(results) - len(read)}개는 읽지 않았다. 출처 {', '.join(sources) or '전체'}. 기간 {period}.")
+    if any(c.get("purpose") == "counter" for c in records):
+        conns = counter_connectors(records)
+        if len(conns) < 2:
+            text += f" 반증 탐색에 쓴 연결 장치는 {len(conns)}개다."
+    return text
+
+
+def counter_connectors(records: Iterable[dict[str, Any]]) -> set[str]:
+    """반증 탐색이 닿은 연결 장치: 결과 문서 식별자의 앞머리(02의 문서 식별자)와 `find_source`의 연결 장치."""
+    out: set[str] = set()
+    for c in records:
+        if c.get("purpose") != "counter":
+            continue
+        if c.get("action") == "find_source" and (c.get("args") or {}).get("connector"):
+            out.add(c["args"]["connector"])
+        for r in c.get("results") or []:
+            if isinstance(r, str) and "-" in r:
+                out.add(r.split("-", 1)[0])
+    return out
 
 
 def scope_text(ws: Workspace, calls: Iterable[str | dict[str, Any]], *,
@@ -99,4 +118,107 @@ def scope_text(ws: Workspace, calls: Iterable[str | dict[str, Any]], *,
     return scope_text_from(records, all_calls, n)
 
 
-__all__ = ["load_calls", "read_ok", "read_targets", "reads_done", "scope_text", "scope_text_from"]
+# ---------------------------------------------------------------- 최소 탐색 조건(T10)
+
+
+def node_info(ws: Workspace, node: Any, at: str | None = None) -> dict[str, Any]:
+    """마디(아젠다의 Node 또는 번호)에서 조건에 쓰는 것만 꺼낸다. `ledger`는 `agenda`를 불러오지 않으므로 번호면
+    `agenda.jsonl`에서 그 시각까지의 마지막 줄을 읽는다."""
+    if isinstance(node, str):
+        rec: dict[str, Any] = {}
+        for r in jsonl.read(ws.agenda_file):
+            if r.get("node_id") == node and (at is None or (r.get("at") or "") <= at):
+                rec = r
+        tgt = rec.get("target") or {}
+        return {"node_id": node, "question": rec.get("question") or "", "label": rec.get("label") or "internal",
+                "entities": list(tgt.get("entities") or []), "sources": list((rec.get("scope") or {}).get("sources") or []),
+                "kind": rec.get("kind"), "scope": rec.get("scope") or {}}
+    return {"node_id": node.node_id, "question": node.question, "label": node.label,
+            "entities": list(node.target.entities), "sources": list(node.scope.sources or []),
+            "kind": getattr(node.kind, "value", node.kind), "scope": node.scope.model_dump(mode="json")}
+
+
+def baseline_queries(ws: Workspace, node: Any, hints: Iterable[str] = (), hints_label: str = "public",
+                     limit: int = 5) -> list[tuple[str, str]]:
+    """코드가 만든 기준 검색어와 그 표시: 마디 질문의 명사(마디의 `label`), 대상 개체의 이름(개체의 `label`)과
+    별칭(별칭의 `label`), 지식 묶음의 `section_hints`(넘겨받은 표시)."""
+    from ..notes import store as notes_store
+    from ..search.tokenize import nouns
+    info = node_info(ws, node)
+    out: list[tuple[str, str]] = [(q, info["label"]) for q in nouns(info["question"])[:3]]
+    aliases = sorted(notes_store.load_aliases(ws).items())
+    for eid in info["entities"]:
+        e = notes_store.get_entity(ws, eid)
+        if e is None:
+            continue
+        out.append((e["name"], e["label"]))
+        out.extend((a, v["label"]) for a, v in aliases if v.get("entity_id") == eid)
+    out.extend((h, hints_label) for h in hints)
+    seen: dict[str, str] = {}
+    for q, lab in out:
+        q = q.strip()
+        if q and q not in seen:
+            seen[q] = lab
+    return list(seen.items())[:limit]
+
+
+def _queries(call: dict[str, Any]) -> list[str]:
+    qs = (call.get("args") or {}).get("queries") or [h.get("query") for h in call.get("hits") or []]
+    return [q for q in qs if isinstance(q, str) and q.strip()]
+
+
+def query_key(q: str) -> frozenset[str]:
+    """서로 다른 검색어로 세는 열쇠: 명사 집합. 명사가 없으면 공백을 뺀 글."""
+    from ..search.tokenize import nouns
+    ns = frozenset(nouns(q))
+    return ns or frozenset({"".join(q.split())})
+
+
+def find_calls(calls: Iterable[dict[str, Any]], node_id: str) -> list[dict[str, Any]]:
+    return [c for c in calls if c.get("node_id") == node_id and c.get("action") == "search"
+            and c.get("purpose", "find") in ("find", None) and c.get("ok")]
+
+
+def check(ws: Workspace, node: Any, calls: list[dict[str, Any]], *, min_queries: int | None = None,
+          min_read_hits: int | None = None, hints: Iterable[str] = ()) -> list[str]:
+    """02의 최소 탐색 조건 넷을 `purpose: find`인 탐색으로만 본다. 모자란 것의 목록(비면 통과)."""
+    info = node_info(ws, node)
+    mq = min_queries if min_queries is not None else ws.settings.absence.min_queries
+    mr = min_read_hits if min_read_hits is not None else ws.settings.absence.min_read_hits
+    finds = find_calls(calls, info["node_id"])
+    missing: list[str] = []
+    keys = {query_key(q) for c in finds for q in _queries(c)}
+    if len(keys) < mq:
+        missing.append(f"검색어: 서로 다른 검색어 {len(keys)}개, {mq}개가 필요하다")
+    sources = info["sources"]
+    if sources:
+        unrestricted = any(not ((c.get("args") or {}).get("scope") or {}).get("sources") for c in finds)
+        covered = {s for c in finds for s in (((c.get("args") or {}).get("scope") or {}).get("sources") or [])}
+        lack = [s for s in sources if not unrestricted and s not in covered]
+        if lack:
+            missing.append(f"출처: {', '.join(lack)}에서 찾지 않았다")
+    elif not finds:
+        missing.append("출처: 탐색이 한 번도 없다")
+    done = read_targets(calls, info["node_id"])
+    unread = []
+    for c in finds:
+        for t in _top(c, mr):
+            if t not in done and t not in unread:
+                unread.append(t)
+    if unread:
+        missing.append(f"읽기: 상위 구역 {len(unread)}개를 읽지 않았다({', '.join(unread)})")
+    base = {query_key(q) for q, _ in baseline_queries(ws, node, hints)}
+    if base and not (base & keys):
+        missing.append("기준 검색어: 마디 질문의 명사나 대상 이름이 든 탐색이 없다")
+    return missing
+
+
+def unread_sections(ws: Workspace, node: Any, calls: list[dict[str, Any]], min_read_hits: int | None = None) -> list[str]:
+    info = node_info(ws, node)
+    mr = min_read_hits if min_read_hits is not None else ws.settings.absence.min_read_hits
+    done = read_targets(calls, info["node_id"])
+    return list(dict.fromkeys(t for c in find_calls(calls, info["node_id"]) for t in _top(c, mr) if t not in done))
+
+
+__all__ = ["baseline_queries", "check", "counter_connectors", "find_calls", "load_calls", "node_info", "query_key", "read_ok",
+           "read_targets", "reads_done", "scope_text", "scope_text_from", "unread_sections"]

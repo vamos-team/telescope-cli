@@ -357,6 +357,24 @@ def on_supersede(ws: Workspace, old_id: str, new_id: str) -> list[str]:
     return marked
 
 
+def mark_corpus_changed(ws: Workspace, rev: str) -> list[str]:
+    """`corpus_rev`가 `rev`와 다른 현재 판 부재에 `review_needed`(`corpus_changed`)를 붙인다(T10 요구 15).
+    이미 같은 사유로 붙어 있으면 다시 붙이지 않는다. 마디는 다시 열지 않는다."""
+    from . import store
+
+    view = _load_view(ws)
+    out = []
+    for c in view.current():
+        if c.get("kind") != ClaimKind.ABSENCE or c.get("corpus_rev") == rev:
+            continue
+        st = view.marks_of(c["claim_id"])
+        if st.review_needed and (st.review or {}).get("reason") == ReviewReason.CORPUS_CHANGED:
+            continue
+        store.add_mark(ws, c["claim_id"], MarkKind.REVIEW_NEEDED, by=MarkBy.CODE, reason=ReviewReason.CORPUS_CHANGED)
+        out.append(c["claim_id"])
+    return out
+
+
 # ---------------------------------------------------------------- 계산 다시 돌리기
 
 

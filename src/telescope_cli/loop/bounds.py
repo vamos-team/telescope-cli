@@ -200,24 +200,64 @@ def strong_single(claim: dict[str, Any], meta: dict[str, Any] | None) -> bool:
 
 
 def sufficient(ws: Workspace, node: Any) -> bool:
-    """`value`·`locate` 마디가 충분한가. T08은 강한 단독 증거만 본다(독립 확인은 T10).
+    """`value`·`locate` 마디가 충분한가. 강한 단독 증거(T08) 또는 독립 확인(T10)이면 참이다.
 
-    마디에 붙은 현재 판 사실 가운데 대상이 맞는 것(01의 "닫는 주장")이 강한 단독이면 참이다."""
+    독립 확인: 같은 정보 열쇠의 사실이 서로 다른 문서 `independent_sources`개 이상에 있고, 그 문서가 모두 1차이며
+    충분성에 쓸 수 있고, 값이 모두 같다(허용 범위 0. 미정: T10 CT 허용). 마디에 불일치(`conflicts` 연결)가 있으면 거짓."""
     kind = node.kind.value if hasattr(node.kind, "value") else node.kind
     if kind not in SUFFICIENT_KINDS:
         return False
     from ..ledger import store as ledger_store
     metas = _metas(ws)
     want = node.target.entity
-    for c in ledger_store.view(ws).current():
-        if c.get("node_id") != node.node_id or c.get("kind") != "fact":
-            continue
-        if want is not None and c.get("subject") != want:
-            continue
+    view = ledger_store.view(ws)
+    mine = [c for c in view.current() if c.get("node_id") == node.node_id and c.get("kind") == "fact"
+            and (want is None or c.get("subject") == want)]
+    if discrepancy(ws, node, view, mine):
+        return False
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for c in mine:
         doc = str(c.get("loc") or "").split("#")[0]
         if strong_single(c, metas.get(doc)):
             return True
+        k = info_key(c)
+        if k is not None:
+            groups.setdefault(k, []).append(c)
+    try:
+        need = int(getattr(ws.settings, "sufficiency").independent_sources)
+    except AttributeError:
+        need = 2
+    for cs in groups.values():
+        docs = {str(c.get("loc") or "").split("#")[0] for c in cs}
+        if len(docs) < need:
+            continue
+        ok = all(metas.get(d) and usable_for_sufficiency(metas[d]) and (metas[d].get("attrs") or {}).get("primary") is True
+                 and not metas[d].get("after_as_of") for d in docs)
+        if ok and all(_no_unknown(c) for c in cs) and all(_same_value(cs[0], c) for c in cs[1:]):
+            return True
     return False
+
+
+def discrepancy(ws: Workspace, node: Any, view: Any = None, mine: list[dict[str, Any]] | None = None) -> bool:
+    """마디에 붙은 사실에 `conflicts` 연결이 있는가(불일치 신호)."""
+    from ..ledger import store as ledger_store
+    view = view or ledger_store.view(ws)
+    if mine is None:
+        mine = [c for c in view.current() if c.get("node_id") == node.node_id]
+    ids_ = {c["claim_id"] for c in mine}
+    for m in view.marks:
+        if m.get("mark") == "link" and m.get("relation") == "conflicts" and \
+                (m.get("target") in ids_ or m.get("link_to") in ids_):
+            return True
+    return False
+
+
+def amended(ws: Workspace, node: Any, view: Any = None) -> bool:
+    from ..ledger import store as ledger_store
+    view = view or ledger_store.view(ws)
+    ids_ = {c["claim_id"] for c in view.current() if c.get("node_id") == node.node_id}
+    return any(m.get("mark") == "review_needed" and m.get("reason") == "amended" and m.get("target") in ids_
+               for m in view.marks)
 
 
 def cut_sufficient(opt: Any) -> bool:
@@ -252,13 +292,23 @@ def _entity_docs(ws: Workspace, entity_id: str) -> list[dict[str, Any]]:
 
 
 def signals(ws: Workspace, node: Any) -> list[str]:
-    """마디의 확장 신호(초안 §3.4의 닫힌 목록). T08은 `no_material`만 채운다. 나머지와 신호 관문은 T10이다."""
+    """마디의 확장 신호(초안 §3.4의 닫힌 목록). T10: `no_material`, `discrepancy`, `amended`, `watched`, `size`.
+    미정: `gap`, `unmeasured`, `material_event`는 아직 채우지 않는다."""
+    from ..agenda import priority
     out: list[str] = []
     ent = node.target.entity
     if ent is not None:
         docs = [m for m in _entity_docs(ws, ent) if m.get("fact_eligible", True) and not m.get("after_as_of")]
         if not docs:
             out.append("no_material")
+    if discrepancy(ws, node):
+        out.append("discrepancy")
+    if amended(ws, node):
+        out.append("amended")
+    if priority.is_watched(node, priority.watched_ids(ws)):
+        out.append("watched")
+    if node.size is not None:
+        out.append("size")
     return out
 
 
@@ -266,7 +316,7 @@ def may_collect(ws: Workspace, node: Any) -> bool:
     """신호 없이 `find_source`·`fetch`를 낼 수 있는 마디: 뿌리, 뿌리 대상(판단 주체는 T09 전에는 뿌리 대상)의 마디.
     기준치 마디는 T09다. 권한 규칙과 표시 검사는 그대로다. T10의 신호 관문이 이 함수를 먼저 본다."""
     from ..agenda import store as agenda_store
-    if node.parent is None:
+    if node.parent is None or node.origin == "code":
         return True
     root = agenda_store.get(ws, node.root)
     if root is None:
@@ -447,4 +497,56 @@ __all__ = ["CUT_RULES", "cut_sufficient", "may_collect", "signals", "strong_sing
            "sufficient", "usable_for_sufficiency", "FORWARD_QUARTERS", "beyond_horizon", "boundary", "bounds_block", "branch_cut", "cut_option",
            "found_sources", "horizon_end", "info_key", "input_hash", "judged_reasons", "new_keys", "propagated", "question_periods",
            "revisited_with",
-           "stop_kind"]
+           "stop_kind", "counter_requirement", "usable_connectors"]
+
+
+# ---------------------------------------------------------------- 반증 탐색의 범위(T10, 초안 §3.3)
+
+
+def usable_connectors(ws: Workspace, node: Any) -> set[str]:
+    """이 마디의 반증 탐색이 실제로 닿을 수 있는 연결 장치: 워크스페이스에 문서가 있는 장치와,
+    마디의 대상 개체에 `can_find`가 참인 장치. 등록만 된 장치는 세지 않는다."""
+    from ..connectors import base as conn_base
+    from ..notes import store as notes_store
+    from ..search import catalog
+    out = {str(d.get("connector")) for d in catalog.list_docs(ws) if d.get("connector")}
+    target = getattr(node, "target", None) or {}
+    target = target if isinstance(target, dict) else (target.model_dump() if hasattr(target, "model_dump") else {})
+    eids = list(target.get("entities") or [])
+    s = target.get("set") or {}
+    if isinstance(s, dict):
+        eids += list(s.get("members") or [])
+    for eid in eids:
+        e = notes_store.get_entity(ws, eid)
+        if e is None:
+            continue
+        for conn in conn_base.registered():
+            try:
+                if conn.can_find(e, getattr(node, "scope", None)):
+                    out.add(conn.name)
+            except Exception:    # noqa: BLE001 - 물을 수 없는 장치는 쓸 수 없는 것으로 본다
+                continue
+    return out
+
+
+def counter_requirement(ws: Workspace, node: Any, root: Any) -> dict[str, Any]:
+    """`draft_estimate`가 요구할 반증 탐색의 범위. 추정 크기는 아직 모르므로 마디 대상의 노출로 가늠한다.
+
+    노출이 M 이상이면 서로 다른 검색어 `min_queries + 1`개와 연결 장치 2개(쓸 수 있는 장치가 1개뿐이면 1개),
+    그 밖(CT 이상 M 미만, 측정 불가)은 `[absence]` 기본값이다. 미정: 추정 값 자체로 다시 재지 않는다."""
+    from . import baseline as baseline_mod
+    mq = int(ws.settings.absence.min_queries)
+    try:
+        available = max(1, len(usable_connectors(ws, node)))
+    except Exception:            # noqa: BLE001 - 연결 장치 목록을 못 읽으면 1개로 본다
+        available = 1
+    req = {"queries": mq, "connectors": 1, "available": available}
+    if root is None:
+        return req
+    bl = baseline_mod.baseline(ws, root)
+    if bl.status != "set" or bl.M is None:
+        return req
+    ex = baseline_mod.exposure(ws, node, bl)
+    if ex.value is not None and ex.value >= bl.M:
+        req.update(queries=mq + 1, connectors=2)
+    return req

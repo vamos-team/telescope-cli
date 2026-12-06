@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 실제 회사와 수치가 아니다. 대응과 불일치 시험의 왼쪽 출처. -->
+<report>
+  <title>가상 보고서 가</title>
+  <section>
+    <title>요약 연결 재무 정보</title>
+    <table>
+      <caption>(단위: 백만원, 연결 기준)</caption>
+      <thead>
+        <tr><th>구분</th><th>2025</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>매출액</td><td>1,234</td></tr>
+        <tr><td>매출원가</td><td>800</td></tr>
+      </tbody>
+    </table>
+  </section>
+</report>

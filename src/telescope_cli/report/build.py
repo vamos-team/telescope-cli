@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 from .. import ids, jsonl, labels, runlog
+from ..agenda import expand
 from ..agenda import store as agenda_store
 from ..agenda.schema import NEEDS_INFO
 from ..ingest import shape
@@ -81,6 +82,27 @@ def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: lis
     if not ev["freshness_checked"]:
         ev["notes"].append(stale_note(c))
     return ev
+
+
+def _compare_tables(ws: Workspace, order: list[Any], view: Any, entities: dict[str, Any]) -> list[dict[str, Any]]:
+    """집합 마디마다 코드가 모은 비교 표(01의 `compare`). 빈 칸은 하위 마디의 상태와 이유로 적는다."""
+    out = []
+    for n in order:
+        if n.target.set is None:
+            continue
+        try:
+            t = expand.collect(ws, n.node_id)
+        except ValueError:
+            continue
+        labs = [n.label]
+        for r in t.rows:
+            labs.append((entities.get(r.get("entity_id")) or {}).get("label") or labels.INTERNAL)
+            for cell in r["cells"]:
+                if cell and cell.get("claim_id"):
+                    labs.append((view.get(cell["claim_id"]) or {}).get("label") or labels.INTERNAL)
+        out.append({"node_id": n.node_id, "columns": t.columns, "rows": t.rows,
+                    "lines": expand.table_sentences(t), "by": "code", "label": labels.merge(labs)})
+    return out
 
 
 def _closure(view: Any, cids: list[str]) -> list[str]:
@@ -189,7 +211,23 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
                                          + f": {n.question}", "by": "code"})
 
     claim_ids = list(dict.fromkeys(c for s in sentences for c in s["claims"]))
-    evidence = [_evidence(ws, view, cid, run_id, calls) for cid in _closure(view, claim_ids)]
+    closure = _closure(view, claim_ids)
+    # 불일치(`conflicts`)는 양쪽을 모두 보인다(00의 "출처의 속성과 충돌"). 상대 주장을 근거에 더하고 발행일 순으로 둔다
+    pairs: dict[str, list[str]] = {}
+    for m in view.marks:
+        if m.get("mark") == "link" and m.get("relation") == "conflicts":
+            pairs.setdefault(m["target"], []).append(m.get("link_to"))
+            pairs.setdefault(m.get("link_to"), []).append(m["target"])
+    for cid in list(closure):
+        for other in pairs.get(cid, []):
+            if other and other not in closure and view.get(other) is not None:
+                closure.append(other)
+    evidence = [_evidence(ws, view, cid, run_id, calls) for cid in closure]
+    for ev in evidence:
+        others = [o for o in pairs.get(ev["claim_id"], []) if o]
+        if others:
+            ev["conflicts_with"] = sorted(set(others), key=lambda o: ((view.get(o) or {}).get("published_date") or "", o))
+    compare_tables = _compare_tables(ws, order, view, entities)
     start = (runlog.events(ws, run_id, "run_start") or [{}])[0] if run_id else {}
     steps = [r for r in runlog.events(ws, run_id, "step")] if run_id else []
     cuts = runlog.events(ws, run_id, "cut") if run_id else []
@@ -203,6 +241,8 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         "mode": ws.settings.mode, "stop_reason": stop_reason,
         "contains_internal": any((s.get("label") or labels.INTERNAL) == labels.INTERNAL for s in sentences)
                              or any(labels.INTERNAL == (view.get(c) or {}).get("label") for c in claim_ids)
+                             or any(labels.INTERNAL == (view.get(c) or {}).get("label") for c in closure)
+                             or any(t.get("label") == labels.INTERNAL for t in compare_tables)
                              or any(n.label == labels.INTERNAL for n in order),
         "nodes": [{"node_id": n.node_id, "parent": n.parent, "kind": n.kind, "question": n.question,
                    "status": n.status, "status_reason": n.status_reason, "depth": n.depth, "label": n.label}
@@ -210,6 +250,7 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         "sentences": sentences,
         "status_lines": status_lines,
         "evidence": evidence,
+        "compare_tables": compare_tables,
         "unanswered": unanswered,
         "counts": {"steps": len(steps), "steps_failed": sum(1 for s in steps if s.get("outcome") in ("failed", "aborted")),
                    "rejected": len(rejected), "sentences_dropped": dropped,

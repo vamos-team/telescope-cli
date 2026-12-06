@@ -17,7 +17,7 @@ STOP_REASONS = (
 )
 EVENTS = (
     "run_start", "stage", "step", "action", "claims", "node",
-    "user_op", "approval", "mode", "revisit", "cut", "bound", "run_end",
+    "user_op", "approval", "mode", "revisit", "cut", "bound", "budget", "run_end",
 )
 #: 이 길이보다 짧은 환경 변수 값은 우연한 일치가 많아 검사하지 않는다.
 MIN_SECRET_LEN = 6

@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from .. import jsonl
 from ..workspace import Workspace
-from . import deps, verify
+from . import conflict, deps, verify
 from .schema import (
     read_claims,
     read_marks,
@@ -42,6 +42,7 @@ class Appended:
     claim: dict[str, Any]
     review_marked: list[str]
     recomputed: list[tuple[str, str | None]] = None  # type: ignore[assignment]
+    links: list[tuple[str, str]] = None  # type: ignore[assignment]   # 코드가 적은 연결((relation, 상대))
 
     @property
     def ok(self) -> bool:
@@ -107,6 +108,11 @@ def append(ws: Workspace, request: Any, ctx: Ctx | dict[str, Any] | None = None)
             rec = jsonl.append(ws.rejected_file, _rejection(req_dict, result.reason, result.detail, ctx))
             return Rejected(reason=str(result.reason), detail=result.detail, record=rec)
 
+        if result.kind == ClaimKind.FACT and req.supersedes is None:
+            # 정정 자료의 같은 항목은 이전 사실을 대체한다(T10 요구 17). 요청이 이미 가진 supersedes는 덮지 않는다
+            old = conflict.find_amended(ws, result.fields, result.meta, refs.view)
+            if old is not None:
+                result.fields["supersedes"] = old
         flags = deps.fill(ws, result, ctx, refs.view, refs.calls)
         f = result.fields
         record: dict[str, Any] = {
@@ -122,10 +128,16 @@ def append(ws: Workspace, request: Any, ctx: Ctx | dict[str, Any] | None = None)
         record.pop("claim_id")
         new_id = jsonl.append_new(ws.claims_file, "claim_id", "claim", record)
         stored = get(ws, new_id)
-        marked = deps.on_supersede(ws, req.supersedes, new_id) if req.supersedes else []
+        old = f.get("supersedes")
+        marked = deps.on_supersede(ws, old, new_id) if old else []
         # 대체된 주장을 입력으로 쓰던 계산을 다시 돌린다(T09 요구 19)
-        redone = deps.recompute(ws, req.supersedes) if req.supersedes else []
-    return Appended(claim=stored, review_marked=marked, recomputed=redone)
+        redone = deps.recompute(ws, old) if old else []
+        links: list[tuple[str, str]] = []
+        if stored.get("kind") == ClaimKind.FACT:
+            links = conflict.on_new_fact(ws, stored)
+        elif stored.get("kind") == ClaimKind.ABSENCE:
+            links = conflict.on_new_absence(ws, stored)
+    return Appended(claim=stored, review_marked=marked, recomputed=redone, links=links)
 
 
 def reject_item(ws: Workspace, item: Any, reason: str, ctx: Ctx | dict[str, Any] | None = None,
@@ -181,8 +193,14 @@ def rejected(ws: Workspace) -> list[dict[str, Any]]:
 _REVIEW = (MarkKind.REVIEW_NEEDED, MarkKind.REVIEWED)
 _JUDGMENT = (MarkKind.ACCEPTED, MarkKind.REJECTED)
 _WATCH = (MarkKind.WATCH, MarkKind.UNWATCH)
-#: 사용자 판단을 받는 종류. `not_separable`인 부재는 T10이 더한다.
-JUDGEABLE = (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL)
+#: 사용자 판단을 받는 종류. 부재는 `not_separable`만 받는다(`judgeable`).
+JUDGEABLE = (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL, ClaimKind.ABSENCE)
+
+
+def judgeable(claim: dict[str, Any]) -> bool:
+    if claim.get("kind") == ClaimKind.ABSENCE:
+        return claim.get("type") == "not_separable"
+    return claim.get("kind") in JUDGEABLE
 
 
 def add_mark(
@@ -218,8 +236,8 @@ def _add_mark(ws: Workspace, target: str, mark: MarkKind, by: MarkBy, reason: st
     else:
         claim = need_claim(target, "표시의 대상")
         if mark in _JUDGMENT:
-            if claim.get("kind") not in JUDGEABLE:
-                raise ValueError(f"받아들이기와 기각은 추정과 제안에만 쓴다. {target}는 {claim.get('kind')}다")
+            if not judgeable(claim):
+                raise ValueError(f"받아들이기와 기각은 추정, 제안, not_separable인 부재에만 쓴다. {target}는 {claim.get('kind')}다")
             if mark == MarkKind.REJECTED and not (reason and reason.strip()):
                 raise ValueError("기각에는 이유를 적는다")
             if cause or link_to or relation:

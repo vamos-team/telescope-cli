@@ -454,7 +454,7 @@ class RejectedCandidate(_Model):
 
 
 class MatchRequest(_RequestBase):
-    """확인은 T10이 채운다. 그때까지 `verify.check`는 받지 않는다."""
+    """`decision`은 코드가 정한다(`ledger.match.recompute`). 요청에는 넣지 않는다."""
 
     kind: Literal["match"] = "match"
     left: str
@@ -466,7 +466,7 @@ class MatchRequest(_RequestBase):
 
 
 class AbsenceRequest(_RequestBase):
-    """확인은 T10이 채운다. `scope_text`와 `corpus_rev`는 코드가 만든다."""
+    """`scope_text`와 `corpus_rev`는 코드가 만든다."""
 
     kind: Literal["absence"] = "absence"
     type: AbsenceType
@@ -652,8 +652,8 @@ ClaimRequest = Annotated[
 ]
 _REQUEST = TypeAdapter(ClaimRequest)
 
-#: 확인이 아직 없는 종류. `verify.check`는 이 종류를 받지 않는다(T09, T10).
-UNVERIFIED_KINDS = frozenset({ClaimKind.MATCH, ClaimKind.ABSENCE})
+#: 확인이 아직 없는 종류. T10부터 모든 종류를 확인한다.
+UNVERIFIED_KINDS: frozenset[ClaimKind] = frozenset()
 
 
 def parse_request(data: Any) -> Any:

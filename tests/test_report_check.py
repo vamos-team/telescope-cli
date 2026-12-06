@@ -79,3 +79,23 @@ def test_sentence_rules_pass_fill_and_drop(tmp_path) -> None:
     # 재검토 표시
     ledger_store.add_mark(env.ws, actual, "review_needed", by="code", reason="corpus_changed")
     assert _check(env, "{C1.value}", {"C1": actual}, [actual])[1] == "review_needed"
+
+
+
+def test_contains_internal_counts_conflict_partner(tmp_path) -> None:
+    """불일치의 상대 주장이 internal이면 보고에 그 인용이 실리므로 contains_internal이 참이다."""
+    from telescope_cli.agenda import close
+    from telescope_cli.ledger import store as ls
+    from telescope_cli.report import build
+    from tests.t06env import add_fact, make_env, node
+
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 얼마인가")
+    pub = add_fact(env, n.node_id, f"{env.pub_doc}#s0001.u001", subject=env.ent_a)
+    close.apply(env.ws, n.node_id)
+    intl = add_fact(env, None, f"{env.int_doc}#s0002.u001", subject=env.ent_a)
+    ls.add_mark(env.ws, pub, "link", by="code", link_to=intl, relation="conflicts")
+    rep = build.build(env.ws, None, n.node_id, write=False)
+    assert any(s["claims"] == [pub] for s in rep["sentences"]), rep["sentences"]
+    assert any(e["claim_id"] == intl for e in rep["evidence"])
+    assert rep["contains_internal"] is True

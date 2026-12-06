@@ -76,6 +76,7 @@ class ActionCtx:
     config: Any = None            # 사용자 설정(연결 장치의 키 환경 변수 이름)
     mode: str | None = None       # 그 주기를 시작할 때 읽은 전송 모드(`ctx.mode`)
     approved: bool = False        # 사용자가 승인한 요청을 실행한다
+    counter_req: dict[str, Any] | None = None   # 반증 탐색의 범위(`loop.bounds.counter_requirement`, T10)
 
 
 @dataclass

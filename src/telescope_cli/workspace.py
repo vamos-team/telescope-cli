@@ -69,6 +69,20 @@ class Bounds(BaseModel):
     flag_factor: str = "0.5"
     event_ratio: str = "0.10"
     measure_steps: int = Field(default=3, ge=0)
+    # T10: 두 단계 훑기와 가지별 예산 몫(01의 "두 단계 훑기와 확장 신호"). 03의 A30의 설계값이다
+    pass1_steps: int = Field(default=4, ge=1)
+    pass1_share: str = "0.3"
+    budget_floor: str = "0.25"
+    branch_growth: str = "0.5"
+
+
+class Sufficiency(BaseModel):
+    """02의 `[sufficiency]`(T10의 독립 확인)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    independent_sources: int = Field(default=2, ge=2)
+    strong_single: str = "audited"
 
 
 class Settings(BaseModel):
@@ -85,6 +99,7 @@ class Settings(BaseModel):
     limits: Limits = Field(default_factory=Limits)
     absence: Absence = Field(default_factory=Absence)
     bounds: Bounds = Field(default_factory=Bounds)
+    sufficiency: Sufficiency = Field(default_factory=Sufficiency)
 
     @field_validator("as_of")
     @classmethod

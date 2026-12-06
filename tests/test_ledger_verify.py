@@ -162,12 +162,12 @@ def test_check_writes_nothing(ws, basic_doc) -> None:
     {"kind": "match", "left": "c000001", "right": "c000002"},
     {"kind": "absence", "type": "not_found", "calls": ["k000001"]},
 ])
-def test_unverified_kinds_write_nothing(ws, req) -> None:
-    with pytest.raises(NotImplementedError):
-        verify.check(ws, req)
-    with pytest.raises(NotImplementedError):
-        store.append(ws, req)
-    assert not ws.claims_file.exists() and not ws.rejected_file.exists()
+def test_match_absence_missing_refs_rejected(ws, req) -> None:
+    """T10부터 대응과 부재도 확인한다. 없는 주장과 호출을 가리키면 탈락이다."""
+    r = verify.check(ws, req)
+    assert not r.ok and r.reason == "ref_missing"
+    assert not store.append(ws, req).ok
+    assert not ws.claims_file.exists() and ws.rejected_file.exists()
 
 
 # ---------------------------------------------------------------- 추정과 제안

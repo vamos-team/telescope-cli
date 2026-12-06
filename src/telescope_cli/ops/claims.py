@@ -69,6 +69,7 @@ def claim_add(
         return out
     if supersedes is not None:
         out["reopened"] = [n.node_id for n in close.reopen_affected(ws, [supersedes])]
+    out["premise_links"] = link_premise_facts(ws, node, [out["claim"]["claim_id"]])
     if node is not None and not unread_results(ws, node):
         out["closed"] = [n.node_id for n in close.apply(ws, node)]
     return out
@@ -112,6 +113,10 @@ def claim_show(ws: Workspace, claim_id: str, *, tree: bool = False) -> dict[str,
     }
     if claim.get("about"):
         out["about"] = _summary(view.get(claim["about"]))
+    if claim.get("kind") == ClaimKind.PREMISE:
+        out["candidates"] = premise_candidates(ws, claim_id)
+    if claim.get("kind") == ClaimKind.ABSENCE and claim.get("structural_basis"):
+        out["structural_basis"] = [_summary(view.get(c)) for c in claim["structural_basis"]]
     if tree:
         out["tree"] = deps.tree(ws, claim_id, view)
     return out
@@ -160,6 +165,59 @@ def premise(
     out = _outcome(store.append(ws, request, Ctx(mode=ws.settings.mode)))
     if about is not None:
         out["about"] = _summary(store.get(ws, about))
+    if out["ok"]:
+        pid = out["claim"]["claim_id"]
+        out["node"], out["node_note"] = premise_node(ws, pid, about)
+        if about is not None and store.get(ws, about) is not None:
+            from ..ledger import conflict
+            out["difference"] = conflict.difference(ws, store.get(ws, about), out["claim"])
+    return out
+
+
+def premise_node(ws: Workspace, premise_id: str, about: str | None) -> tuple[str | None, str | None]:
+    """전제의 근거를 찾는 `locate` 마디(T10 요구 23). 부모는 `--about` 주장의 마디, 없으면 가장 최근 뿌리 마디다.
+    사용자가 직접 시킨 것이므로 승인 없이 연다. 만들지 못하면 (None, 이유)."""
+    tree = agenda_store.load(ws)
+    parent = None
+    if about is not None:
+        parent = (store.get(ws, about) or {}).get("node_id")
+    if parent is None or parent not in tree:
+        roots = tree.roots()
+        parent = roots[-1].node_id if roots else None
+    if parent is None:
+        return None, "뿌리 마디가 없어 근거 찾기 마디를 만들지 않았다"
+    p = store.get(ws, premise_id)
+    try:
+        n = agenda_store.add_node(ws, parent=parent, kind="locate", question=f"전제의 근거: {p['text'][:80]}",
+                                  target={}, origin="user", label=p["label"], basis_claims=[premise_id],
+                                  approved=True)
+    except (agenda_store.LimitError, ValueError) as e:
+        return None, f"근거 찾기 마디를 만들지 않았다: {e}"
+    return n.node_id, None
+
+
+def premise_candidates(ws: Workspace, premise_id: str) -> list[dict[str, Any]]:
+    """전제의 근거 찾기 마디에 붙은 사실(사용자가 `tele claim link`로 확정할 후보, # 미정: U35)."""
+    nodes = [n.node_id for n in agenda_store.load(ws).nodes.values() if premise_id in (n.basis_claims or [])]
+    return [_summary(c) for c in store.current(ws) if c.get("kind") == ClaimKind.FACT and c.get("node_id") in nodes]
+
+
+def link_premise_facts(ws: Workspace, node_id: str | None, fact_ids: list[str]) -> list[tuple[str, str, str]]:
+    """사실이 붙은 마디가 전제의 근거 찾기 마디면 값으로 견줘 잇는다. ((전제, 사실, relation))."""
+    if node_id is None:
+        return []
+    from ..ledger import conflict
+    n = agenda_store.get(ws, node_id)
+    if n is None:
+        return []
+    out = []
+    for pid in n.basis_claims or []:
+        if (store.get(ws, pid) or {}).get("kind") != ClaimKind.PREMISE:
+            continue
+        for f in fact_ids:
+            rel = conflict.link_premise(ws, pid, f)
+            if rel:
+                out.append((pid, f, rel))
     return out
 
 
@@ -168,17 +226,25 @@ def _judgeable(ws: Workspace, claim_id: str) -> dict[str, Any]:
     claim = v.get(claim_id)
     if claim is None:
         raise ValueError(f"없는 주장이다: {claim_id}")
-    if claim.get("kind") not in store.JUDGEABLE:
-        raise ValueError(f"받아들이기와 기각은 추정과 제안에만 쓴다. {claim_id}는 {claim.get('kind')}다")
+    if not store.judgeable(claim):
+        raise ValueError(f"받아들이기와 기각은 추정, 제안, not_separable인 부재에만 쓴다. {claim_id}는 {claim.get('kind')}다")
     if not v.is_current(claim_id):
         raise ValueError(f"{claim_id}는 현재 판이 아니다. {', '.join(v.superseded_by.get(claim_id, []))}를 판단한다")
     return claim
 
 
 def accept(ws: Workspace, claim_id: str, reason: str | None = None) -> dict[str, Any]:
-    _judgeable(ws, claim_id)
+    claim = _judgeable(ws, claim_id)
     mark = store.add_mark(ws, claim_id, MarkKind.ACCEPTED, by=MarkBy.USER, reason=reason or None)
-    return {"claim_id": claim_id, "mark": mark}
+    closed: list[str] = []
+    node_id = claim.get("node_id")
+    if claim.get("kind") == ClaimKind.ABSENCE and node_id:
+        # 미정: U36. 사용자가 받아들인 not_separable 부재만 마디를 닫는다. 확인 질문으로 보류했던 마디를 열고 다시 본다
+        n = agenda_store.get(ws, node_id)
+        if n is not None and n.status == "hold" and n.status_reason == "ask_user":
+            agenda_store.set_status(ws, node_id, "open", None)
+        closed = [x.node_id for x in close.apply(ws, node_id)]
+    return {"claim_id": claim_id, "mark": mark, "closed": closed}
 
 
 def reject(ws: Workspace, claim_id: str, reason: str) -> dict[str, Any]:
@@ -298,7 +364,7 @@ def verify_all(ws: Workspace) -> dict[str, Any]:
                 lines.append({"claim_id": None, "ok": False,
                               "problems": [f"mark: {m['mark_id']}가 가리키는 {ref}가 장부에 없다"]})
         target = known.get(m["target"])
-        if m["mark"] in (MarkKind.ACCEPTED, MarkKind.REJECTED) and target and target.get("kind") not in store.JUDGEABLE:
+        if m["mark"] in (MarkKind.ACCEPTED, MarkKind.REJECTED) and target and not store.judgeable(target):
             lines.append({"claim_id": None, "ok": False,
                           "problems": [f"mark: {m['mark_id']}가 판단을 붙인 {m['target']}는 {target.get('kind')}다"]})
     full = LedgerView(claims, marks)

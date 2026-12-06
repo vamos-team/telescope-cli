@@ -112,8 +112,10 @@ def check(ws: Workspace, request: Any, ctx: Ctx | None = None, refs: Refs | None
         result = _proposal(req, refs)
     elif kind == ClaimKind.CALC:
         result = _calc(req, refs)
+    elif kind == ClaimKind.MATCH:
+        result = _match(ws, req, refs)
     else:
-        raise NotImplementedError(f"{kind} 주장의 확인은 아직 없다(대응·부재는 T10)")
+        result = _absence(ws, req, refs, ctx, recheck)
     if isinstance(result, Failed):
         return result
     if kind in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
@@ -477,6 +479,86 @@ def _proposal(req: Any, refs: Refs) -> Passed | Failed:
     return Passed(ClaimKind.PROPOSAL, fields)
 
 
+# ---------------------------------------------------------------- 대응과 부재(T10)
+
+
+def _match(ws: Workspace, req: Any, refs: Refs) -> Passed | Failed:
+    from . import match as match_mod
+    view = refs.view
+    cands = [r.claim_id for r in req.rejected_candidates]
+    ids_ = [req.left, req.right, *cands]
+    bad = _refs_present(ids_, view, "대응")
+    if bad:
+        return bad
+    bad = _refs_current(ids_, view, "대응")
+    if bad:
+        return bad
+    for cid in ids_:
+        if view.get(cid).get("kind") != ClaimKind.FACT:
+            return Failed(RejectReason.REF_MISSING, f"대응의 {cid}는 사실이 아니다")
+    if len(set(ids_)) != len(ids_) or len(cands) > match_mod.MAX_CANDIDATES:
+        return Failed(RejectReason.REQUIRED_EMPTY, "왼쪽, 오른쪽, 후보가 겹치거나 후보가 6개를 넘는다")
+    out = match_mod.recompute(ws, view, req.left, req.right, [c.model_dump(mode="json") for c in req.criteria],
+                              [r.model_dump(mode="json") for r in req.rejected_candidates])
+    if isinstance(out, str):
+        return Failed(RejectReason.AMBIGUOUS_MATCH, out)
+    crits, decision, others = out
+    given = {c.name.value if hasattr(c.name, "value") else c.name: c.result for c in req.criteria}
+    for c in crits:
+        if c["name"] in given and str(given[c["name"]]) != c["result"]:
+            return Failed(RejectReason.RECOMPUTE_MISMATCH,
+                          f"{c['name']}을 다시 계산하면 {c['result']}다. 요청은 {given[c['name']]}다")
+    fields = _common(req)
+    lc = view.get(req.left)
+    for k in ("subject", "item", "period"):
+        if fields[k] is None:
+            fields[k] = lc.get(k)
+    fields.update({"left": req.left, "right": req.right, "decision": decision, "criteria": crits,
+                   "rejected_candidates": others})
+    return Passed(ClaimKind.MATCH, fields)
+
+
+def _absence(ws: Workspace, req: Any, refs: Refs, ctx: Ctx, recheck: bool) -> Passed | Failed:
+    from ..search import catalog
+    if not req.calls:
+        return Failed(RejectReason.REQUIRED_EMPTY, "calls가 비었다")
+    for k in req.calls:
+        if k not in refs.calls:
+            return Failed(RejectReason.REF_MISSING, f"calls의 {k}가 호출 기록에 없다")
+    node_id = ctx.node_id or next((refs.calls[k].get("node_id") for k in req.calls if refs.calls[k].get("node_id")), None)
+    if node_id is None:
+        return Failed(RejectReason.REQUIRED_EMPTY, "부재는 마디에 붙는다")
+    if any(refs.calls[k].get("node_id") != node_id for k in req.calls):
+        return Failed(RejectReason.REF_MISSING, "calls는 그 마디의 호출이어야 한다")
+    basis = list(req.structural_basis or [])
+    if req.type == "not_separable":
+        if not basis:
+            return Failed(RejectReason.REQUIRED_EMPTY, "not_separable에는 구조 근거(structural_basis)가 있어야 한다")
+        bad = _refs_present(basis, refs.view, "structural_basis") or _refs_current(basis, refs.view, "structural_basis")
+        if bad:
+            return bad
+        info = absence.node_info(ws, node_id)
+        for cid in basis:
+            c = refs.view.get(cid)
+            if c.get("kind") != ClaimKind.FACT:
+                return Failed(RejectReason.REF_MISSING, f"structural_basis의 {cid}는 사실이 아니다")
+            doc = str(c.get("loc") or "").split("#")[0]
+            if info["sources"] and doc.split("-", 1)[0] not in info["sources"]:
+                return Failed(RejectReason.REF_MISSING, f"structural_basis의 {cid}는 마디 범위 밖의 문서다")
+    elif basis:
+        return Failed(RejectReason.REQUIRED_EMPTY, "not_found에는 구조 근거를 적지 않는다")
+    records = [refs.calls[k] for k in req.calls]
+    missing = absence.check(ws, node_id, records)
+    if missing:
+        return Failed(RejectReason.MIN_SEARCH_UNMET, "; ".join(missing))
+    fields = _common(req)
+    fields.update({"type": req.type, "calls": list(req.calls), "structural_basis": basis or None,
+                   "scope_text": absence.scope_text(ws, req.calls, all_calls=records)})
+    if not recheck:
+        fields["corpus_rev"] = catalog.corpus_rev(ws)
+    return Passed(ClaimKind.ABSENCE, fields)
+
+
 # ---------------------------------------------------------------- 다시 확인
 
 
@@ -492,8 +574,16 @@ _REQUEST_FIELDS = {
 def request_from_claim(claim: dict[str, Any]) -> dict[str, Any]:
     """저장된 줄을 같은 요청으로 되돌린다. 인용과 수는 기대값으로 넣어 원문과 다시 견주게 한다."""
     kind = ClaimKind(claim["kind"])
-    if kind in (ClaimKind.MATCH, ClaimKind.ABSENCE):
-        raise NotImplementedError(f"{kind} 주장의 확인은 아직 없다")
+    if kind == ClaimKind.MATCH:
+        return {"kind": "match", "subject": claim.get("subject"), "item": claim.get("item"),
+                "period": claim.get("period"), "supersedes": claim.get("supersedes"), "left": claim["left"],
+                "right": claim["right"], "criteria": claim.get("criteria") or [],
+                "rejected_candidates": [{"claim_id": r["claim_id"], "failed": r.get("failed") or []}
+                                        for r in claim.get("rejected_candidates") or []]}
+    if kind == ClaimKind.ABSENCE:
+        return {"kind": "absence", "subject": claim.get("subject"), "item": claim.get("item"),
+                "period": claim.get("period"), "supersedes": claim.get("supersedes"), "type": claim["type"],
+                "calls": claim.get("calls") or [], "structural_basis": claim.get("structural_basis")}
     req: dict[str, Any] = {"kind": kind.value, "subject": claim.get("subject"), "supersedes": claim.get("supersedes")}
     if kind == ClaimKind.CALC:
         t = claim.get("test")

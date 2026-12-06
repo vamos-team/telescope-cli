@@ -156,6 +156,7 @@ def add(
             lines.append(f"  주의: 발행일이 기준 시점({out['as_of']}) 뒤다. 저장했지만 근거로 쓰지 못한다")
     if out.get("entity_id"):
         lines.append(f"개체: {out['entity_id']}")
+    lines.extend(f"알림: {n['text']}" for n in out.get("notices") or [])
     _emit(out, as_json, lines)
 
 
@@ -171,7 +172,7 @@ def fetch_cmd(
         out = material.fetch(_ws(ctx), ref, kind=kind)
     except ValueError as e:
         _fail(e)
-    notes = [f"알림: {n}" for n in out.get("notices") or []]
+    notes = [f"알림: {n['text'] if isinstance(n, dict) else n}" for n in out.get("notices") or []]
     _emit(out, as_json, [*out["lines"], *notes, f"기준 시점: {out['as_of']}"])
 
 

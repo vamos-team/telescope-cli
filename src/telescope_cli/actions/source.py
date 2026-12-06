@@ -219,6 +219,12 @@ def load(ws: Workspace, cand: Candidate, config: Any = None) -> dict[str, Any]:
     notices: list[dict[str, Any]] = []
     for d in created:
         notices.extend(conflict.compare_new_doc(ws, d))
+    # `corpus_changed`는 알림에만 둔다. 마디를 다시 열지 않는다(T10 요구 15). 정정(`amended`)만 다시 확인한다
+    marked = [n["claim_id"] for n in notices if n.get("kind") == "amended" and n.get("claim_id")]
+    if marked:
+        from ..agenda import close as agenda_close
+        for n in agenda_close.reopen_affected(ws, marked):
+            notices.append({"kind": "reopened", "node_id": n.node_id, "text": f"마디 {n.node_id}를 다시 열었다"})
     entity_id = None
     for f in fetched:
         if f.entity or f.entity_code:
