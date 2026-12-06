@@ -11,8 +11,8 @@ OpenDART에서 대상 회사의 고유번호 후보를 찾고, 공시 목록, �
 - `src/telescope_cli/connectors/dart.py`
 - `src/telescope_cli/actions/source.py` (`find_source`, `fetch`, `lookup`)
 - `src/telescope_cli/ledger/conflict.py`(`compare_new_doc`의 빈 자리만. 내용은 T10에서 채운다)
-- 고치는 파일: `ops/material.py`(`fetch`), `ingest/xml_dart.py`(표본을 받았을 때만), `actions/registry.py`(두 행동 등록), `loop/policy.py`(선택지), `loop/permissions.py`(`collect` 처리, `fetch`와 `external_query` 대기), `loop/limits.py`(`max_fetch`), `loop/machine.py`(`review` 전의 식별자 찾기), `ops/notes.py`와 `cli.py`(`tele fetch`, `tele notes code`)
-- `tests/test_connectors_dart.py`, `tests/test_actions_source.py`, `tests/test_ops_material.py`
+- 고치는 파일: `ops/material.py`(`fetch`), `ingest/xml_dart.py`(표본을 받았을 때만), `actions/registry.py`(두 행동 등록), `loop/policy.py`(선택지), `loop/permissions.py`(`collect` 처리, `fetch`와 `external_query` 대기), `loop/limits.py`(`max_fetch`), `loop/machine.py`(`review` 전의 식별자 찾기), `loop/bounds.py`(강한 단독 충분성, `no_material`, 신호 없는 수집), `ops/notes.py`와 `cli.py`(`tele fetch`, `tele notes code`)
+- `tests/test_connectors_dart.py`, `tests/test_actions_source.py`, `tests/test_ops_material.py`, `tests/test_loop_bounds.py`(더한다)
 - `tests/fixtures/dart/corpcode.zip`(지어낸 회사 몇 개의 고유번호 목록), `list.json`, `list_empty.json`, `list_error.json`, `document.zip`(XML 두 개), `document_amended.zip`, `fnltt.json`, `tests/fixtures/dart_sample.xml`(표본의 구조를 본떠 지어낸 것. 표본을 받았을 때만)
 
 고정 자료의 회사, 접수번호, 수치는 모두 지어낸 것이다.
@@ -33,7 +33,7 @@ OpenDART에서 대상 회사의 고유번호 후보를 찾고, 공시 목록, �
 4. `fetch(candidate) -> list[Fetched]`는 후보의 `kind`로 원문과 재무제표 수치를 가른다. 규약 밖의 공개 함수를 두지 않는다. `kind: filing`:
    - 원문 묶음(zip)을 받아 안의 XML 파일마다 문서 하나로 돌려준다. 문서들의 `ref`는 같은 접수번호다. 적재는 `ingest.store`와 `ingest.xml_dart`가 한다.
    - `label`은 `public`, `connector`는 `dart`, `format`은 `xml_dart`다.
-   - 출처 속성: `author_role`은 본문 파일이면 `party`, 그 밖의 첨부 파일은 `unknown`이다. `primary`는 `true`다. `assurance`는 보고서 종류 → 값의 대응표(상수 하나)로 정하고, 표에 없는 종류는 `unknown`이다. `basis`는 `unknown`이다.
+   - 출처 속성: `author_role`은 본문 파일이면 `party`, 감사보고서·검토보고서 첨부 파일이면 `auditor`(18), 그 밖의 첨부 파일은 `unknown`이다. `primary`는 `true`다. `assurance`는 보고서 종류 → 값의 대응표(상수 하나)로 정하고, 표에 없는 종류는 `unknown`이다. `basis`는 `unknown`이다.
    - 정정 공시는 제목의 정정 표기로 알아본다. 같은 `entity_code`, 같은 `period`, 정정 표기를 뺀 같은 제목의 문서가 워크스페이스에 정확히 하나 있으면 `attrs.amends`에 그 `doc_id`를 적는다. 없거나 둘 이상이면 `null`이다.
 5. `kind: financials`: 연결과 별도를 각각 요청해 응답이 있는 것마다 문서 하나를 돌려준다.
    - 재무제표 수치 응답을 표 문서 하나로 적재한다. 재무제표 구분마다 표 구역 하나, 계정마다 행 하나, 당기·전기·전전기 금액이 열이다.
@@ -72,6 +72,14 @@ OpenDART에서 대상 회사의 고유번호 후보를 찾고, 공시 목록, �
 16. 발행일이 `as_of`보다 뒤인 문서는 적재하되 `after_as_of: true`로 두고 요약에 근거로 쓰지 못한다고 적는다.
 17. 사용자가 실제 공시 표본을 주면 태그 구조를 확인해 `ingest/xml_dart.py`의 구역, 제목, 표 규칙을 채우고 03의 U4를 닫는다. 테스트 자료는 표본을 그대로 쓰지 않고 구조만 본떠 지어낸다. 표본이 없으면 `xml_dart.py`를 그대로 두고 완료 보고에 적는다.
 
+### 멈춤 기준 (`loop/bounds.py`, 01의 "증거 충분성", "두 단계 훑기와 확장 신호")
+
+18. 출처 속성 채우기: 충분성은 `assurance`와 `primary`가 `unknown`인 문서를 쓰지 않으므로 연결 장치가 둘을 채운다. 4의 보고서 종류 → `assurance` 대응표는 감사를 받는 보고서(`audited`), 검토를 받는 보고서(`reviewed`), 그 밖(`none`)을 가른다. 감사보고서·검토보고서 첨부 파일은 `author_role: auditor`, `assurance`는 그 보고서의 값이다. 재무제표 수치 문서(5)는 그 응답의 보고서 종류로 같은 표를 쓰고 `primary`는 `true`다. 대응표는 이 파일의 상수 하나이고, 표에 없는 종류만 `unknown`이다.
+19. 강한 단독 증거: `bounds.sufficient(ws, node)`에 01의 "강한 단독 증거"(`assurance = audited`, `primary = true`, `nature = actual`, `unknown` 속성 없음)를 채운다. 독립 확인은 T10이다. 충분해진 `value`·`locate` 마디는 `purpose: find`인 `search`, `find_source`, `fetch`와 안 읽은 구역의 `read` 선택지를 서명이 달라도 뺀다(`options_cut`의 `sufficient`). 닫는 시점에 충분성을 더하고 `node` 사건의 `reason`에 `sufficient`를 적는다. 상태 사유는 `answered`/`claims` 그대로다.
+20. `no_material` 신호: `bounds.signals`에 "워크스페이스에 그 대상의 `fact_eligible` 문서가 0건"을 넣는다. 다른 신호와 신호 관문은 T10이 채운다.
+21. 신호 없는 수집: 뿌리 대상, 판단 주체(T09 전에는 뿌리 대상), 기준치 마디(T09)는 신호와 관계없이 `find_source`·`fetch`를 선택지에 낼 수 있게 `bounds.may_collect(ws, node) -> bool`을 둔다. 권한 규칙과 표시 검사는 그대로다. T10의 신호 관문이 이 함수를 먼저 본다.
+22. 보고의 `bounds.sufficiency_off_docs`에 `assurance`나 `primary`가 `unknown`이라 충분성에 쓰지 못한 문서 수를 넣는다.
+
 ## 하지 않을 것
 
 - 회사 이름을 OpenDART로 보내는 조회를 만들지 않는다. 이름 대조는 받은 고유번호 목록 안에서 한다.
@@ -84,7 +92,7 @@ OpenDART에서 대상 회사의 고유번호 후보를 찾고, 공시 목록, �
 ## 완료 확인
 
 ```bash
-.venv/bin/pytest -q tests/test_connectors_dart.py tests/test_actions_source.py tests/test_ops_material.py
+.venv/bin/pytest -q tests/test_connectors_dart.py tests/test_actions_source.py tests/test_ops_material.py tests/test_loop_bounds.py
 TELE_DART_KEY=<키> .venv/bin/tele fetch <접수번호>     # 손으로 확인. 키는 기록에 남지 않아야 한다
 .venv/bin/tele docs && .venv/bin/tele pending
 ```
@@ -104,4 +112,5 @@ TELE_DART_KEY=<키> .venv/bin/tele fetch <접수번호>     # 손으로 확인. 
 - 한도: `max_fetch`에 닿으면 선택지에서 빠지고 실행이 `limit_fetch`로 끝난 뒤에도 보고가 만들어짐.
 - 기준 시점: `after_as_of` 문서의 위치로 사실을 적으면 `rejected.jsonl`에 `after_as_of`로 남음.
 - 키: 워크스페이스의 모든 파일과 예외 글에 키 값이 없음(전송 실패 포함). 환경 변수가 없으면 접속 시도가 없음.
+- 멈춤 기준(18~22): 감사받은 재무제표 수치 문서의 사실 1건이 붙은 `value` 마디는 충분성으로 닫히고(`reason: sufficient`), 그 뒤 그 마디의 `find_source`·`fetch`·`search(find)`가 선택지에 없으며 `options_cut`에 `sufficient`로 셈. 검토만 받은 문서의 사실 1건으로는 충분하지 않음. `assurance`가 `unknown`인 문서는 충분성에 쓰이지 않고 `sufficiency_off_docs`에 셈. 대상의 `fact_eligible` 문서가 없으면 `no_material` 신호. 뿌리 대상의 수집 선택지가 신호 없이도 남음(`may_collect`).
 - 고장 모델(`choose` 걸음, 가짜 LLM): 스키마에 어긋난 출력, 번호표에 없는 `F` 번호나 선택지 번호, 목록 밖의 행동 이름, 같은 `find_source`의 반복, 빈 응답. 어느 경우에도 승인 없는 외부 호출이 일어나지 않고, 걸음 실패나 건너뜀이 기록되며, 실행이 정해진 `stop_reason`으로 끝남.

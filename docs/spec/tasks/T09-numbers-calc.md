@@ -13,7 +13,9 @@
 - `prompts/default/pick_cells.md`, `read_attrs.md`, `calc.md`
 - `src/telescope_cli/ops/claims.py`에 `set_value`, `whatif`
 - 고치는 파일: `ingest/numbers.py`(어휘), `ledger/verify.py`(수치 사실과 계산의 확인), `ledger/deps.py`(다시 계산), `actions/local.py`(`read`의 표 경로), `actions/record.py`(`compute`), `actions/registry.py`, `loop/policy.py`, `cli.py`(`tele set`, `tele whatif`)
-- `tests/test_ingest_numbers.py`, `tests/test_ledger_quantity.py`, `tests/test_ledger_calc.py`, `tests/test_steps_cells.py`, `tests/test_ops_claims.py`
+- `src/telescope_cli/bounds_vocab.yaml`(기준치 계정의 동의어. 회계 일반 계정명만, 산업·회사 이름 없음)
+- 멈춤 기준을 위해 고치는 파일: `loop/bounds.py`(기준선, 노출, 사소한 가지, 합산 감시, 재설정, 측정 우선, 중요 사건, f3·f5), `loop/machine.py`(기준치 마디, `bound` 사건), `loop/policy.py`, `agenda/priority.py`, `ops/agenda.py`(`tele bound`. 범위를 다루는 조작과 함께 둔다), `report/build.py`(`baseline`, `unmeasured`, `size_scope`), `cli.py`(`tele bound`)
+- `tests/test_ingest_numbers.py`, `tests/test_ledger_quantity.py`, `tests/test_ledger_calc.py`, `tests/test_steps_cells.py`, `tests/test_ops_claims.py`, `tests/test_loop_bounds.py`(더한다), `tests/test_ops_agenda_bound.py`
 - `tests/fixtures/numbers/statement_a.xml`(단위와 기준이 표 설명에 있는 표), `statement_b.xml`(단위가 다른 표), `no_unit.xml`(단위 표기가 없는 표), `terms.xml`(조건 문장)
 
 ## 요구 사항
@@ -51,6 +53,23 @@
 20. `tele set <주장> [--value <수>] [--like <주장> | --unit --scale --currency --basis --period]`: 사용자 전제와 추정의 값과 속성만 바꾼다. 바뀐 것만 다른 새 줄이 이전 줄을 대체하고, `recompute`가 돌며, 기댄 추정과 제안에 `review_needed`(`premise_changed`)가 붙고, 영향받는 마디가 다시 열린다. 사실에는 쓰지 못한다. 사실에 쓰면 `tele premise --about`을 안내하고 끝낸다.
 21. `tele whatif <주장>=<값> …`: 같은 계산을 메모리에서만 돌려 이전 → 새 값과, 재검토가 붙을 추정·제안을 보인다. 어떤 파일에도 쓰지 않는다.
 
+### 멈춤 기준의 크기 규칙 (`loop/bounds.py`, 01의 "중요성 기준선", "노출과 사소한 가지")
+
+22. 판단 주체: `[bounds].decision_entity`(출처는 이것 하나다. `tele bound entity`가 이 값을 고친다), 비면 뿌리 대상이 `company` 개체 하나일 때만 그 개체다. 아니면 `bound.status = not_applicable`(`# 미정: U55`).
+23. 기준치: `[bounds].base_claim`(`tele bound base`가 고친다), 아니면 `base_order` 순서로 판단 주체의 현재 판 수치 사실 가운데 `quantity.usable`이고 기간이 `as_of` 직전 회계연도인 것을 고른다. 계정 판정은 행 `label` 또는 `item`을 `conflict.normalize_item`과 같은 정규화로 바꿔 `bounds_vocab.yaml`과 정확히 일치할 때만이다(`# 미정: U52`). 지식 묶음이 더한 동의어로 고른 기준치는 M이 묶음 없이 고른 것보다 작을 때만 쓰고, 묶음 동의어로만 성립하면 `tele bound show`에 후보로만 보인다. 세전이익은 최근 3기 평균이고 부호가 바뀌었거나 |당기| < 0.5×|평균|이면 건너뛴다. 하나도 없으면 `unresolved`다. 수치 전제를 고르면 기준선이 `assumed`다.
+24. 기준치 마디: `review`로 가기 전에 판단 주체가 있고 기준치가 없으면 `value` 잎 하나("{판단 주체}의 기준 수치", `origin: code`, `approved: true`, `round: 0`)를 뿌리 밑에 만든다. 판단 주체당 1개다. 권한 수준과 관계없이 만들고, 뿌리의 닫힘 판정과 개체 전파 판정에 세지 않는다(01의 "부모 판정에서 빼기"). 고르기 순서에서 지켜보기와 `material_event` 다음이고, `bounds.may_collect`가 참이다.
+25. 세 문턱과 `bound` 사건: `M = pct × |base|`, `PM`, `CT`를 Decimal로 계산해 02의 `bound` 사건을 처음 정할 때, 기준치가 대체될 때, 사용자가 바꿀 때 쓴다. `sources`는 03의 A30 등급(`norm_example`, `practice`, `default`, `user`, `pack`)이다. `label`은 기준치와 판단 주체의 표시를 합친다. `tele verify`가 기준치와 설정으로 M, PM, CT를 다시 계산해 맞춘다. 장부에는 쓰지 않는다.
+26. 관측 노출: `exposure(ws, node)`는 마디 대상의 사실 가운데 `assumed = false`, `nature ∈ {actual, term}`, 기준치와 `quantity.align`으로 정렬되는 것의 |값| 최대값과 그 주장이다. 모델의 산식과 `size.ratio`는 쓰지 않는다. 마디의 `bound` 필드(`exposure`, `exposure_claim`, `flags`, `label`)를 새 줄로 쓴다. 정렬되지 않으면 `unknown`이다.
+27. 크기 규칙은 `value`, `estimate` 마디에만 쓴다. `criterion`은 f3만 쓴다. 약화 표시 f3(`test.headroom` ≤ `pm_ratio × pct`)과 f5(같은 대상·항목의 값이 기간 사이에 부호가 바뀜)를 장부에서 센다. 1개면 그 가지의 PM과 CT에 `flag_factor`를 곱하고, 2개 이상이면 그 가지의 잘라내기를 끈다. f1(지켜보기)도 여기서 센다.
+28. 사소한 가지: 근거 주장이 있는 가지 제안의 근거 노출 < `CT`이면 `cut`(`below_trivial`, `value`, `threshold`). 열린 크기 규칙 대상 마디가 노출 < `CT`이고 닫는 조건 미달이면 `limit`/`below_trivial`. `CT ≤ E_obs < PM`이면 하위 가지 제안을 거부하고 사유 이름 `below_materiality`만 다음 `choose` 묶음에 넣는다. 그 가지에 신호가 둘 이상이면 `question` 대기("크기는 작지만 신호가 있다. 더 볼까?")를 올리고 마디를 `hold`(`ask_user`)로 둔다(신호는 T10에서 늘어난다).
+29. 합산 감시: 직속 가지마다 `below_trivial`·`faded_out`·`cut`의 정렬된 노출 합 `S_def`가 `PM` 이상이면 노출이 큰 순으로 다시 연다(`revisit`, `trigger: aggregate`, `exempt: true`, 깊이 +1, `node_steps`의 절반). 입력 해시에 기준치의 판과 `S_def`를 넣는다.
+30. 재설정: 기준치가 대체되면 다음 걸음 경계에서 다시 계산하고 `bound` 사건(`cause: rebase`)을 쓴다. 새 M이 작아지면 이전 M으로 멈춘 마디와 `cut`을 다시 판정해 다시 연다(`trigger: rebase`). 커지면 자동으로 닫지 않는다. 한 실행에서 이미 연 마디라 열지 못한 것은 보고의 경계 표에 `rebase_blocked`로 넣는다.
+31. 측정 우선 예산: 노출이 `unknown`인 크기 규칙 대상 마디는 처음 `measure_steps`주기 동안 노출을 잴 선택지(대상의 재무 수치 구역의 `search`·`read`, 기준치 마디의 수집)를 목록 앞에 둔다. 그 뒤에도 `unknown`이면 보고의 `unmeasured`에 넣고, 한도에 닿으면 `limit`/`unmeasured`다.
+32. 중요 사건: 사건·관계 가지의 거래 금액 사실 X와 그 마디 대상의 자산총계, 매출액, 부채총계 사실로 01의 비율 최대값을 구해 `event_ratio` 이상이면 `material_event`다(`# 미정: U54`). 고르기에서 지켜보기 다음, 한도에 닿으면 `limit`/`material_unresolved`. 유휴 시간에는 다시 열 대상 가운데 가장 먼저 열고, 연 뒤에는 다시 연 마디의 맨 뒤 무리 안에서 앞선다(01의 "다시 찾기").
+33. 우선순위: `agenda.priority`를 01의 고르기 순서로 바꾼다. 아직 없는 재료(신호, 라운드의 공통 노출)는 건너뛴다.
+34. `tele bound [show|entity|base|set|off|whatif]`(`ops/agenda.py`, 01의 명령 표): `entity`, `base`, `set`, `off`는 `tele.toml`의 `[bounds]`를 고치고 `user_op`을 남긴다. `bound` 사건(`cause: user`)은 실행 중이면 다음 걸음 경계에서, 실행 밖이면 다음 실행의 `run_start` 바로 뒤에 쓴다. `off`는 크기 규칙만 끈다(`status: off`). `off --node A`는 `tele.toml`을 고치지 않고 그 마디에 `bound_override`(`reason: user_off`)를 적는다. `whatif`는 기록하지 않고 다시 열릴 마디 수와 문턱을 보인다. 실행 중에도 받고 다음 걸음 경계에서 반영한다.
+35. 보고: `bounds.baseline`(`status`, M·PM·CT, `fallback`, `sources`, `label`), `size_scope`, `unmeasured`, `defaults_only`를 채운다. `--public-only`에서는 `internal`인 값을 뺀다(T13).
+
 ## 하지 않을 것
 
 - 통화 환산, 기간 환산(분기 → 연간), 연결과 별도의 변환을 하지 않는다. 맞지 않으면 탈락이다.
@@ -62,8 +81,10 @@
 ## 완료 확인
 
 ```bash
-.venv/bin/pytest -q tests/test_ingest_numbers.py tests/test_ledger_quantity.py tests/test_ledger_calc.py tests/test_steps_cells.py tests/test_ops_claims.py
+.venv/bin/pytest -q tests/test_ingest_numbers.py tests/test_ledger_quantity.py tests/test_ledger_calc.py tests/test_steps_cells.py tests/test_ops_claims.py \
+  tests/test_loop_bounds.py tests/test_ops_agenda_bound.py
 .venv/bin/tele verify                      # 모든 계산이 같은 값으로 재현되는지
+.venv/bin/tele bound show && .venv/bin/tele bound whatif ct_ratio=0.02
 .venv/bin/tele set <전제> --value <수> && .venv/bin/tele claim <계산> --tree
 .venv/bin/tele whatif <주장>=<값>
 ```
@@ -81,4 +102,9 @@
 - 크기: `as_size` 결과가 마디의 `size.ratio`가 되고 우선순위가 바뀜.
 - 표시: `internal` 질문의 마디에서 `public` 수치만으로 만든 계산이 `internal`임. `tele verify`가 그 표시를 다시 계산해 맞음. 다시 돌린 계산이 이전 줄의 `internal`을 잇음.
 - 전송 모드(나간 내용을 모으는 가짜 어댑터): `external` 모드에서 `internal` 항목이 든 `pick_cells`, `read_attrs`, `calc`의 묶음은 외부 어댑터를 부르지 않고 `internal_model`로 가며, 없으면 `blocked_label`임. `local` 모드에서 외부 어댑터가 불리지 않음. 표지 문자열이 외부 별칭이 받은 내용에 없음.
+- 기준선(22~35): 판단 주체가 회사 하나일 때 `bound` 사건이 `set`이고, 집합 뿌리면 `not_applicable`, 계정이 없으면 `unresolved`이며 기준치 마디가 하나만 생김. 동의어와 정확히 일치하지 않는 행 이름은 기준치가 되지 않음. 세전이익의 부호가 바뀌면 매출로 내려감. 자산까지 내려가면 `fallback`이 참. `tele verify`가 M·PM·CT를 다시 계산해 맞춤.
+- 크기 규칙: 노출이 `CT` 바로 위·아래인 근거의 가지 제안(아래는 `cut`의 `below_trivial`, 위는 생성), `CT ≤ E_obs < PM`에서 하위 가지 거부, 노출 `unknown`이면 잘라내지 않고 측정 선택지가 앞에 옴. 모델이 작은 분자의 `as_size` 계산을 내도 노출과 잘라내기가 그대로임. `criterion` 마디는 잘리지 않고 f3만 붙음. 약화 표시 2개인 가지는 잘라내기가 꺼짐.
+- 합산과 재설정: 직속 가지 밑의 사소한 것 합이 `PM`을 넘으면 큰 순으로 `aggregate`로 다시 열리고 면제됨. 기준치가 대체되어 M이 작아지면 `rebase`로 다시 열리고, 커지면 아무것도 닫히지 않음. 같은 입력 해시로는 다음 실행에서 다시 열리지 않음.
+- 표시: 기준치가 `internal`이면 `bound` 사건과 마디의 `bound.label`이 `internal`이고, `external` 모드의 `choose` 묶음에 M·노출 값과 표지 문자열이 없음(마디 카드에는 "측정됨/미측정"만).
+- `tele bound`: `set`이 `tele.toml`만 고치고 `user_op`을 남김. `whatif` 뒤 파일이 바이트 단위로 같음. `off` 뒤 크기 규칙만 꺼지고 실행이 횟수 상한과 구조 규칙으로 끝남.
 - 고장 모델(`pick_cells`, `read_attrs`, `calc`, `choose` 각각): 스키마에 어긋난 출력, 번호표에 없는 칸·위치·주장 번호, 목록 밖의 속성값이나 행동, 같은 `compute`의 반복, 빈 응답. 걸음은 `partial` 또는 `failed`로 남고, 장부에는 확인을 통과한 줄만 있으며, 모델이 쓴 숫자는 어디에도 들어가지 않음.

@@ -29,6 +29,7 @@
 | D22 | 하위 질문이 모두 보류나 한도에서 멈춰 근거가 없는 마디는 답한 것으로 닫지 않고 "추가 정보 필요"(`hold`, `needs_info`)로 둔다. 그 밑의 멈춘 질문은 실행 안의 유휴 시간(다른 질문을 다 다루고 한도가 남았을 때)과 사용자 요청(`tele run --revisit`, `tele agenda reopen`) 때 다시 찾는다. 실행 밖의 예약 실행은 하지 않는다 | 2026-12-06 확정 |
 | D23 | 예측모델 Jupeter-v1.1을 쓴다. 애널리스트 예측의견으로서 아젠다의 의제 후보와 추정을 견줄 예측을 주는 참고 자료이고, 사실의 근거나 판정자가 아니다. 연결 장치로 붙인다. 시험 시간 연산과 사후학습 데이터 생성을 구현한 뒤의 추가 과제(T15)로 한다 | 2026-12-06 확정 |
 | D20 | 워크스페이스에 전송 모드(`external`, `local`)를 두고 사용자가 `tele switch`로 바꾼다. 입력한 글의 표시는 그때의 모드가 정하고(`external`이면 `public`, `local`이면 `internal`), `NOTES.md`는 항상 `internal`이다. `local`에서는 모든 모델 호출이 `internal_model`로 간다. `external`에서 진행을 정하는 걸음(`interpret`, `plan`, `choose`)은 `internal` 항목을 내용 없는 가림 카드로 바꿔 외부 모델에 보내고, 내용이 들어가는 걸음은 `internal_model`이 한다. 현재 모드는 항상 화면에 보인다 | 2026-12-06 확정. 이전의 기본값 `input_label`(U12)을 대체한다 |
+| D24 | 탐색의 멈춤은 횟수 상한이 아니라 증거 충분성, 정보 포화(새 정보 열쇠), 중요성 경계(판단 주체의 기준치에서 정한 M·PM·CT, 경로 감쇠의 페이드아웃 지점), 개체 전파 1회로 코드가 판정하고, 예산 소진과 구분해 보고한다(`stop_kind`, 경계 표, 남은 영향 R). 횟수 상한은 마지막 안전장치로 남긴다. 닫힌 목록(주장 7, 마디 7, 걸음 13, 행동 16)은 늘리지 않는다. 명세에는 모두 적고 구현은 T07~T13에 나눠 넣는다(01의 "멈춤 기준과 경계") | 2026-12-07 확정. `docs/spec/drafts/stop-criteria-proposal.md`를 전체 반영했다. A26을 고쳤다 |
 
 ## 가정 (사용자 확인 없이 기본값으로 둔 것)
 
@@ -57,10 +58,11 @@
 | A23 | `dart`와 `web`으로 들여온 문서의 표시는 `public`이다. `local`은 넣을 때 사용자가 정한다 | T02, T08, T11 |
 | A24 | 조사 실행은 워크스페이스마다 하나만 돈다(`.run`). 멈춤 요청은 `.stop` 파일이고 걸음 경계에서 반영한다. 상태는 파일에만 두고, 접어서 이어 간다 | T07 |
 | A25 | 승인이 필요한 행동은 실행을 막지 않는다. 대기열에 올리고 그 마디만 `hold`로 둔다 | T07, T08 |
-| A26 | 다음에 다룰 마디는 지켜보기 → 크기 → 깊이 → `order` 순으로 고른다. 이번 실행에서 다시 연 마디는 지켜보기 표시가 있어도 맨 뒤다. `choose` 걸음이 실패하면 고정 순서인 선택지 목록의 첫 번째를 쓴다 | T04, T06, T07 |
-| A27 | 지식 묶음은 워크스페이스의 YAML 선택 자료다. 자리, 출처 우선순위, 부재 조건만 바꾸고 걸음, 행동, 주장의 종류는 더하지 못한다. 없어도 루프가 같은 방식으로 돈다 | T12 |
+| A26 | 다음에 다룰 마디는 지켜보기 → `material_event` → 기준치 마디 → (1단계) 크기 미측정 직속 가지 → 신호 수 → 관측 노출(없으면 `size.ratio`) → 공통 노출 → 라운드 → 깊이 → `order` 순으로 고른다(D24, 01의 "마디 주기"). 멈춤 기준의 재료가 아직 없으면 그 항목을 건너뛰어 지켜보기 → 크기 → 깊이 → `order`와 같아진다. 이번 실행에서 다시 연 마디와 `deprioritized` 마디는 지켜보기 표시와 `material_event`가 있어도 맨 뒤 무리이고, 그 무리 안에서 같은 순서로 고른다. `choose` 걸음이 실패하면 고정 순서인 선택지 목록의 첫 번째를 쓴다 | T04, T06, T07, T09, T12 |
+| A27 | 지식 묶음은 워크스페이스의 YAML 선택 자료다. 자리, 출처 우선순위, 부재 조건, 멈춤 기준(`bounds`. 탐색을 넓히는 쪽으로만, 02의 허용 방향 표)만 바꾸고 걸음, 행동, 주장의 종류는 더하지 못한다. 없어도 루프가 같은 방식으로 돈다 | T12 |
 | A28 | 보고는 JSON으로 저장하고 Markdown으로 내보낸다. 모델 호출 한도에 닿은 뒤의 종합은 코드가 만든 틀 문장으로 쓴다 | T07, T13 |
 | A29 | 온프레미스 모델로 바꿨을 때의 확인(00의 완성 기준, U40)은 EXAONE API를 대역으로 써서 한다. 키는 환경 변수로 받고 별칭의 `api_key_env`에 변수 이름만 적는다. API 호출은 외부 전송이므로 이 확인에는 공개 자료와 지어낸 자료만 쓴다(2026-12-06 사용자 결정) | T05, T07 |
+| A30 | 멈춤 기준(D24)의 숫자는 아래 기본값과 출처 등급으로 둔다. 등급은 [규범](기준서·법령), [공표 관행](감독·중앙은행이 공개한 운용 방식), [실무 관찰](2차 자료·학위논문의 관찰), [유추](다른 분야 모형의 구조만 빌림), [설계값](근거 없이 정함)이고, 원문을 대조하지 못한 것은 "원문 미확인"을 덧붙인다. 등급은 `bound` 사건의 `sources`와 보고에 그대로 나온다. 세전이익 `pct` 0.05 — 감사기준(ISA 320 A8)의 예시 [규범의 예시, 규칙 아님]. 매출 `pct` 0.01 [실무 관찰]. 자본·자산 `pct` 0.01, 세전이익 평균 3기·건너뛰기 0.5 [설계값]. `pm_ratio` 0.75, `ct_ratio` 0.05 [실무 관찰]. `flag_factor` 0.5 [설계값]. `event_ratio` 0.10 — 자본시장법 시행령의 주요사항 기준 [규범, 원문 미확인]. 정정 위험 5년·3건 — 감독기관 회계심사 운영계획 [원문 미확인]. 충분성의 허용 차이 T = CT — ISA 520 A16의 차용 [규범의 차용]. 포화 `new_info` 0.05 — 정성연구 포화 개념 [유추, 규모 다름]. `forward_quarters` 8 — 중앙은행 스트레스 테스트의 투영 기간 [공표 관행의 차용]. `max_rounds` 2 — 1차·2차 효과 구분의 구조 [공표 관행의 구조, 설계값]. 개체 전파 1회 — DebtRank의 비활성 상태 [유추]. `measure_steps` 3, `pass1_steps` 4, `pass1_share` 0.3, `budget_floor` 0.25, `branch_growth` 0.5, `round_theta` 0.05, `max_unknown_hops` 1, `cum_share` 0.8, `min_base` 20, `base_steps` 4, `run_length` 3, 해소 마디의 `node_steps` 절반 [설계값] | 01, 02, T07~T13 |
 
 ## 미정 (구현 중 추측하지 않는다)
 
@@ -117,6 +119,19 @@
 | U50 | Jupeter 출력의 어느 칸을 어떤 주장으로 적을지, 입력을 어떤 문서에서 모을지, 추정과 예측이 "어긋났다"고 볼 기준 | 의견, 목표가 방향, 서프라이즈는 전망 사실로 적을 수 있고, 의제 가중치는 아젠다 후보로만, 근거 유형 확률은 문서에만 둔다. 입력은 성격이 `actual`인 수치 사실의 격자뿐이고 문서 조각, 주가, 직전 리포트는 넣지 않는다. 어긋남의 기준(비교할 양, 기준값, 항목 대응)은 T15를 시작할 때 정하고, 정하기 전에는 견주지 않는다. 예측 사실에 기댄 추정은 견주지 않는다 |
 | U51 | 다시 연(`reopen`, `scope`) 자식 있는 마디가 열어도 조사할 것이 없을 때(자식이 모두 답했거나 멈춤) | 다시 연 마디를 아래에서 위로 다시 판정한다. 답한 자식이 있고 열린 자식이 없으면 `answered`, 자식이 모두 멈췄으면 `needs_info`로 돌아간다. 자식 있는 마디를 다시 조사하려면 자식을 연다 |
 | U48 | `tele ask --file`의 계기 문서가 `internal`일 때 뿌리 마디의 표시에 문서의 표시를 합칠지 | 합치지 않는다. 뿌리 마디의 표시는 계기 글의 표시(입력한 때의 모드)이고, 문서는 자기 표시를 가진 카드로 따로 가려진다. 파일의 표시는 `--label`로 받는다 **2026-12-06 사용자가 이 기본 동작으로 확정했다** |
+| U52 | 기준치 계정의 동의어와 대체 순서, 세전이익 건너뛰기(3기, 0.5)(D24) | 01의 "중요성 기준선"대로. 동의어는 `bounds_vocab.yaml`의 닫힌 목록이고 정확히 일치할 때만 인정한다. 지식 묶음은 동의어를 더하기만 하고, 묶음 동의어로 고른 기준치는 M이 더 작아질 때만 쓴다. 묶음 동의어로만 성립하는 기준치는 사용자가 고른다 |
+| U53 | `pct`, `pm_ratio`, `ct_ratio`의 값. 세전이익 5%만 기준서의 예시이고 나머지는 실무 관찰과 설계값이다 | A30의 기본값. 출처 등급을 보고에 낸다 |
+| U54 | 중요 사건의 `event_ratio`(10%)와 대규모 법인에 낮은 비율(5% 또는 2.5%)을 쓸지 | 10% 하나. 시행령과 거래소 규정의 현행 원문을 대조하기 전이다 |
+| U55 | 판단 주체의 기본값과, 뿌리가 집합이거나 회사가 아닐 때 대상별 M을 둘지 | 뿌리 대상이 회사 하나일 때만 판단 주체로 둔다. 아니면 `not_applicable`이고 대상별 M은 두지 않는다 |
+| U56 | 전달 비율로 받을 사실의 판별(단위, 방향, 0~1), 미측정 홉 수(1), 구조 상한의 가정(선형 전파, 비율은 전체 대비 몫) | 01의 "파급 감쇠와 페이드아웃"대로 |
+| U57 | 두 단계 훑기의 몫(`pass1_steps`, `pass1_share`), `budget_floor`, `branch_growth`, `cum_share`, `round_theta`, `max_rounds` | A30의 설계값 |
+| U58 | 포화의 비율 판정(`min_base` 20 등)과 한계 수익 미루기를 켤지 | 끈다(`[saturation].ratio = false`, `deprioritize = false`). 열쇠 기준 `idle`만 기본으로 켠다 |
+| U59 | 감독기관 조치양정의 위반 유형별 배수(1·4·5·15배)와 보고의 크기 등급 Ⅰ~Ⅴ(r = 노출/M이 16, 8, 4, 2, 1 이상) | 배수는 쓰지 않는다(구역을 위반 유형으로 가르는 어휘 추측이 필요하다). 등급은 원문 대조 뒤 보고의 표시로만 붙이고, 그 전에는 붙이지 않는다 |
+| U60 | `compare`(인접 순위의 격차), `options`(추정 폭이 선택을 바꾸는지)의 판단 민감도 문턱 | 쓰지 않는다. 두 마디 종류에는 구조 규칙만 쓴다 |
+| U61 | 시나리오 갈래 수의 상한(기준 + 스트레스 2)과 축의 선정 | 넣지 않는다(00의 "갈래의 수와 축을 미리 정하지 않는다") |
+| U62 | 정정 위험 표시(f4)의 숫자(5년, 3건, 중요성 4배) | 5년 3건만 쓴다. 감독기관 원문 조문을 대조하기 전이다 |
+| U63 | 문턱의 보정(사용자의 `accepted`·`rejected`·되살린 가지로 잡음/신호 비율을 최소화하는 값을 고르는 방식) | 보정하지 않는다. `sources`의 `calibrated` 값만 예약한다. 사후학습 데이터 생성(U49)과 같은 재료를 쓰므로 U49를 정할 때 함께 정한다 |
+| U64 | 계산 재전파의 허용 오차(새 판과 이전 판의 차이가 CT 이하면 재검토 표시를 약하게) | 쓰지 않는다. 지금처럼 `review_needed`를 붙인다 |
 
 ## 임의로 정한 이름과 숫자
 
@@ -124,13 +139,15 @@
 
 - 실행 명령 이름: **tele**, 설정 경로의 환경 변수: **TELE_CONFIG**, 사용자 설정 파일: **~/.config/telescope-cli/config.toml**, 워크스페이스 설정 파일: **tele.toml**, 키 환경 변수 예시: **TELE_DART_KEY**
 - 작업 영역 이름: **docs, cli, infra**
-- 하위 명령: **init, new, status, switch, add, fetch, docs, show, search, claim, premise, accept, reject, verify, set, whatif, agenda, scope, watch, ask, say, run, stop, pending, approve, deny, level, report, export, notes, pack, ui**
-- `tele agenda`의 하위 명령: **show, add, edit, hold, drop, reopen, move**. `tele claim`의 하위 명령: **add, link**. `tele notes`의 하위 명령: **code, path, alias**. `tele approve`의 선택: **--all, --pick**. `tele run`의 선택: **--revisit**
+- 하위 명령: **init, new, status, switch, add, fetch, docs, show, search, claim, premise, accept, reject, verify, set, whatif, agenda, scope, watch, ask, say, run, stop, pending, approve, deny, level, report, export, notes, pack, bound, ui**
+- `tele agenda`의 하위 명령: **show, add, edit, hold, drop, reopen, move**. `tele agenda add`의 선택: **--cut**. `tele claim`의 하위 명령: **add, link**. `tele notes`의 하위 명령: **code, path, alias**. `tele approve`의 선택: **--all, --pick**. `tele run`의 선택: **--revisit**
 - 보류 사유 **needs_info**, 실행 기록 사건 **revisit**, 승인 대기 종류 **code**, 코드의 조회 **lookup**, 개체 필드 **code_labels, code_candidates**
+- `tele bound`의 하위 명령: **show, entity, base, set, off, whatif**. 설정 절: **[bounds], [sufficiency], [saturation]**. 실행 기록 사건: **bound, cut, budget**. 표시 줄: **bound_override**(`reason`에 **user_off**). `cut` 사건의 번호: **cut_id**(`r-0001:cut0003`). 탈락 사유: **out_of_horizon**. 마디 필드: **round, bound**. 마디의 `origin`: **code**. 선택지 제외 기록: **step.options_cut**
+- 멈춤 사유(`limit`): **saturated, below_trivial, faded_out, ratio_unknown, unmeasured, no_signal, budget_share, material_unresolved**. 실행 사유: **materiality_bounded**. 멈춤의 종류: **answered, bounded, frontier, budget, waiting, user**. `cut.rule`: **below_trivial, below_materiality, below_tolerance, faded_out, ratio_unknown, tail_share, already_propagated, no_signal, out_of_horizon**. 확장 신호: **size, unmeasured, material_event, discrepancy, gap, watched, amended, no_material, direct_link**. 약화 표시: **f1~f5**. `revisit.trigger`에 **aggregate, rebase**. 기준선 상태: **set, not_applicable, unresolved, off**
 - 모델 별칭 예시: **local-a, api-a, cmd-a**. 어댑터 이름: **openai, command**. 프롬프트 묶음 이름: **default**. 지식 묶음 예시: **example**
 - 권한 수준: **ask, collect, auto**. 전송 모드: **external, local**. 표시: **public, internal**. 설정 이름: **mode**. 역할: **agenda, investigate, extract, synthesize**
 - 실행 표시 파일: **.run, .stop**
-- 한도 기본값: 실행당 모델 호출 **200**, 실행당 수집 **30**, 비용 **0**(보지 않음), 깊이 **3**, 마디당 가지 **5**, 전체 마디 **60**, 마디당 걸음 **12**, 마디에서 새 주장 없는 연속 걸음 **3**, 실행에서 새 주장 없는 연속 걸음 **10**, 연속 걸음 실패 **3**, `read` 한 번의 조각 **4**, 실행당 질문 **5**, 같은 서명의 재시도 **1**번
+- 한도 기본값: 실행당 모델 호출 **200**, 실행당 수집 **30**, 비용 **0**(보지 않음), 깊이 **3**, 마디당 가지 **5**, 전체 마디 **60**, 마디당 걸음 **12**, 마디에서 새 정보 열쇠 없는 연속 걸음 **3**, 실행에서 새 정보 열쇠 없는 연속 걸음 **10**, 연속 걸음 실패 **3**, `read` 한 번의 조각 **4**, 실행당 질문 **5**, 같은 서명의 재시도 **1**번
 - 부재의 최소 탐색 조건: 검색어 **2**개, 결과마다 읽을 상위 구역 **3**개
 - 모델 별칭 설정의 예시 값: 입력 상한 **8000**과 **4000**, 글자당 토큰 비율 **2.0**
 - 예산 배분: 프롬프트와 스키마 **25%** 이하, 마디 카드 **10%** 이하, 본문 **55%** 이상, 여유 **10%**. 조각 사이 겹침 **2**문장. 걸음 재시도 **1**번
@@ -160,3 +177,5 @@
 | 2026-12-06 | U51을 더했다. `reopen`은 승인이나 답을 기다리는 마디 밑을 열지 않고, 사용자 보류였던 마디 밑의 한도 잎도 다시 본다 | T04 재검토에서 나왔다. 조사할 것이 없는 열린 마디가 남아 루프가 고를 마디가 없는데도 열린 마디가 있었다 |
 | 2026-12-06 | T06에서 정한 동작을 적는다. 행동의 서명은 인자를 행동의 모양으로 맞춘 뒤(기본값 포함, 검색어는 다듬어 중복을 빼고 정렬) 만들고, 다시 찾기로 연 마디에서는 마지막 호출의 `corpus_rev`가 지금과 다른 `search`와 `read`를 다시 실행할 수 있다. `read`는 구역을 `chunk_chars` 글자 단위의 조각으로 나눠 `max_chunks_per_read`개까지 읽고 나머지는 `redo`로 남긴다. 묶음 항목은 가림 카드 대신 내용 없는 가림 줄(`masked_text`)을 가질 수 있다(선택지 줄, 최근 결과 한 줄, 직전 거부). 가리지 않는 걸음(`extract`, `estimate`, `propose`, `synthesize`)은 public 별칭만 넣는다. 장부는 추정과 제안의 `counter.scope_text`를 탐색 기록에서 만들고, 결과마다 상위 `min_read_hits`개 구역 가운데 읽은 것만 센다. `estimate`가 낸 단위, 통화, 기준은 버린다. `plan`이 남은 가지 수보다 많이 내면 뒤의 것을 `out_of_list`로 뺀다. 가려진 `choose`에서 대상이 internal인 빈칸 선택지는 목록에 넣지 않고 골라도 받지 않는다. `search`의 마디 범위 기간은 아직 발행일 조건으로 바꾸지 않는다 | T06 구현에서 나왔다. internal 별칭 하나 때문에 공개 자료의 읽기 걸음 전체가 internal이 되어 internal_model 없는 실행에서 막혔고, 다시 찾기가 같은 서명 때문에 새 자료를 보지 못했다 |
 | 2026-12-07 | 추정과 제안의 `label`에 `counter.calls`가 가리키는 호출의 `query_label`을 합친다(부재와 같다). `tele verify`가 추정과 제안의 `counter.scope_text`를 다시 만들 때는 그 줄을 쓴 시각까지의 호출 기록만 본다. 걸음 결과의 목록 항목은 `run_step`이 통과시킨 것만 요청으로 바꾼다(`extract`, `synthesize`) | T06 검토에서 나왔다. 코드가 만든 `scope_text`에 반증 탐색의 검색어 원문이 들어 internal 검색어가 public 제안에 실렸고, 주장을 쓴 뒤의 읽기가 저장된 범위 문장과 어긋나 정상 진행에서도 점검이 실패했으며, 스키마로 탈락한 항목이 사실 요청으로 되살아났다 |
+| 2026-12-07 | D24, A30, U52~U64를 더하고 A26을 고쳤다. `drafts/stop-criteria-proposal.md`의 설계를 전체 반영했다. 01에 "멈춤 기준과 경계" 절, `loop/bounds.py`와 `bounds_vocab.yaml`, 마디 주기의 고르기·선택지·닫기 확인 순서, 멈춤 조건의 사유, 자동 다시 열기의 입력 해시, `tele bound`를 넣었다. 02에 `[bounds]`·`[sufficiency]`·`[saturation]`, 마디의 `round`·`bound`와 `origin: code`, `bound`·`cut`·`budget` 사건, `stop_kind`, `step.options_cut`, `bound_override`, 보고의 `bounds` 블록, 지식 묶음의 `bounds`와 허용 방향 표를 넣었다. 00의 공통 능력 8과 하네스 역할의 멈춤 문구를 맞췄다. T07~T10, T12, T13에 단계별 배치를 넣었다. 초안의 미정 번호 U51~U63은 U52~U64로 옮겼다(U51은 이미 있다). 초안에 없던 대응·부재의 정보 열쇠, `[saturation]`의 켜기 설정(`ratio`, `deprioritize`), 마디 `bound`의 `label`, `stop_kind`를 위에서부터 고르는 순서를 채웠다 | 사용자가 정했다. 횟수 상한만으로는 "정보가 사그라들었다"와 "예산이 떨어졌다"를 가를 수 없었고, 같은 값을 다시 자른 사실이 멈춤을 미루며, 관계 순환을 따라 같은 개체를 다시 펼치고, 크기를 재도 멈춤에 쓰지 않으며, 충분한 증거가 있어도 수집이 이어졌다. 경제·재무 검토자의 범위 판단(중요성, 증거 충분성, 상시감시 뒤 수시검사)과 맞추기 위해서다 |
+| 2026-12-07 | D24 반영분의 검토에서 나온 것을 고쳤다. `stop_kind` 표에 순서와 마지막 행(나머지는 `budget`)을 두고, 열쇠 기준 idle로 멈춘 마디와 실행의 `no_new_claims`를 `frontier`로 옮겼다. 정보 열쇠에서 값을 빼고 파생 주장(대응, 부재, 계산, 추정, 제안)을 새 정보로 세지 않게 했다. 모델이 쓰거나 고른 값(산식, 추정값, `like`, `scenario`)을 멈춤 판정에서 뺐다(전달 비율은 사실만, 반증 탐색의 범위는 관측 노출로, 예외는 f3). `origin: code` 마디를 부모의 닫힘 판정과 전파 판정에서 빼고 권한 수준의 예외로 적었으며 해소 마디의 부모와 라운드를 정했다. 라운드를 표 하나로 정하고 `plan`을 `agenda` 단계에만 두었다. 추정의 시계 거부를 `ledger.verify`의 탈락 사유 `out_of_horizon`으로 두고, 기준선이 필요한 요구는 `loop.bounds`가 인자로 넘기게 했다. 보고의 `bounds` 블록을 `loop.bounds`가 계산해 넘기고 `run_end.bounds`에 남기게 했다. 판단 주체와 기준치의 출처를 `tele.toml` 하나로 했다. 묶음 동의어가 기준선을 좁히지 못하게 하고 A27을 고쳤다. `cut_id`와 `tele agenda add --cut`을 더하고 `bound_override`의 효력 범위를 접어서 구하게 했다. `find_source` 1회는 성공한 호출만 센다. 다시 연 `material_unresolved` 마디의 순서와 `revisit.trigger` 목록을 맞췄다. 00의 기본 루프, 권한 수준, 보고의 규칙, 완성 기준에 멈춤의 구분과 경계 표를 넣었다. T07, T09, T12, T13을 맞췄다 | 검토에서 나왔다. `stop_kind`가 정해지지 않는 경우가 있었고, 정보가 사그라든 멈춤이 예산으로 보고되었다. 기준치 마디 하나가 답해지면 뿌리가 답한 것으로 닫혀 D22와 어긋났다. 모델이 산식, 시나리오 글, 추정값으로 멈춤을 미루거나 반증 탐색을 줄일 수 있었다. 의존 방향상 장부와 보고가 멈춤 값을 구할 길이 없었다 |
