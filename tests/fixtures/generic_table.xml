@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 실제 회사와 수치가 아니다. -->
+<report>
+  <title>가상 분기 보고서</title>
+  <section>
+    <title>요약 재무 정보</title>
+    <p>아래 표는 가상의 요약 손익이다. 매출액은 전기보다 늘었다.</p>
+    <table>
+      <caption>(단위: 백만원)</caption>
+      <thead>
+        <tr><th>구분</th><th>당기</th><th>전기</th><th>증감</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>매출액</td><td>1,234</td><td>1,100</td><td>134</td></tr>
+        <tr><td>영업이익</td><td>(45)</td><td>30</td><td>△75</td></tr>
+        <tr><td>당기순이익</td><td>12.5</td><td>-</td><td></td></tr>
+      </tbody>
+      <note>주1) 당기는 2026년 3분기다.</note>
+    </table>
+  </section>
+</report>

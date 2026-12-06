@@ -53,6 +53,15 @@ def next_id(kind: str, last: str | None) -> str:
     return _format(kind, n + 1)
 
 
+def nth_id(kind: str, n: int) -> str:
+    """`n`번째(1부터) 식별자. 자릿수를 넘으면 ValueError."""
+    if kind not in KINDS:
+        raise ValueError(f"모르는 식별자 종류다: {kind!r}")
+    if n < 1:
+        raise ValueError(f"번호는 1부터다: {n}")
+    return _format(kind, n)
+
+
 def id_number(kind: str, value: str) -> int:
     return _parse_num(kind, value)
 

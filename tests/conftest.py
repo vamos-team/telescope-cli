@@ -43,3 +43,28 @@ def config() -> Config:
             "connectors": {"dart": {"api_key_env": "TELE_TEST_DART_KEY"}},
         }
     )
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def fixture_bytes(name: str) -> bytes:
+    return (FIXTURES / name).read_bytes()
+
+
+@pytest.fixture
+def ws(tmp_path: Path):
+    from telescope_cli.workspace import create_workspace
+    return create_workspace(tmp_path / "w", as_of="2026-12-05", model="local-a", internal_model="local-a")
+
+
+@pytest.fixture
+def ingest_fixture(ws):
+    """지어낸 자료 하나를 적재하고 IngestResult를 돌려준다."""
+    from telescope_cli.ingest import store
+
+    def _ingest(name: str, *, fmt: str = "xml_generic", date: str = "2026-11-28", label: str = "public", **kw):
+        return store.ingest(ws, fixture_bytes(name), connector="local", fmt=fmt, ext="xml", title=name,
+                            label=label, published_date=date, ref=name, **kw)
+
+    return _ingest
