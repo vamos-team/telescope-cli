@@ -80,6 +80,7 @@ def card_line(card: dict[str, Any]) -> str:
 PREFIXES = ("L", "R", "K", "H", "S", "D", "C", "E", "A", "F", "O")
 HANDLE_RE = re.compile(r"(?:L|R|K|H|S|D|C|E|A|F|O)[1-9]\d*")
 _COMPOUND_RE = re.compile(r"(?P<a>[LRH][1-9]\d*)\.(?P<b>n[1-9]\d*|K[1-9]\d*)")
+_TOKEN_RE = re.compile(r"(?P<l>L[1-9]\d*)\.t(?P<a>[1-9]\d*)(?:-t(?P<b>[1-9]\d*))?")
 
 
 class Handles:
@@ -90,12 +91,35 @@ class Handles:
         self._by_real: dict[tuple[str, str], str] = {}
         self._next: dict[str, int] = {}
         self._numbers: dict[str, set[str]] = {}
+        self._tokens: dict[str, tuple[str, list[tuple[int, int]]]] = {}
 
     def add_numbers(self, handle: str, numbers: Iterable[str]) -> None:
         """문장 번호(`L…`)에 그 문장의 수치 토큰(`n1`…)을 올린다. 올린 토큰만 `L4.n1`로 풀린다."""
         if not handle.startswith("L") or handle not in self._real:
             raise ValueError(f"문장 번호가 아니다: {handle!r}")
         self._numbers.setdefault(handle, set()).update(numbers)
+
+    def add_tokens(self, handle: str, text: str, spans: Iterable[tuple[int, int]]) -> None:
+        """문장 번호에 그 문장의 명사 토큰(`t1`…)을 올린다. `text`는 문장의 원문, `spans`는 그 안의 글자 위치다."""
+        if not handle.startswith("L") or handle not in self._real:
+            raise ValueError(f"문장 번호가 아니다: {handle!r}")
+        self._tokens[handle] = (text, list(spans))
+
+    def token_text(self, ref: str) -> tuple[str, str] | None:
+        """`L4.t1` 또는 `L4.t1-t3` → (문장 번호, 원문에서 자른 글자). 번호표에 없거나 범위가 틀리면 None."""
+        m = _TOKEN_RE.fullmatch((ref or "").strip()) if isinstance(ref, str) else None
+        if not m or m.group("l") not in self._tokens:
+            return None
+        text, spans = self._tokens[m.group("l")]
+        a = int(m.group("a"))
+        b = int(m.group("b") or a)
+        if not (1 <= a <= b <= len(spans)):
+            return None
+        return m.group("l"), text[spans[a - 1][0]:spans[b - 1][1]]
+
+    def tokens_of(self, handle: str) -> list[str]:
+        text, spans = self._tokens.get(handle, ("", []))
+        return [text[s:e] for s, e in spans]
 
     def issue(self, prefix: str, real_id: str) -> str:
         if prefix not in PREFIXES:
@@ -174,6 +198,7 @@ class Item:
     label: str
     handle: str | None = None
     card: dict[str, Any] | None = None
+    masked_text: str | None = None
 
 
 @dataclass
@@ -185,9 +210,15 @@ class Bundle:
     masked_count: int = 0
     is_masked: bool = False
     _items: list[Item] = field(default_factory=list)
+    #: 걸음 모듈이 뜻 검사와 `to_requests`에 쓸 것(모델에게 보이지 않는다).
+    meta: dict[str, Any] = field(default_factory=dict)
 
     def add(self, text: str, label: str | None, handle: str | None = None,
-            card: dict[str, Any] | None = None) -> Item:
+            card: dict[str, Any] | None = None, masked_text: str | None = None) -> Item:
+        """`masked_text`는 카드 한 줄 대신 가림 보기에 넣을 내용 없는 줄이다(선택지, 행동 결과 한 줄).
+
+        부르는 쪽이 그 줄에 본문, 이름, 검색어, 값을 넣지 않을 책임을 진다. 가림 보기에서는 `public`으로 들어간다.
+        """
         if label is None:
             raise ValueError("표시 없는 글은 묶음에 넣을 수 없다")
         labels.check(label)
@@ -200,7 +231,7 @@ class Bundle:
                 raise ValueError("card는 mask_card로 만든 가림 카드다")
             if handle is not None and card.get("handle") != handle:
                 raise ValueError("가림 카드의 번호가 항목의 번호와 다르다")
-        item = Item(text=text, label=label, handle=handle, card=card)
+        item = Item(text=text, label=label, handle=handle, card=card, masked_text=masked_text)
         self._items.append(item)
         return item
 
@@ -218,6 +249,10 @@ class Bundle:
     def text(self) -> str:
         return "\n".join(i.text for i in self._items)
 
+    def has(self, handle: str) -> bool:
+        """그 번호의 항목이 이미 들어 있는가(카드를 두 번 넣지 않게)."""
+        return any(i.handle == handle for i in self._items)
+
     def masked_view(self) -> "Bundle":
         """internal 항목을 가림 카드 한 줄로 바꾼 새 묶음. 카드가 없는 internal 항목은 뺀다. 원래 묶음은 그대로다."""
         view = Bundle(handles=self.handles, focus_label=self.focus_label, is_masked=True)
@@ -225,6 +260,9 @@ class Bundle:
         for i in self._items:
             if i.label == labels.PUBLIC:
                 view._items.append(i)
+            elif i.masked_text is not None:
+                view._items.append(Item(text=i.masked_text, label=labels.PUBLIC, handle=i.handle, card=i.card))
+                count += 1
             elif i.card is not None:
                 view._items.append(Item(text=card_line(i.card), label=labels.PUBLIC, handle=i.handle, card=i.card))
                 count += 1
@@ -501,8 +539,237 @@ def merge_by_loc(items: Iterable[Any], key: Callable[[Any], Any] | None = None) 
     return out
 
 
+
+# ---------------------------------------------------------------- 카드(01의 "예산과 나누기", 02의 "가림 보기")
+#
+# 카드마다 자기 표시와 가림 카드를 가진 항목으로 넣는다. 가릴지는 걸음이 정하지 않는다(`gate.route`).
+# `with_cards=False`이면 가림 카드를 넘기지 않는다(내용이 들어가야 하는 걸음).
+
+
+def kind_counts(claims: Iterable[dict[str, Any]]) -> dict[str, int] | None:
+    out: dict[str, int] = {}
+    for c in claims:
+        out[c["kind"]] = out.get(c["kind"], 0) + 1
+    return out or None
+
+
+def _status_of(state: Any) -> str | None:
+    if state is None:
+        return None
+    if getattr(state, "rejected", False):
+        return "rejected"
+    if getattr(state, "review_needed", False):
+        return "review_needed"
+    return None
+
+
+def claim_value(c: dict[str, Any]) -> str | None:
+    kind = c.get("kind")
+    if kind in ("fact", "premise") and isinstance(c.get("num"), dict):
+        return c["num"].get("value")
+    if kind == "calc":
+        return (c.get("result") or {}).get("value")
+    if kind == "estimate":
+        v = c.get("value") or {}
+        if v.get("num") is not None:
+            return v["num"]
+        if v.get("low") is not None:
+            return f"{v.get('low')}~{v.get('high')}"
+        return v.get("label")
+    return None
+
+
+def add_claim(b: Bundle, c: dict[str, Any], *, state: Any = None, with_cards: bool = True) -> str:
+    """주장 카드. 종류, 항목, 값, 인용(사실), 글(추정·제안·전제), 발행일. 표시는 주장의 `label`이다."""
+    h = b.handles.issue("C", c["claim_id"])
+    if b.has(h):
+        return h
+    status = _status_of(state)
+    parts = [f"[{h}] {c['kind']}"]
+    if c.get("item"):
+        parts.append(f"항목 {c['item']}")
+    val = claim_value(c)
+    if val is not None:
+        parts.append(f"값 {val}")
+    if c.get("period"):
+        parts.append(f"기간 {c['period']}")
+    if c.get("quote"):
+        parts.append(f"인용 \"{c['quote']}\"")
+    if c.get("text"):
+        parts.append(f"글 {c['text']}")
+    if c.get("nature"):
+        parts.append(f"성격 {c['nature']}")
+    if c.get("published_date"):
+        parts.append(f"발행 {c['published_date']}")
+    if status:
+        parts.append(f"표시 {status}")
+    card = mask_card(h, c["kind"], status=status) if with_cards else None
+    b.add(" | ".join(parts), c["label"], handle=h, card=card)
+    return h
+
+
+def add_entity(b: Bundle, e: dict[str, Any], *, aliases: dict[str, dict[str, str]] | None = None,
+               claims: Iterable[dict[str, Any]] = (), with_cards: bool = True) -> str:
+    """개체 카드. 이름과 종류는 개체의 `label`, 별칭은 별칭마다 자기 `label`로 따로 넣는다.
+
+    internal 별칭에는 가림 카드를 붙이지 않는다(가림 보기에서 빠진다).
+    """
+    h = b.handles.issue("E", e["entity_id"])
+    if b.has(h):
+        return h
+    counts = kind_counts(c for c in claims if c.get("subject") == e["entity_id"])
+    card = mask_card(h, "entity", counts=counts) if with_cards else None
+    b.add(f"[{h}] 개체 | {e['name']} | {e['type']}", e["label"], handle=h, card=card)
+    for alias, v in sorted((aliases or {}).items()):
+        if v.get("entity_id") == e["entity_id"] and alias != e["name"]:
+            b.add(f"  {h}의 별칭: {alias}", v["label"])
+    return h
+
+
+def add_node(b: Bundle, node: Any, *, tree: Any = None, claims: Iterable[dict[str, Any]] = (),
+             entities: dict[str, dict[str, Any]] | None = None, aliases: dict[str, dict[str, str]] | None = None,
+             focus: bool = False, steps_left: int | None = None, with_cards: bool = True) -> str:
+    """마디 카드. 마디 자신의 줄, 조상 질문 한 줄씩, 대상 개체 카드가 각자의 표시로 따로 들어간다."""
+    claims = list(claims)
+    h = b.handles.issue("A", node.node_id)
+    own = [c for c in claims if c.get("node_id") == node.node_id]
+    parts = [f"[{h}] 마디 | {node.kind} | {node.question} | 상태 {node.status}"]
+    sc = node.scope
+    if sc.sources or sc.period_from or sc.period_to:
+        parts.append(f"범위 {','.join(sc.sources) or '전체'} {sc.period_from or ''}~{sc.period_to or ''}")
+    if steps_left is not None:
+        parts.append(f"남은 걸음 {steps_left}")
+    card = mask_card(h, "node", status=node.status, counts=kind_counts(own)) if with_cards else None
+    b.add(" | ".join(parts), node.label, handle=h, card=card)
+    if focus:
+        b.focus_label = node.label
+    if tree is not None:
+        for anc in tree.ancestors(node.node_id):
+            ah = b.handles.issue("A", anc.node_id)
+            acard = (mask_card(ah, "node", status=anc.status,
+                               counts=kind_counts(c for c in claims if c.get("node_id") == anc.node_id))
+                     if with_cards else None)
+            b.add(f"[{ah}] 조상 질문 | {anc.kind} | {anc.question}", anc.label, handle=ah, card=acard)
+    ents = entities or {}
+    targets = list(node.target.entities)
+    if node.target.set is not None:
+        targets += list(node.target.set.members)
+    for eid in targets:
+        e = ents.get(eid)
+        if e is not None:
+            eh = add_entity(b, e, aliases=aliases, claims=claims, with_cards=with_cards)
+            b.add(f"  {h}의 대상: {eh}", labels.PUBLIC)
+    return h
+
+
+def doc_size(ws: Workspace, doc_id: str) -> dict[str, int]:
+    secs = shape.list_sections(ws, doc_id)
+    rows = 0
+    for sec in secs:
+        if sec.get("kind") == "table":
+            tbl = shape.load_table(ws, doc_id, sec["section_id"])
+            rows += len(tbl["rows"]) if tbl else 0
+    from .. import jsonl
+    return {"sections": len(secs), "units": len(jsonl.read(ws.units_file(doc_id))), "rows": rows}
+
+
+def add_doc(b: Bundle, ws: Workspace, meta: dict[str, Any], *, with_cards: bool = True) -> str:
+    """문서 카드: 제목, 발행일, 대상 기간, 작성 주체, 감사·검토 여부. 표시는 문서의 `label`이다."""
+    h = b.handles.issue("D", meta["doc_id"])
+    if b.has(h):
+        return h
+    attrs = meta.get("attrs") or {}
+    line = (f"[{h}] 문서 | {meta.get('title') or ''} | 발행 {meta.get('published_date')} | 기간 {meta.get('period')}"
+            f" | 작성 {attrs.get('author_role', 'unknown')} | 검토 {attrs.get('assurance', 'unknown')}")
+    pub = (meta.get("published_date") or "")[:7] or None
+    card = mask_card(h, "document", size=doc_size(ws, meta["doc_id"]), published=pub) if with_cards else None
+    b.add(line, meta["label"], handle=h, card=card)
+    return h
+
+
+def add_section(b: Bundle, ws: Workspace, meta: dict[str, Any], sec: dict[str, Any], *,
+                with_cards: bool = True) -> str:
+    """구역 카드: 제목과 문서 번호. 표시는 문서의 `label`이다."""
+    loc = f"{meta['doc_id']}#{sec['section_id']}"
+    h = b.handles.issue("S", loc)
+    if b.has(h):
+        return h
+    dh = b.handles.issue("D", meta["doc_id"])
+    is_table = sec.get("kind") == "table"
+    size: dict[str, int] = {"units": int(sec.get("unit_count") or 0)}
+    if is_table:
+        tbl = shape.load_table(ws, meta["doc_id"], sec["section_id"])
+        size["rows"] = len(tbl["rows"]) if tbl else 0
+    card = mask_card(h, "table" if is_table else "section", size=size) if with_cards else None
+    kind = "표" if is_table else "글"
+    b.add(f"[{h}] 구역 | {kind} | {sec.get('title') or '(제목 없음)'} | 문서 {dh}", meta["label"], handle=h, card=card)
+    return h
+
+
+@dataclass
+class WsView:
+    """걸음의 `build`가 읽는 워크스페이스의 현재 모양(아젠다, 장부, 개체, 별칭). 파일을 쓰지 않는다."""
+
+    tree: Any
+    view: Any
+    entities: dict[str, dict[str, Any]]
+    aliases: dict[str, dict[str, str]]
+
+    @property
+    def claims(self) -> list[dict[str, Any]]:
+        return self.view.current()
+
+
+def ws_view(ws: Workspace) -> WsView:
+    from ..agenda import store as agenda_store
+    from ..ledger import store as ledger_store
+    from ..notes import store as notes_store
+    return WsView(tree=agenda_store.load(ws), view=ledger_store.view(ws),
+                  entities={e["entity_id"]: e for e in notes_store.current_entities(ws)},
+                  aliases=notes_store.load_aliases(ws))
+
+
+def public_aliases(aliases: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+    """public 별칭만. 가리지 않는 걸음은 internal 별칭을 넣지 않는다. 별칭 하나 때문에 공개 자료의 걸음 전체가
+    internal이 되어 외부 모델이나 internal_model 없는 실행에서 막히지 않게 한다. 본문 작성에는 `{E1}`을 쓰므로 별칭이
+    필요 없다."""
+    return {k: v for k, v in (aliases or {}).items() if v.get("label") == labels.PUBLIC}
+
+
+def add_node_full(b: Bundle, node: Any, wv: WsView, *, focus: bool = False, steps_left: int | None = None,
+                  with_cards: bool = True) -> str:
+    # 가림 카드를 넘기지 않는 걸음(with_cards=False)은 public 별칭만 넣는다
+    aliases = wv.aliases if with_cards else public_aliases(wv.aliases)
+    return add_node(b, node, tree=wv.tree, claims=wv.claims, entities=wv.entities, aliases=aliases,
+                    focus=focus, steps_left=steps_left, with_cards=with_cards)
+
+
+def number_units_tokens(ws: Workspace, section_loc: str, handles: Handles,
+                        unit_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
+    """`number_units`에 더해 문장마다 명사 토큰에 번호(`t1`…)를 붙인 줄을 문장 아래에 둔다."""
+    from ..search.tokenize import tokens as noun_tokens
+    loc = _split_doc(section_loc)
+    text = shape.load_text(ws, loc.doc_id, loc.section)
+    keep = None if unit_ids is None else set(unit_ids)
+    out = []
+    for u in shape.load_units(ws, loc.doc_id, loc.section):
+        if keep is not None and u["unit_id"] not in keep:
+            continue
+        real = ids.format_loc(ids.Loc(loc.doc_id, loc.section, unit=u["unit_id"]))
+        h = handles.issue("L", real)
+        handles.add_numbers(h, (n["n"] for n in u.get("numbers") or []))
+        sent = text[u["start"]:u["end"]]
+        toks = noun_tokens(sent)
+        handles.add_tokens(h, sent, [(t.start, t.end) for t in toks])
+        line = unit_line(text, u, h)
+        if toks:
+            line += "\n    " + " | ".join(f"t{i}: {t.form}" for i, t in enumerate(toks, 1))
+        out.append((h, line))
+    return out
+
 __all__ = [
     "Budget", "Bundle", "CARD_KINDS", "Handles", "Item", "NumberedTable", "PREFIXES", "TRow", "budget", "card_line",
     "mask_card", "merge_by_loc", "number_rows", "number_units", "split_table", "split_units", "trim_claims",
-    "unit_line",
+    "unit_line", "add_claim", "add_doc", "add_entity", "add_node", "add_section", "claim_value", "doc_size",
+    "kind_counts", "number_units_tokens", "WsView", "ws_view", "add_node_full", "public_aliases",
 ]

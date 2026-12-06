@@ -339,7 +339,10 @@ def _check_line(ws: Workspace, c: dict[str, Any], i: int, full: LedgerView, call
     else:
         try:
             req = verify.request_from_claim(c)
-            refs = verify.Refs(full.prefix(i), calls)
+            # 그 줄을 쓰기 직전의 장부와 호출 기록으로 본다. 뒤에 쓴 읽기가 범위 문장을 바꾸지 않게 한다
+            at = c.get("at") or ""
+            before = {k: v for k, v in calls.items() if not at or (v.get("at") or "") <= at}
+            refs = verify.Refs(full.prefix(i), before)
             result = verify.check(ws, req, Ctx(mode="external"), refs, recheck=True)
             if isinstance(result, verify.Failed):
                 problems.append(f"{result.reason}: {result.detail}")

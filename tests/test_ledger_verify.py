@@ -203,7 +203,8 @@ def test_estimate_passes(ws, base) -> None:
     c = r.claim
     assert c["assumed"] is True and c["period"] == "2026" and c["deps"] == [base["a"], base["b"]]
     assert c["unit"] == c["scale"] == c["currency"] == c["basis"] == UNKNOWN
-    assert c["counter"] == {"calls": [base["call"]], "claims": [], "scope_text": None}
+    assert c["counter"]["calls"] == [base["call"]] and c["counter"]["claims"] == []
+    assert c["counter"]["scope_text"].startswith("문서 ")
 
 
 def test_estimate_like_copies_attrs(ws, base) -> None:

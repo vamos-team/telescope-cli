@@ -116,6 +116,11 @@ def fill(ws: Workspace, passed: Passed, ctx: Ctx, view: LedgerView, calls: dict[
     if kind == ClaimKind.ABSENCE:
         calls = calls if calls is not None else load_calls(ws)
         parts.extend(calls[k]["query_label"] for k in f.get("calls") or [] if calls.get(k, {}).get("query_label"))
+    if kind in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
+        # counter.scope_text에 반증 탐색의 검색어 원문이 든다. 묶음을 어떻게 짰든 그 표시를 합친다
+        calls = calls if calls is not None else load_calls(ws)
+        parts.extend(calls[k]["query_label"] for k in (f.get("counter") or {}).get("calls") or []
+                     if calls.get(k, {}).get("query_label"))
     return Flags(deps=deps, label=labels.merge(parts), assumed=_assumed(kind, f, view.get),
                  published_date=max(dates) if dates else None)
 
@@ -223,6 +228,12 @@ class _Recompute:
                 parts.append(nl)
         if kind == ClaimKind.ABSENCE:
             for k in claim.get("calls") or []:
+                ql = self.calls.get(k, {}).get("query_label")
+                if ql is None:
+                    raise ValueError(f"호출 {k}의 query_label이 없다")
+                parts.append(ql)
+        if kind in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
+            for k in (claim.get("counter") or {}).get("calls") or []:
                 ql = self.calls.get(k, {}).get("query_label")
                 if ql is None:
                     raise ValueError(f"호출 {k}의 query_label이 없다")

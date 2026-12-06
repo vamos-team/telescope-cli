@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 내부 자료. 표지 문자열 검사용이다. 실제 회사와 수치가 아니다. -->
+<report>
+  <title>ZQXCANARYTITLE 내부 검토</title>
+  <section>
+    <title>ZQXCANARYSECTION 매출 검토</title>
+    <p>ZQXCANARYBODY 내부 매출 검토다. 거래처 ZQXCANARYNAME와의 계약 금액은 987,654,321원이다.</p>
+    <p>ZQXCANARYBODY 둘째 문장이다. 매출 조건은 내부 기준을 따른다.</p>
+    <p>ZQXCANARYBODY 셋째 문장이다. 매출 일정은 분기마다 본다.</p>
+    <p>ZQXCANARYBODY 넷째 문장이다. 매출 담당은 내부 조직이다.</p>
+  </section>
+</report>

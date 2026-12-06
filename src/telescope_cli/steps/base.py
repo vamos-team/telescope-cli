@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import time
@@ -110,6 +111,8 @@ class StepResult:
     prompt_hash: str | None
     record: dict[str, Any]
     output: dict[str, Any] | None = None
+    # 통과한 항목의 번호를 풀기 전 모양. `items`와 순서가 같다(번호로 다시 풀어야 하는 걸음이 쓴다)
+    raw_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- 프롬프트
@@ -206,6 +209,7 @@ class _Parsed:
     dropped: list[tuple[dict[str, Any], str]]
     fail_reason: str | None
     item_reasons: list[tuple[int, str]]
+    raw_items: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _evaluate(text: str, spec: StepSpec, handles: Handles, ctx: StepCtx) -> _Parsed:
@@ -222,7 +226,7 @@ def _evaluate(text: str, spec: StepSpec, handles: Handles, ctx: StepCtx) -> _Par
             return _Parsed(data, [], [], "schema", [])
         obj = model.model_dump(mode="json")
         try:
-            return _Parsed(data, [_check_one(obj, spec, handles, ctx)], [], None, [])
+            return _Parsed(data, [_check_one(obj, spec, handles, ctx)], [], None, [], [obj])
         except _Invalid as e:
             return _Parsed(data, [], [(obj, e.reason)], e.reason, [])
     raw_list = data.get(spec.list_field)
@@ -246,9 +250,11 @@ def _evaluate(text: str, spec: StepSpec, handles: Handles, ctx: StepCtx) -> _Par
     except ValidationError:
         return _Parsed(data, [], dropped, "schema", reasons)
     accepted = []
+    accepted_raw = []
     for idx, item in valid_raw:
         try:
             accepted.append(_check_one(item, spec, handles, ctx))
+            accepted_raw.append(item)
         except _Invalid as e:
             dropped.append((item, e.reason))
             reasons.append((idx, e.reason))
@@ -258,7 +264,7 @@ def _evaluate(text: str, spec: StepSpec, handles: Handles, ctx: StepCtx) -> _Par
         top = max(c for _, c in common)
         first = next(r for _, r in reasons if dict(common)[r] == top)
         return _Parsed(data, [], dropped, first, reasons)
-    return _Parsed(data, accepted, dropped, None, reasons)
+    return _Parsed(data, accepted, dropped, None, reasons, accepted_raw)
 
 
 def _retry_note(parsed: _Parsed) -> str:
@@ -294,6 +300,9 @@ def _add(a: int | None, b: int | None) -> int | None:
 def run_step(spec: StepSpec, bundle: Bundle, ctx: StepCtx) -> StepResult:
     started = time.monotonic()
     handles = bundle.handles
+    if bundle.meta:
+        # 걸음 모듈이 묶음에 남긴 뜻 검사의 재료. 부르는 쪽이 준 extra가 앞선다
+        ctx = dataclasses.replace(ctx, extra={**bundle.meta, **ctx.extra})
 
     # 1. 갈 곳. 막히면 모델을 부르지 않는다
     try:
@@ -356,7 +365,7 @@ def run_step(spec: StepSpec, bundle: Bundle, ctx: StepCtx) -> StepResult:
                           messages=messages, output=parsed.output, tokens_in=tokens_in, tokens_out=tokens_out,
                           retried=attempt == 2, seconds=time.monotonic() - started, **base_fields)
             return StepResult(outcome, None, parsed.items, parsed.dropped, calls, rt.alias, prompt_hash, rec,
-                              output=parsed.output)
+                              output=parsed.output, raw_items=parsed.raw_items)
     assert parsed is not None
     rec = _record(spec, ctx, outcome="failed", fail_reason=parsed.fail_reason, handles=handles.as_dict(),
                   messages=messages, output=parsed.output, tokens_in=tokens_in, tokens_out=tokens_out, retried=True,
