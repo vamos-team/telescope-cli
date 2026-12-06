@@ -23,8 +23,10 @@ class LimitError(ValueError):
 class Tree:
     """접은 아젠다. 마디는 `Node`다. 형제는 `order`, 그다음 `node_id` 순이다."""
 
-    def __init__(self, nodes: Iterable[Node]):
+    def __init__(self, nodes: Iterable[Node], *, unreadable: Iterable[str] = ()):
         self.nodes: dict[str, Node] = {n.node_id: n for n in nodes}
+        # 줄이 모두 모양이 틀려 읽지 못한 마디. 한도를 셀 때는 넣는다(파일에는 있다)
+        self.unreadable: frozenset[str] = frozenset(unreadable) - set(self.nodes)
         self._kids: dict[str | None, list[Node]] = {}
         for n in self.nodes.values():
             self._kids.setdefault(n.parent, []).append(n)
@@ -101,15 +103,30 @@ def _records(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def load(ws: Workspace) -> Tree:
-    """`agenda.jsonl`을 같은 `node_id`의 마지막 줄로 접는다. 모양이 틀린 마지막 줄은 경고하고 건너뛴다."""
+    """`agenda.jsonl`을 같은 `node_id`의 마지막 줄로 접는다.
+
+    모양이 틀린 줄은 경고하고 건너뛴다. 그 마디는 모양이 맞는 앞 줄 가운데 마지막 줄로 읽는다(마디와 하위 가지가
+    사라지지 않게). 맞는 줄이 하나도 없는 마디는 `Tree.unreadable`에 남아 마디 수 한도에 센다.
+    """
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    for r in _records(ws):
+        key = r.get("node_id")
+        if isinstance(key, str):
+            by_id.setdefault(key, []).append(r)
     nodes = []
-    for node_id, rec in jsonl.fold_last(_records(ws), "node_id").items():
-        try:
-            nodes.append(parse_node(rec))
-        except ValueError as e:
-            first = (str(e).strip().splitlines() or [""])[0]
-            warnings.warn(f"{ws.agenda_file}: 모양이 틀린 마디 줄을 건너뛰었다({node_id}: {first})", stacklevel=2)
-    return Tree(nodes)
+    unreadable = []
+    for node_id, recs in by_id.items():
+        for i, rec in enumerate(reversed(recs)):
+            try:
+                nodes.append(parse_node(rec))
+            except ValueError as e:
+                first = (str(e).strip().splitlines() or [""])[0]
+                warnings.warn(f"{ws.agenda_file}: 모양이 틀린 마디 줄을 건너뛰었다({node_id}: {first})", stacklevel=2)
+                continue
+            break
+        else:
+            unreadable.append(node_id)
+    return Tree(nodes, unreadable=unreadable)
 
 
 def get(ws: Workspace, node_id: str) -> Node | None:
@@ -161,8 +178,9 @@ def check_add(tree: "Tree", lim: Any, parent: str | None, *, stamped: bool = Fal
             raise LimitError("max_children", f"{parent}의 가지가 이미 max_children={lim.max_children}개다")
     else:
         depth = 0
-    if len(tree) + nodes > lim.max_nodes:
-        raise LimitError("max_nodes", f"마디 {nodes}개를 더할 자리가 없다(max_nodes={lim.max_nodes}, 지금 {len(tree)}개)")
+    have = len(tree) + len(tree.unreadable)
+    if have + nodes > lim.max_nodes:
+        raise LimitError("max_nodes", f"마디 {nodes}개를 더할 자리가 없다(max_nodes={lim.max_nodes}, 지금 {have}개)")
     return depth
 
 

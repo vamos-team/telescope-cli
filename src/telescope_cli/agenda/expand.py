@@ -52,6 +52,11 @@ def stamp(ws: Workspace, set_node_id: str, templates: list[Any], label: str) -> 
         if node.target.set is None:
             raise ValueError(f"{set_node_id}는 대상이 집합인 마디가 아니다")
         tpls = _templates(templates, lim.max_children)
+        old = list(node.templates or [])
+        for slot, (a, b) in enumerate(zip(old, tpls), 1):
+            if (a.kind, a.question) != (b.kind, b.question):
+                # 이미 적힌 틀의 자리는 그 자리로 찍힌 마디의 열이다. 다른 틀로 바꾸면 열과 마디가 어긋난다
+                raise ValueError(f"{set_node_id}의 {slot}번 틀은 이미 적혀 있다. 이미 적힌 틀은 바꾸지 않는다")
         if node.depth + 1 > lim.max_depth:
             raise store.LimitError("max_depth", f"찍어 낼 마디의 깊이 {node.depth + 1}가 max_depth={lim.max_depth}를 넘는다")
         members = node.target.set.members
@@ -61,7 +66,7 @@ def stamp(ws: Workspace, set_node_id: str, templates: list[Any], label: str) -> 
         def todo(k: int) -> list[tuple[str, int]]:
             return [(m, slot) for slot in range(1, k + 1) for m in members if (m, slot) not in done]
 
-        room = lim.max_nodes - len(tree)
+        room = lim.max_nodes - len(tree) - len(tree.unreadable)
         keep = len(tpls)
         while keep > 0 and len(todo(keep)) > room:
             keep -= 1
@@ -70,7 +75,9 @@ def stamp(ws: Workspace, set_node_id: str, templates: list[Any], label: str) -> 
             raise store.LimitError("max_nodes", f"남은 마디 수 {room}로는 틀 하나도 찍지 못한다(대상 {len(members)}개)")
         trimmed = len(tpls) - keep
         kept = tpls[:keep]
-        rec_tpls = [t.model_dump(mode="json") for t in kept]
+        # 앞서 적힌 틀은 남긴다(이미 찍힌 마디의 열). 새 틀은 그 뒤로만 늘어난다
+        merged = old + list(kept[len(old):]) if len(kept) > len(old) else old
+        rec_tpls = [t.model_dump(mode="json") for t in merged]
         set_node = store.update(ws, set_node_id, templates=rec_tpls)
         created = []
         for m, slot in todo(keep):

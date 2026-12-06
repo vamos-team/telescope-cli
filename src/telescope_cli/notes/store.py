@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import warnings
 from contextlib import contextmanager
 from enum import StrEnum
 from typing import Any, Iterator
@@ -121,7 +122,7 @@ def get_entity(ws: Workspace, entity_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------- 별칭
 
 
-def load_aliases(ws: Workspace) -> dict[str, dict[str, str]]:
+def _raw_aliases(ws: Workspace) -> dict[str, Any]:
     path = ws.aliases_file
     if not path.exists():
         return {}
@@ -129,6 +130,21 @@ def load_aliases(ws: Workspace) -> dict[str, dict[str, str]]:
     if not isinstance(data, dict):
         raise ValueError(f"{path}: 별칭 파일은 객체다")
     return data
+
+
+def load_aliases(ws: Workspace) -> dict[str, dict[str, str]]:
+    """모양이 맞는 별칭만. 틀린 것은 경고하고 건너뛴다(파일에서는 지우지 않는다)."""
+    path = ws.aliases_file
+    data = _raw_aliases(ws)
+    out: dict[str, dict[str, str]] = {}
+    for alias, v in data.items():
+        if (isinstance(v, dict) and isinstance(v.get("entity_id"), str) and ENTITY_ID_RE.fullmatch(v["entity_id"])
+                and v.get("label") in (labels.PUBLIC, labels.INTERNAL)):
+            out[alias] = v
+        else:
+            # 모양이 틀린 줄은 풀이에 쓰지 않는다. 표시를 모르는 별칭을 public으로 짐작하지 않는다
+            warnings.warn(f"{path}: 모양이 틀린 별칭을 건너뛰었다({alias!r})", stacklevel=2)
+    return out
 
 
 def _write_aliases(ws: Workspace, data: dict[str, dict[str, str]]) -> None:
@@ -160,8 +176,10 @@ def set_alias(ws: Workspace, alias: str, entity_id: str, label: str | None) -> d
     with notes_lock(ws):
         if get_entity(ws, entity_id) is None:
             raise ValueError(f"없는 개체다: {entity_id}")
-        data = load_aliases(ws)
-        old = data.get(alias)
+        data = _raw_aliases(ws)                  # 모양이 틀린 다른 별칭도 그대로 다시 쓴다
+        old = load_aliases(ws).get(alias)
+        if old is None and alias in data:
+            raise ValueError(f"별칭 {alias!r}의 줄이 모양이 틀렸다. aliases.json을 먼저 고친다")
         if old is not None and old.get("entity_id") != entity_id:
             raise ValueError(f"별칭 {alias!r}는 이미 {old.get('entity_id')}를 가리킨다")
         merged = labels.merge([label, old["label"]]) if old else label
