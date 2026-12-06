@@ -6,7 +6,7 @@
 |---|---|---|---|
 | [T01](T01-skeleton.md) | 뼈대, 설정, 워크스페이스 | 없음 | 완료 |
 | [T02](T02-ingest-units-tables.md) | 적재: 구역, 문장 단위, 표 | T01 | 완료 |
-| [T03](T03-ledger-verify.md) | 주장 장부와 대조 | T02 | 대기 |
+| [T03](T03-ledger-verify.md) | 주장 장부와 대조 | T02 | 완료 |
 | [T04](T04-agenda.md) | 아젠다, 개체와 별칭 | T03 | 대기 |
 | [T05](T05-llm-gate-steps-base.md) | 모델 어댑터, 전송 관문, 걸음 실행기 | T01, T02 | 대기 |
 | [T06](T06-actions-steps.md) | 행동과 걸음 종류 | T03, T04, T05 | 대기 |
