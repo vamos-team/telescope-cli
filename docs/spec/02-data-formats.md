@@ -20,7 +20,7 @@
 ```
 <workspace>/
 ├── tele.toml                    # 워크스페이스 설정
-├── NOTES.md                     # 사용자 지침. system 메시지 끝에 붙는다
+├── NOTES.md                     # 사용자 지침. 항상 internal. 외부 전송이 아닌 호출의 system 메시지 끝에 붙는다
 ├── raw/<doc_id>.<ext>           # 원본. 고치지 않는다. 웹은 받은 시각의 사본
 ├── docs/<doc_id>/
 │   ├── meta.json                # 문서 정보
@@ -53,10 +53,10 @@
 ```toml
 as_of = "2026-12-05"          # 기준 시점. 이후 발행 자료는 근거가 될 수 없다
 permission = "ask"            # ask | collect | auto
-allow_external = false        # false면 외부 전송 별칭을 쓸 수 없다
-input_label = "internal"      # 사용자가 입력한 글(계기, 전제, NOTES.md)의 표시
+allow_external = true         # false면 외부 전송 별칭을 쓸 수 없고 mode는 local로 고정이다
+mode = "external"             # external | local. 현재 전송 모드. tele switch가 고친다
 model = "local-a"             # 기본 모델 별칭
-internal_model = "local-a"    # 선택. 표시로 막힌 호출을 대신 받는 별칭
+internal_model = "local-a"    # local 모드의 모든 호출과, external 모드에서 표시로 막힌 호출을 받는 별칭. local 모드에서는 필수
 packs = []                    # 쓸 지식 묶음 이름. 비어도 된다
 
 [roles]                       # 선택. 없는 역할은 model을 쓴다
@@ -85,6 +85,10 @@ min_read_hits = 3             # 결과가 있던 탐색마다 읽어야 하는 �
 ```
 
 - `permission`: `ask`는 워크스페이스 안의 검색과 읽기만 묻지 않고 한다. `collect`는 한도 안의 외부 검색과 자료 받기를 더한다. `auto`는 아젠다 가지 추가를 더한다.
+- `mode`: `external`에서 사용자가 입력한 글은 `public` 표시를 받고, 모델 호출은 01의 "전송 모드와 가림 보기" 표대로 간다. `local`에서 입력한 글은 `internal` 표시를 받고, 모든 모델 호출이 `internal_model`로 간다. `NOTES.md`는 모드와 관계없이 `internal`이다.
+- 맞지 않는 짝은 읽을 때 실패한다: `allow_external = false`인데 `mode = "external"`, `mode = "local"`인데 `internal_model`이 없거나 그 별칭이 외부 전송.
+- `tele new`는 `--mode`로 받거나 묻고, 기본값은 `external`이다.
+- 파일에 `mode`가 없으면 `allow_external = false`일 때 `local`, 아니면 `external`로 읽는다.
 - `[limits]`와 `[absence]`의 숫자는 임의로 정한 기본값이다.
 
 ### 사용자 설정 (`~/.config/telescope-cli/config.toml`, 환경 변수 `TELE_CONFIG`로 경로 변경)
@@ -170,6 +174,34 @@ api_key_env = "TELE_DART_KEY"
 | `F1`… | 수집 후보 | 제목, 출처, 발행일 |
 | `O1`… | 선택지 | 행동과 대상 한 줄 |
 
+### 가림 보기
+
+`external` 모드에서 `interpret`, `plan`, `choose`의 묶음에 `internal` 항목이 있고 갈 별칭이 외부 전송이면, 코드가 그 항목을 가림 카드로 바꾼다(01의 "전송 모드와 가림 보기"). 걸음의 대상 마디가 `internal`이면 가림 보기를 쓰지 않는다. 번호는 그대로이고 `step.handles`에도 그대로 남는다.
+
+```json
+{"handle": "D2", "masked": true, "kind": "document", "size": {"sections": 12, "units": 240, "rows": 36},
+ "status": null, "counts": null, "published": "2026-11"}
+```
+
+| 필드 | 값과 뜻 |
+|---|---|
+| `handle` | 번호표의 번호 |
+| `kind` | `document`, `section`, `table`, `entity`, `node`, 주장이면 주장 종류(`fact`, `match`, `absence`, `calc`, `estimate`, `proposal`, `premise`) |
+| `size` | `sections`(구역 수), `units`(문장 단위 수), `rows`(표의 행 수). 문서는 셋 모두, 구역은 `units`, 표는 `units`와 `rows`를 채운다. 그 밖의 종류는 `size`가 `null`이다 |
+| `status` | 마디의 `status`, 주장의 재검토·기각 표시. 없으면 `null` |
+| `counts` | 마디와 개체에 붙은 현재 판 주장의 종류별 수(예: `{"fact": 3, "calc": 1}`). 없으면 `null` |
+| `published` | 문서의 발행 연월(`YYYY-MM`). 문서가 아니면 `null` |
+
+- 넣지 않는 것: 본문, `quote`, 값, `item`, 제목, 파일 이름과 `ref`, `internal` 항목에만 나오는 개체의 이름과 별칭, `label`이 `internal`인 마디의 질문 글.
+- 모델에게는 한 줄로 보인다. 예: `[D2] 가림 | document | 구역 12, 문장 240, 행 36 | 2026-11`.
+- 마디 카드는 한 항목이 아니다. 마디 자신의 줄, 조상 질문 한 줄씩, 대상 개체 카드가 각자의 표시로 따로 가려진다. 개체의 별칭도 별칭마다 따로 가려진다.
+- 실제 식별자(`doc_id`, 위치 문자열, `step.handles`의 값)는 가림 보기든 아니든 메시지에 넣지 않는다.
+- 선택지 `O1`…의 대상이 `internal`이면 한 줄은 행동과 대상의 가림 카드다. 코드가 `internal` 재료로 채운 검색어는 개수만 보인다.
+- `choose`의 최근 행동 결과 한 줄의 표시는 그 행동의 대상, 결과 항목, 검색어(`query_label`)의 표시를 합친 값이다. `internal`이면 건수만 담는다(결과 수의 합계, 추가된 주장 수, 탈락 수). 검색어 원문과 검색어별 건수는 담지 않는다. 직전 거부 사유는 사유 이름만 담는다.
+- 실패한 행동의 `error` 글은 어느 묶음에도 넣지 않는다. 성공 여부만 넣는다.
+- `internal`인 지식 묶음의 자리는 가림 카드 없이 뺀다.
+- 가림 카드를 만들 수 없는 `internal` 항목은 가림 보기에서 뺀다. 가린 항목과 뺀 항목의 수가 `step.masked_count`다.
+
 ## 문서
 
 ### meta.json
@@ -188,7 +220,7 @@ api_key_env = "TELE_DART_KEY"
 |---|---|
 | `connector` | `local`, `dart`, `web`. 문서를 들여온 연결 장치 |
 | `format` | `xml_generic`, `xml_dart`, `html`, `pdf`. 적재할 때 읽은 모양이다. 원본이 이 넷이 아닌 응답(예: 재무제표 수치의 JSON)은 원본 바이트를 `raw/`에 그대로 두고, 코드가 결정적으로 바꾼 표 XML을 `xml_generic`으로 적재한다(03의 U25). `sha256`은 원본 바이트의 것이다 |
-| `label` | `public` 또는 `internal`. `local`은 넣을 때 사용자가 정한다. `dart`와 `web`은 `public`이다 |
+| `label` | `public` 또는 `internal`. `local`은 넣을 때 사용자가 정한다(`tele add`와 `tele ask --file`의 `--label`. 기본값이 없고 전송 모드로 정하지 않는다). `dart`와 `web`은 `public`이다 |
 | `entity`, `entity_code`, `period` | 대상 개체의 이름과 외부 식별자, 대상 기간. 없으면 `null` |
 | `attrs.author_role` | 작성 주체: `party`(당사자), `auditor`, `regulator`, `third_party`, `unknown` |
 | `attrs.primary` | 1차 자료면 `true`, 2차면 `false`, 모르면 `"unknown"` |
@@ -264,7 +296,7 @@ api_key_env = "TELE_DART_KEY"
 | `origin`, `basis_claims`, `approved` | 만든 쪽(`user`, `model`, `pack`), 가지 제안의 근거 주장(전제의 근거를 찾는 마디면 그 전제), 승인 여부. 승인 전의 마디는 조사하지 않는다 |
 | `scope` | 조사 범위. 비어 있으면 워크스페이스 전체다 |
 | `size` | 크기 재기 결과 `{"claim_id": …, "ratio": "0.12"}` 또는 `null` |
-| `label` | 질문 글과 근거 주장에서 물려받은 표시. 모델이 만든 마디는 그 걸음 묶음의 표시도 합친다 |
+| `label` | 질문 글과 근거 주장에서 물려받은 표시. 사용자가 쓴 질문 글의 표시는 입력한 때의 전송 모드가 정한다(`external`이면 `public`, `local`이면 `internal`). 모델이 만든 마디는 그 걸음 묶음의 표시도 합친다. 찍어 낸 마디는 질문 글에 대상 이름이 들어가므로 집합 마디, 틀, 그 대상 개체의 표시를 합친다. 자리에서 나온 마디(`origin: pack`)는 지식 묶음의 표시를 합친다. 부모, 조상, 대상 개체(`target`), 계기 문서의 표시는 합치지 않는다. 이들은 묶음에 따로 들어가 각자의 표시로 가려진다. 질문을 고치면 이전 표시와 새 글의 표시를 합친다 |
 | `counters` | 마디 주기 수, 새 주장 없는 연속 주기 수, 연속 걸음 실패 수 |
 | `trigger` | 뿌리 마디만 가진다. `{"type": "question"\|"event"\|"entity"\|"document", "text": …, "doc_id": …}` |
 
@@ -286,7 +318,7 @@ api_key_env = "TELE_DART_KEY"
 | `kind` | `fact`, `match`, `absence`, `calc`, `estimate`, `proposal`, `premise` |
 | `node_id`, `subject`, `item` | 붙은 마디, 대상 개체, 짧은 항목 이름(40자 이하). 없으면 `null`. `item`은 모델이 쓰지 않는다. 표의 칸은 그 행의 `label`, 문장은 모델이 고른 명사 토큰 범위를 코드가 원문에서 자른 글자, 계산은 마디 질문의 명사를 이은 글이다. 손으로 적은 주장은 사용자가 준 글이다 |
 | `period`, `published_date` | 대상 기간. 근거 자료 가운데 가장 늦은 발행일. 저장된 주장을 다시 보일 때 이 날짜를 기준일로 함께 보인다 |
-| `label` | 코드가 계산한다. 근거 문서나 `deps` 가운데 하나라도 `internal`이면 `internal`. 추정과 제안은 그 걸음 묶음의 표시도 합친다(아래 "표시의 전파") |
+| `label` | 코드가 계산한다. 근거 문서나 `deps` 가운데 하나라도 `internal`이면 `internal`. 추정, 제안, 계산은 그 걸음 묶음의 표시도 합치고, 계산과 부재는 마디와 검색어의 표시도 합친다(아래 "표시의 전파") |
 | `assumed` | 가정 포함. 코드가 계산한다(아래 "표시의 전파") |
 | `deps` | 기댄 주장의 번호. 코드가 종류별 필드에서 뽑아 채운다. 자기보다 먼저 적힌 주장만 가리킬 수 있다 |
 | `supersedes` | 대체하는 이전 줄의 `claim_id` |
@@ -364,7 +396,7 @@ api_key_env = "TELE_DART_KEY"
 ```json
 {"text": "A사는 내년에 설비 투자를 줄인다고 들었다", "num": null, "about": "c000031", "given_by": "user"}
 ```
-- 확인하지 않는다. `label`은 `tele.toml`의 `input_label`이다. `about`은 반박하는 주장의 번호 또는 `null`이다.
+- 확인하지 않는다. `label`은 적은 때의 전송 모드가 정한다(`external`이면 `public`, `local`이면 `internal`). `about`이 `internal` 주장을 가리키면 `internal`이다. `about`은 반박하는 주장의 번호 또는 `null`이다.
 - 수치인 전제의 `num`은 사실의 `num`과 같은 필드를 가진다. `src`는 모두 `null`이고 속성은 사용자가 준 값(`--like`로 가리킨 주장의 것, 또는 속성 인자)이다. 주지 않은 속성은 `unknown`이고, 그런 전제는 계산의 입력이 될 수 없다(03의 U28).
 - 전제를 적으면 코드가 그 전제를 `basis_claims`로 가진 `locate` 마디(`origin: user`)를 만들어 근거를 찾게 한다.
 - 같은 내용의 원문을 찾으면 사실을 새로 적고 `marks.jsonl`의 `link`로 잇는다. 전제 줄은 고치지 않는다. 수치 전제와 대상, 항목, 기간, 기준이 같은 수치 사실은 코드가 값을 견줘 `supports`나 `contradicts`로 잇는다. 그 밖에는 사용자가 `tele claim link`로 잇는다(03의 U35).
@@ -374,7 +406,8 @@ api_key_env = "TELE_DART_KEY"
 | 표시 | 규칙 |
 |---|---|
 | `label` | 문서 → 문장과 칸 → 주장 → 관계, 마디, 보고 문장으로 물려받는다. 하나라도 `internal`이면 `internal` |
-| `label`(모델의 글) | 모델이 글을 쓰는 요청(추정, 제안, 마디, 개체)의 `label`은 그 걸음 묶음의 표시(`step.label`)와 근거·`deps`의 표시를 합친 값이다. 사실, 대응, 부재, 계산은 글자를 코드가 자르므로 근거와 `deps`만 본다. 손으로 적은 줄은 묶음이 없다. `tele verify`는 실행 기록의 `step.label`로 다시 계산한다 |
+| `label`(사용자의 글) | 사용자가 입력한 글(계기, 전제, `say`와 `ask`의 글, 손으로 만든 마디의 질문)은 입력한 때의 `mode`가 `external`이면 `public`, `local`이면 `internal`이다. 줄에 적힌 뒤에는 모드를 바꿔도 달라지지 않는다. `NOTES.md`는 항상 `internal`이다 |
+| `label`(모델의 글) | 모델이 글을 쓰는 요청(추정, 제안, 마디, 개체)의 `label`은 그 걸음 묶음의 표시(`step.label`)와 근거·`deps`의 표시를 합친 값이다. 가림 보기로 부른 호출의 `step.label`은 `public`이다. `NOTES.md`를 붙인 호출의 `step.label`은 `internal`이다. 사실과 대응은 글자를 코드가 자르므로 근거와 `deps`만 본다. 계산은 근거와 `deps`에 더해 붙은 마디의 `label`(`item`이 마디 질문에서 온다)과 `step.label`(`expr`의 입력 이름을 모델이 쓴다)을 합친다. 다시 돌린 계산은 대체하는 줄의 표시도 합친다. 부재는 `deps`에 더해 `calls`가 가리키는 호출의 `query_label`(`scope_text`에 검색어 원문이 든다)과 붙은 마디의 `label`을 합친다. `not_separable`의 확인 질문도 그 부재의 표시를 가진다. 손으로 적은 줄은 묶음이 없다. `tele verify`는 실행 기록의 `step.label`, `calls.jsonl`의 `query_label`, 주장을 쓴 시각의 마디 줄로 다시 계산한다 |
 | `assumed` | 계산의 입력에 추정, 사용자 전제, 성격이 `plan`·`outlook`·`report`인 사실, `assumed`인 계산이 하나라도 있으면 `true`. 추정과 제안은 항상 `true`. 사실, 대응, 부재는 `false` |
 | 대체 | 새 줄이 `supersedes`로 들어오면 `deps.py`가 그 주장에 기댄 현재 판을 따라간다. 계산은 입력을 새 판으로 바꿔 다시 돌려 새 줄을 쓴다. 대응, 추정, 제안에는 `review_needed`를 붙인다 |
 | 자료 추가 | 문서가 새로 적재되면 `corpus_rev`가 달라진 부재에 `review_needed`를 붙인다. 새 문서가 정정 자료(`attrs.amends`)이면 고치는 대상 문서의 현재 판 사실 모두에 `review_needed`(`amended`)를 붙인다 |
@@ -428,7 +461,8 @@ api_key_env = "TELE_DART_KEY"
 | `hits`, `results` | 검색어별 결과 건수, 결과의 위치나 수집 후보(상한 50) |
 | `read` | `read` 행동만 가진다: `{"chunks": 3, "chunks_failed": 0, "chunks_skipped": 0, "redo": []}`. `redo`는 실패했거나 건너뛴 조각의 순번이다. 비어 있지 않으면 읽은 것으로 세지 않고 서명도 소진하지 않는다 |
 | `follow` | 뒤따른 걸음의 결과(`ok`, `partial`, `failed`) 또는 `null`. `failed`인 호출은 서명을 소진하지 않는다 |
-| `external`, `query_label`, `approved` | 외부로 나갔는가, 검색어의 표시, 승인(`auto`, `user`, `n/a`) |
+| `external`, `query_label`, `approved` | 외부로 나갔는가, 검색어의 표시, 승인(`auto`, `user`, `n/a`). `query_label`은 워크스페이스 안의 탐색에도 적는다. 모델이 쓴 검색어는 그 걸음의 `step.label`, 코드가 채운 검색어는 재료의 표시를 합친 값이다. `query_label`이 `internal`이거나 전송 모드가 `local`일 때 나간 검색어는 `approved`가 항상 `user`다 |
+| `ok`, `error` | 성공 여부와 오류 글. `error`는 기록에만 남고 모델 호출의 묶음에 넣지 않는다 |
 
 부재 주장은 이 기록의 `call_id`로만 근거를 댄다. 최소 탐색 조건은 넷이다: 서로 다른 검색어가 `min_queries`개 이상이다(명사 집합이 다를 때만 다른 검색어로 센다). 마디 `scope`의 출처마다 탐색이 한 번 이상 있다. 결과가 있던 탐색마다 상위 `min_read_hits`개 구역을 읽은 기록이 있다. 코드가 만든 기준 검색어(마디 질문의 명사, 대상 개체의 이름과 별칭, 지식 묶음의 `section_hints`) 가운데 하나 이상이 탐색에 들어 있다. 지식 묶음은 이 숫자를 올릴 수 있다. 반증 탐색(`purpose: counter`)에도 읽기 조건을 적용한다.
 
@@ -447,11 +481,11 @@ api_key_env = "TELE_DART_KEY"
  "period": "2026Q3", "label": "public", "supersedes": null, "run_id": "r-0001", "at": "…"}
 ```
 
-- 개체 종류: `company`, `business`, `org`, `person`, `market`, `other`. `first_claim`은 없으면 `null`이다. 개체 줄은 `tele add`의 `--entity`, 사용자가 준 대상, `plan`의 새 이름, `resolve` 걸음에서 코드가 규칙(`notes.resolve` → 없으면 추가)으로 만든다. 모델이 낸 이름으로 만든 개체의 `label`은 그 걸음 묶음의 표시다.
+- 개체 종류: `company`, `business`, `org`, `person`, `market`, `other`. `first_claim`은 없으면 `null`이다. 개체 줄은 `tele add`의 `--entity`, 사용자가 준 대상, `plan`의 새 이름, `resolve` 걸음에서 코드가 규칙(`notes.resolve` → 없으면 추가)으로 만든다. 모델이 낸 이름으로 만든 개체의 `label`은 그 걸음 묶음의 표시다. 개체의 `label`은 이름 글자의 표시다. `internal`로 만들어진 개체는 뒤에 `public` 자료에서 같은 이름이 확인되어도 표시를 다시 매기지 않는다(03의 U44).
 - 관계 종류 기본값: `supplies`(공급자 → 고객), `owns`(보유자 → 대상), `affiliate`, `competes`(방향 없음, src < dst 순), `regulates`(기관 → 대상), `operates`(회사 → 사업), `in_market`(회사·사업 → 시장). 그 밖은 `other`로 두고 `type_label`에 이름을 적는다. `type_label`은 근거 사실의 인용에서 코드가 자른 글자다.
 - 관계는 인용을 따로 갖지 않는다. `claims`는 장부의 사실이나 확정된 대응을 1개 이상 가리켜야 한다. `attrs`의 값도 주장을 가리킨다. 가리키지 못하면 쓰지 않는다.
 - 같은 관계가 다른 문서에서 나오면 새 줄을 추가한다. 합치지 않는다.
-- `notes/aliases.json`: `{"별칭": "entity_id"}`. 사용자가 확정한 것과 외부 식별자가 같은 것만 넣는다.
+- `notes/aliases.json`: `{"별칭": {"entity_id": "e000001", "label": "public"}}`. 사용자가 확정한 것과 외부 식별자가 같은 것만 넣는다. 별칭의 `label`은 그 별칭을 준 쪽의 표시다. 사용자가 확정한 별칭은 확정한 때의 전송 모드가 정하고(`external`이면 `public`, `local`이면 `internal`), 외부 식별자로 정한 별칭은 그 별칭이 나온 문서의 표시다. 개체 카드와 기준 검색어에는 별칭마다 이 표시를 가진 항목으로 넣는다.
 
 ## 승인 대기 (pending.jsonl)
 
@@ -460,14 +494,16 @@ api_key_env = "TELE_DART_KEY"
  "label": "public", "node_id": "a0006", "call_id": null, "status": "pending", "run_id": "r-0001", "at": "…"}
 ```
 
-- `kind`: `fetch`(자료 받기), `external_query`(외부로 나갈 검색어. `detail.query`에 원문), `branch`(가지 추가. `detail`에 마디 내용과 근거 주장), `question`(`ask_user`의 질문).
+- `kind`: `fetch`(자료 받기), `external_query`(외부로 나갈 검색어. `detail.query`에 원문. 표시가 `internal`이거나 전송 모드가 `local`이면 권한 수준과 관계없이 올린다), `branch`(가지 추가. `detail`에 마디 내용과 근거 주장), `question`(`ask_user`의 질문).
 - `status`: `pending`, `approved`, `denied`, `done`, `failed`. 상태가 바뀌면 같은 `req_id`로 새 줄을 추가한다. 실행한 뒤에는 `call_id`를 채운다.
+- `tele approve --all`은 `label`이 `internal`인 `external_query`와, 전송 모드가 `local`일 때의 모든 `external_query`를 승인하지 않고 건너뛴다. 이런 요청은 원문을 보고 하나씩 승인한다.
 
 ## 지식 묶음 (packs/<name>.yaml, 선택)
 
 ```yaml
 name: example
 version: 1
+label: public                    # public | internal. 필수. 묶음에 적은 글의 표시
 slots:
   - id: company.customers
     applies_to: company          # 개체 종류
@@ -487,6 +523,7 @@ relation_types: []               # 더할 관계 종류
 absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 있다
 ```
 
+- `label`은 필수이고 기본값이 없다. 없으면 읽을 때 실패한다(03의 U47). 자리의 `question`, `attrs`, `section_hints`는 이 표시를 가진 항목으로 묶음에 들어간다. 자리에서 나온 마디(`origin: pack`)와 `section_hints`가 든 검색어는 이 표시를 합친다. `internal`인 묶음의 자리는 가림 보기에서 뺀다.
 - `slots`는 `plan` 걸음의 입력과 빈자리의 기준으로 쓴다. `attrs`는 `relate` 걸음의 입력이다.
 - `source_priority`는 충돌을 보일 때의 순서에만 쓴다. 충돌의 한쪽을 숨기지 않는다. 묶음이 없으면 발행일 순으로 보인다.
 - 묶음이 없어도 루프는 같은 방식으로 돈다. 묶음에 걸음, 행동, 주장의 종류를 더하는 항목은 없다.
@@ -496,24 +533,29 @@ absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 �
 모델을 부르는 명령은 실행 하나를 연다. 첫 줄은 `run_start`다.
 
 ```json
-{"event": "run_start", "run_id": "r-0001", "root": "a0001", "as_of": "2026-12-05", "permission": "ask", "limits": {…}, "roles": {"agenda": "api-a", "extract": "local-a"}, "prompt_hashes": {"extract": "3f9c1a"}, "resumed_from": null, "at": "…"}
+{"event": "run_start", "run_id": "r-0001", "root": "a0001", "as_of": "2026-12-05", "permission": "ask", "mode": "external", "limits": {…}, "roles": {"agenda": "api-a", "extract": "local-a"}, "prompt_hashes": {"extract": "3f9c1a"}, "resumed_from": null, "at": "…"}
 {"event": "stage", "from": "review", "to": "investigate", "reason": "confirmed", "at": "…"}
-{"event": "step", "step_id": "r-0001:0017", "type": "extract", "role": "extract", "node_id": "a0004", "model": "local-a", "external": false, "prompt_hash": "3f9c1a", "label": "public", "handles": {"L1": "dart-20261114-3f9c1a2b#s0012.u001"}, "messages": […], "output": {…}, "tokens_in": 0, "tokens_out": 0, "seconds": 0.0, "retried": false, "outcome": "ok", "fail_reason": null, "at": "…"}
+{"event": "step", "step_id": "r-0001:0017", "type": "extract", "role": "extract", "node_id": "a0004", "model": "local-a", "external": false, "prompt_hash": "3f9c1a", "label": "public", "mode": "external", "masked": false, "masked_count": 0, "options_blocked": null, "handles": {"L1": "dart-20261114-3f9c1a2b#s0012.u001"}, "messages": […], "output": {…}, "tokens_in": 0, "tokens_out": 0, "seconds": 0.0, "retried": false, "outcome": "ok", "fail_reason": null, "at": "…"}
 {"event": "action", "step_id": "r-0001:0017", "name": "read", "call_id": "k000032", "skipped": null, "at": "…"}
 {"event": "claims", "step_id": "r-0001:0017", "added": ["c000012"], "rejected": 1, "at": "…"}
 {"event": "node", "node_id": "a0004", "from": "open", "to": "answered", "reason": "claims", "at": "…"}
 {"event": "user_op", "op": "premise", "args": {…}, "interpreted_from": null, "at": "…"}
 {"event": "approval", "req_id": "p000003", "decision": "approved", "at": "…"}
+{"event": "mode", "from": "external", "to": "local", "at": "…"}
 {"event": "run_end", "stop_reason": "all_closed", "counts": {"steps": 41, "steps_failed": 2, "claims": 23, "rejected": 5, "nodes_open": 0}, "cost": "0", "seconds": 0.0, "at": "…"}
 ```
 
 | 필드 | 값 |
 |---|---|
+| `run_start.mode` | 실행을 시작할 때의 전송 모드 |
+| `mode` 사건 | 전송 모드가 바뀐 것. `from`, `to`, `at`. 실행 중에 바뀌면 루프가 다음 걸음 경계에서 쓴다. 실행 밖에서 바뀐 것은 다음 실행이 `run_start` 바로 뒤에 쓴다(이전 실행에 마지막으로 적힌 모드와 다를 때) |
+| `step.mode`, `step.masked`, `step.masked_count` | 그 호출 때의 전송 모드, 가림 보기로 불렀는가, 가리거나 뺀 항목의 수. `masked`가 `true`인 줄의 `label`은 `public`이고 `messages`에는 가림 카드만 남는다. `mode`는 그 주기를 시작할 때 읽은 모드다 |
+| `step.options_blocked` | `choose`의 줄만 가진다. 뒤따를 걸음이 표시 검사로 막혀 선택지 목록에서 뺀 수. 그 밖의 걸음은 `null` |
 | `step.outcome` | `ok`, `partial`(일부 항목만 받음), `failed`, `aborted` |
 | `step.fail_reason` | `empty`, `not_json`, `schema`, `bad_handle`, `out_of_list`, `bad_text`(자리표시 밖의 숫자나 근거 없는 이름, 입력 글에 없는 글자), `repeat`, `transport`, `blocked_label`, `external_not_allowed`, `over_budget` |
 | `action.skipped` | `null`, `repeat`, `permission`, `limit`, `precondition` |
 | `run_end.stop_reason` | `all_closed`, `limit_calls`, `limit_fetch`, `limit_cost`, `no_new_claims`, `waiting_user`, `user_stop` |
-| `user_op.interpreted_from` | 자연어로 한 조작이면 입력 글 |
+| `user_op.interpreted_from` | 자연어로 한 조작이면 입력 글. 기록에만 남고 모델 호출의 묶음에 넣지 않는다 |
 
 외부로 나간 모델 호출은 `step.external`이 `true`인 줄로, 외부로 나간 검색어는 `calls.jsonl`의 `external`이 `true`인 줄로 남는다.
 

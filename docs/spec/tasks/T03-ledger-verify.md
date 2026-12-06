@@ -20,7 +20,7 @@
    - `Mark`(02의 `marks.jsonl`)와 `Rejection`(02의 `rejected.jsonl`) 모양을 둔다.
    - 모양이 틀린 요청(없는 필드, 목록 밖의 값, 40자를 넘는 `item`)은 `ValueError`다. 호출한 코드의 오류이고 탈락 기록에 쓰지 않는다.
 2. `store.py`
-   - `append(ws, request, ctx) -> Appended | Rejected`: `verify.check`를 부른다. 통과하면 `deps.fill`로 `deps`, `label`, `assumed`를 채워 `claims.jsonl`에 추가하고, 아니면 `rejected.jsonl`에 `reason`과 `detail`을 붙여 추가한다. `ctx`는 `node_id`, `run_id`, `step_id`, `call_id`, `model`, `prompt_hash`, `bundle_label`(그 걸음 묶음의 표시)이다. 손으로 적은 주장은 이 값이 `null`이다.
+   - `append(ws, request, ctx) -> Appended | Rejected`: `verify.check`를 부른다. 통과하면 `deps.fill`로 `deps`, `label`, `assumed`를 채워 `claims.jsonl`에 추가하고, 아니면 `rejected.jsonl`에 `reason`과 `detail`을 붙여 추가한다. `ctx`는 `node_id`, `run_id`, `step_id`, `call_id`, `model`, `prompt_hash`, `bundle_label`(실제로 보낸 묶음의 표시. 실행 기록의 `step.label`과 같다)이다. 손으로 적은 주장은 이 값이 `null`이다.
    - `claims.jsonl`과 `rejected.jsonl`에 쓰는 코드는 이 함수뿐이다. 주장 요청이 되지 못한 걸음의 탈락 항목(T05의 `dropped`)은 `reject_item(ws, item, reason, ctx)`로 받아 `rejected.jsonl`에 쓴다.
    - `supersedes`가 있으면 대상이 실재하고 현재 판이며 같은 종류여야 한다. 추가한 뒤 `deps.on_supersede`를 부른다.
    - 읽기: `load(ws)`, `get(ws, claim_id)`, `current(ws)`, `is_current(ws, claim_id)`, `by_node(ws, node_id)`, `rejected(ws)`.
@@ -35,7 +35,7 @@
      4. `loc`이 수치 토큰이거나 값이 있는 칸이면 수치인 사실이다. `num.raw`와 `num.value`를 원문에서 채우고, 요청에 값이 있으면 같아야 한다(`value_mismatch`). 속성(`unit`, `scale`, `currency`, `basis`, `period`, `restated`)은 `unknown`, `src`는 `null`로 둔다. 속성 확인은 T09다.
      5. `speaker`와 `nature`가 있다(`required_empty`).
    - 사실의 `published_date`와 `label`은 문서 정보에서 가져온다. `period`는 요청에 없으면 문서의 `period`다.
-   - **사용자 전제**: `text`가 비어 있지 않다(`required_empty`). `about`이 있으면 실재한다(`ref_missing`). 내용은 확인하지 않는다. `label`은 `input_label`이다.
+   - **사용자 전제**: `text`가 비어 있지 않다(`required_empty`). `about`이 있으면 실재한다(`ref_missing`). 내용은 확인하지 않는다. `label`은 적은 때의 전송 모드가 정한다(`labels.for_input(mode)`).
    - **추정**: `based_on`이 1개 이상이고 모두 실재하며(`ref_missing`) 현재 판이다(`ref_not_current`). `premises`, `target_time`, `falsifier`, `counter.calls`가 비어 있지 않고 `value`는 `num`, `low`·`high`, `label` 가운데 하나만 찼다(`required_empty`). `premises`의 주장 번호와 `counter.calls`의 호출 번호(`log/calls.jsonl`, `purpose`가 `counter`)가 실재한다(`ref_missing`). `like`가 있으면 현재 판의 수치 주장이어야 하고, `unit`, `scale`, `currency`, `basis`는 코드가 그 주장에서 복사한다. 없으면 넷 모두 `unknown`이다. `target_time`은 02의 기간 형식이어야 한다(`required_empty`).
    - **제안**: `based_on`이 1개 이상이고 모두 추정이며 실재한다(`ref_missing`). 현재 판이고 `rejected` 표시가 없다(`ref_not_current`). `counter.calls`가 비어 있지 않고 실재한다(`required_empty`, `ref_missing`). `unverified` 필드가 있다(빈 목록은 받는다).
    - **대응, 계산, 부재**: 모양은 `schema.py`가 받지만 확인이 아직 없다. `check`는 `NotImplementedError`를 내고 `append`는 두 파일 어디에도 쓰지 않는다. 확인은 T09(계산), T10(대응, 부재)에서 채운다.
@@ -43,11 +43,11 @@
 4. `deps.py`
    - `fill(ws, filled) -> (deps, label, assumed)`.
    - `deps`는 종류별 필드에서 뽑는다: 대응은 `left`, `right`. 부재는 `structural_basis`. 계산은 `inputs`의 값과 `test.threshold`. 추정은 `based_on`, `premises`의 주장 번호, `counter.claims`, `like`. 제안은 `based_on`, `counter.claims`. 사실과 사용자 전제는 빈 목록이다.
-   - `label`은 근거 문서의 표시와 `deps`의 표시를 `labels.merge`로 합친다. 추정과 제안은 `ctx.bundle_label`도 합친다(02의 "표시의 전파"). 손으로 적은 줄은 `bundle_label`이 없다. `assumed`는 02의 "표시의 전파" 표대로 계산한다.
+   - `label`은 근거 문서의 표시와 `deps`의 표시를 `labels.merge`로 합친다. 추정, 제안, 계산은 `ctx.bundle_label`도 합친다. 계산과 부재는 붙은 마디의 `label`을, 부재는 `calls`가 가리키는 호출의 `query_label`도 합친다(02의 "표시의 전파"). 손으로 적은 줄은 `bundle_label`이 없다. 마디와 호출 기록은 파일에서 읽는다(`ledger`는 `agenda`를 불러오지 않는다). `assumed`는 02의 "표시의 전파" 표대로 계산한다.
    - `published_date`는 근거 문서와 `deps` 가운데 가장 늦은 날짜다. 근거가 없는 사용자 전제는 `null`이다.
    - `dependents(ws, claim_id) -> list`: 그 주장에 기댄 현재 판을 사슬 끝까지 따라간다. `tree(ws, claim_id)`: 기댄 주장을 아래로 펼친다.
    - `on_supersede(ws, old_id, new_id)`: `dependents(old_id)`의 대응, 추정, 제안에 `review_needed`(`reason: superseded`, `cause: old_id`)를 붙인다. 계산을 다시 돌리는 처리는 T09에서 더한다.
-   - `recompute_flags(ws, claim) -> (label, assumed)`: 저장된 값을 보지 않고 사슬에서 다시 계산한다. 추정과 제안은 `step_id`가 가리키는 실행 기록의 `step.label`을 함께 본다.
+   - `recompute_flags(ws, claim) -> (label, assumed)`: 저장된 값을 보지 않고 사슬에서 다시 계산한다. 추정, 제안, 계산은 `step_id`가 가리키는 실행 기록의 `step.label`을, 계산과 부재는 주장을 쓴 시각의 마디 줄의 `label`을, 부재는 `calls.jsonl`의 `query_label`을 함께 본다.
 5. `ops/claims.py`와 명령
    - `tele claim add --loc <위치> --speaker <값> --nature <값> [--node --item --subject --period --supersedes <주장>]`: 사실 요청을 만들어 `append`에 넘긴다. 통과하면 주장 번호와 잘린 인용을, 탈락하면 사유와 `detail`을 내고 종료 코드 1로 끝난다.
    - `tele claim <주장> [--tree]`: 종류, 인용과 위치, 발행일, 표시, 가정 포함, 붙은 표시 줄, 현재 판 여부와 대체한 줄을 낸다. `--tree`는 기댄 주장의 사슬을 끝까지 펼친다. 사실 옆에는 항상 인용을 함께 낸다.

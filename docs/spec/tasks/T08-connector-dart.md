@@ -47,15 +47,16 @@ OpenDART에서 공시 목록, 원문, 재무제표 수치를 찾아 받아 02의
 
 8. `find_source(connector, entity, period, queries)`
    - `loop.policy`는 등록된 연결 장치마다 `can_find(개체, scope)`를 물어 참인 것만 선택지로 낸다. `loop/`와 `ops/`에 연결 장치의 이름이나 식별자 형식을 쓰지 않는다.
-   - 밖으로 나가는 인자의 표시는 그 인자를 낸 묶음의 표시다. `llm.gate.check_label`을 그대로 쓴다. `internal`이면 권한 수준과 관계없이 `pending.jsonl`에 `external_query`를 올린다. `detail.query`에는 나갈 인자를 원문 그대로 적는다.
-   - `public`이면 `collect` 이상에서 바로 실행하고, `ask`에서는 `external_query`를 올린다.
+   - 밖으로 나가는 인자의 표시는 그 인자를 낸 묶음의 표시다. `llm.gate.check_label`을 그대로 쓴다. `internal`이면 권한 수준과 관계없이 `pending.jsonl`에 `external_query`를 올린다. `detail.query`에는 나갈 인자를 원문 그대로 적는다. 전송 모드가 `local`이면 표시가 `public`이어도 같은 길로 간다. 코드가 채운 인자(기준 검색어, 개체의 이름과 식별자)의 표시는 그 재료의 표시를 합친 값이다. 재료는 마디 질문(마디의 `label`), 개체 이름(개체의 `label`), 별칭(별칭마다 `aliases.json`의 `label`), 지식 묶음의 `section_hints`(묶음의 `label`)다.
+   - 모드는 `ctx.mode`를 쓴다. 다만 승인 없이 내보내기 직전에 `tele.toml`의 `mode`를 한 번 더 읽고, `local`이면 내보내지 않고 `external_query`로 올린다(01의 "마디 주기").
+   - `external` 모드에서 `public`이면 `collect` 이상에서 바로 실행하고, `ask`에서는 `external_query`를 올린다.
    - 결과 후보는 `calls.jsonl`의 `results`에 남고, 다음 묶음에서 `F1`… 번호로 선택지에 오른다. 이미 적재한 후보는 선택지에서 뺀다.
 9. `fetch(후보)`
    - `collect` 이상이면 한도 안에서 바로 받는다. `ask`면 `pending.jsonl`에 `fetch`를 올린다(`detail`에 연결 장치, 제목, `ref`, 대상).
    - 받은 뒤 적재하고, 문서마다 `ledger.conflict.compare_new_doc(ws, doc_id)`를 부른다. 이 작업은 빈 알림을 돌려주는 자리만 만들고 내용은 T10에서 채운다. `actions`는 `ops`를 불러오지 않는다. 여기서는 적재 요약(문서, 구역 수, 표 수, `after_as_of`)만 돌려준다.
    - 적재한 문서의 대상은 `notes.resolve.ensure`로 개체에 잇는다(식별자는 `codes.corp_code`).
    - sha256이 같은 원본은 다시 적재하지 않고 기존 `doc_id`를 돌려준다. 수집 건수로 세지 않는다.
-10. 승인 대기에 올린 마디는 `hold`(`pending`)로 두고 루프는 다른 마디로 간다. 승인되면 다음 걸음 경계에서 실행하고 같은 `req_id`로 `done` 또는 `failed`와 `call_id`를 추가한 뒤 마디를 다시 연다. 거절되면 `denied`를 추가하고 마디를 다시 열되 그 서명은 다시 내지 않는다.
+10. 승인 대기에 올린 마디는 `hold`(`pending`)로 두고 루프는 다른 마디로 간다. 승인되면 다음 걸음 경계에서 실행하고 같은 `req_id`로 `done` 또는 `failed`와 `call_id`를 추가한 뒤 마디를 다시 연다. 거절되면 `denied`를 추가하고 마디를 다시 열되 그 서명은 다시 내지 않는다. `tele approve --all`은 `label`이 `internal`인 `external_query`와, 전송 모드가 `local`일 때의 모든 `external_query`를 건너뛰고 건너뛴 수와 요청 번호를 알린다. 이런 요청은 `tele approve <요청>`으로 원문을 보고 하나씩 승인한다.
 11. 수집 건수는 접수번호 하나, 재무제표 응답 하나를 1건으로 센다. `max_fetch`에 닿으면 두 행동을 선택지에서 빼고, 실행은 01의 `limit_fetch` 조건을 따른다.
 12. 실행한 호출은 `calls.jsonl`에 `external: true`, `query_label`, `approved`(`auto` 또는 `user`)와 함께 한 줄씩 남는다. 실패한 호출도 `ok: false`와 키가 지워진 `error`로 남는다.
 
@@ -89,7 +90,9 @@ TELE_DART_KEY=<키> .venv/bin/tele fetch <접수번호>     # 손으로 확인. 
 - 정정 공시: 원본이 하나 있으면 `attrs.amends`가 채워지고, 없거나 둘이면 `null`.
 - 재무제표 수치: 표 구역, 행, 열이 생기고 `tele show`로 칸과 표 설명 문장을 다시 볼 수 있음. `raw/`의 파일이 응답 바이트와 같고 그 sha256이 `meta.json`과 같음. 연결과 별도 응답이 문서 둘이 되고 수집 건수는 1건임.
 - 권한: `ask`에서 `fetch`가 대기로 가고 마디가 `hold`가 됨. 승인 뒤 실행되고 `done`과 `call_id`가 붙음. 거절 뒤 같은 서명이 다시 나오지 않음. `collect`에서 한도 안에서 바로 실행됨.
-- 표시: `internal` 묶음에서 나온 인자는 `collect`와 `auto`에서도 `external_query`로 가고 `detail.query`에 원문이 보임.
+- 표시: `internal` 묶음에서 나온 인자는 `collect`와 `auto`에서도 `external_query`로 가고 `detail.query`에 원문이 보임. `local` 모드에서는 `public` 인자도 `auto`에서 `external_query`로 감. `internal` 문서에 심은 표지 문자열이 승인 없이 나간 호출의 인자 어디에도 없음(가짜 전송이 받은 요청으로 확인). `internal` 별칭이 든 기준 검색어와 `internal` 지식 묶음의 `section_hints`가 든 검색어는 `auto`에서도 `external_query`로 감.
+- 모드를 오간 뒤: `local`에서 입력한 계기와 내부 자료로 만든 마디에서 `external`로 돌아온 뒤, 코드가 채운 기준 검색어와 `default_choice`의 검색어가 `auto`에서도 `external_query`로 감. 가림 보기 `choose`가 고른 `find_source`에서 가짜 전송이 받은 인자에 표지 문자열과 `local`에서 입력한 글이 없음. 모드를 `external` → `local` → `external`로 오간 뒤에도 같음.
+- 걸음 도중의 전환: `ctx.mode`가 `external`이어도 `tele.toml`이 `local`로 바뀌어 있으면 `public` 인자가 나가지 않고 `external_query`로 감. `approve --all`이 `internal` 표시의 `external_query`를 건너뛰고 수를 알리며, `local` 모드에서는 모든 `external_query`를 건너뜀.
 - 한도: `max_fetch`에 닿으면 선택지에서 빠지고 실행이 `limit_fetch`로 끝난 뒤에도 보고가 만들어짐.
 - 기준 시점: `after_as_of` 문서의 위치로 사실을 적으면 `rejected.jsonl`에 `after_as_of`로 남음.
 - 키: 워크스페이스의 모든 파일과 예외 글에 키 값이 없음(전송 실패 포함). 환경 변수가 없으면 접속 시도가 없음.

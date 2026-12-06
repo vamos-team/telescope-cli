@@ -48,8 +48,9 @@
    - 마디 `scope.sources`가 비어 있으면 출처 제한 없는 탐색 한 번으로 둘째 조건을 채운다.
    - 결과가 `min_read_hits`보다 적은 탐색은 결과 전부를 읽어야 한다. `redo`가 남은 읽기는 세지 않는다(T06의 `reads_done`).
    - 조건의 숫자는 인자로 받는다. 지식 묶음의 값은 T12가 넘긴다.
-10. `record_absence` 행동: 그 마디의 호출 기록에서 요청을 조립한다. 모델은 `kind`와 `refs`만 낸다. 조건 미달이면 `rejected.jsonl`에 `min_search_unmet`으로 남기고, 모자란 탐색(검색어 수, 출처, 읽지 않은 구역)을 다음 `choose` 묶음의 거부 사유에 넣는다. 서명에는 근거가 되는 호출 번호의 집합을 넣어, 탐색이 늘어난 뒤에는 다시 고를 수 있게 한다.
-11. `absence.scope_text(ws, calls) -> str`: 코드가 고정된 틀로 쓴다. 담는 것은 문서 수, 출처, 검색어 수와 검색어, 결과 건수, 읽은 구역 수, 읽지 못한 구역 수, 기간이다. 같은 호출 목록에서는 항상 같은 글이 나온다. "없다"는 말을 쓰지 않는다.
+   - `baseline_queries`는 검색어마다 표시를 함께 돌려준다. 마디 질문의 명사는 마디의 `label`, 개체 이름은 개체의 `label`, 별칭은 별칭의 `label`, `hints`는 넘겨받은 표시(지식 묶음의 `label`)다.
+10. `record_absence` 행동: 그 마디의 호출 기록에서 요청을 조립한다. 모델은 `kind`와 `refs`만 낸다. 조건 미달이면 `rejected.jsonl`에 `min_search_unmet`으로 남기고, 모자란 탐색(검색어 수, 출처, 읽지 않은 구역)을 다음 `choose` 묶음의 거부 사유에 넣는다. 서명에는 근거가 되는 호출 번호의 집합을 넣어, 탐색이 늘어난 뒤에는 다시 고를 수 있게 한다. 거부 사유(`note`)의 표시는 거기 든 검색어의 `query_label`, 구역의 문서 표시, 마디의 `label`을 합친 값이다.
+11. `absence.scope_text(ws, calls) -> str`: 코드가 고정된 틀로 쓴다. 담는 것은 문서 수, 출처, 검색어 수와 검색어, 결과 건수, 읽은 구역 수, 읽지 못한 구역 수, 기간이다. 같은 호출 목록에서는 항상 같은 글이 나온다. "없다"는 말을 쓰지 않는다. 검색어 원문이 들어가므로 부재 주장의 `label`에는 `calls`의 `query_label`과 그 마디의 `label`이 합쳐진다(02의 "표시의 전파". 합치는 코드는 T03의 `deps.fill`이다). 12의 확인 질문도 같은 표시를 가진다. `match`의 `build`는 가림 카드를 넘기지 않는다. `internal` 항목이 든 묶음은 `internal_model`로 가거나 걸음 실패(`blocked_label`)다.
 12. `not_separable`은 최소 탐색 조건에 더해 `refs`에 현재 판 사실이 1개 이상 있어야 하고, 그 사실은 마디 범위 안 문서의 것이어야 한다. 코드는 그 사실이 합산 구조를 뜻하는지는 확인하지 못한다. 그래서 주장을 적은 뒤 구조 근거의 인용을 담은 `question`을 대기열에 올리고 마디를 `hold`(`ask_user`)로 둔다. 사용자가 `tele accept <부재>`를 한 뒤에만 `agenda.close`가 그 부재로 마디를 닫는다(`# 미정: U36`). `accepted`와 `rejected` 표시의 대상에 `not_separable`인 부재를 더한다. 보고는 구조 근거의 인용을 함께 보인다.
 13. 마디가 `idle_node`에 닿으면 `loop.machine`이 `kind: not_found`로 부재를 한 번 시도한다. 통과하면 마디는 `not_found`, 아니면 01대로 `limit`이다.
 14. `counter` 탐색, 그 선택지, `draft_estimate`의 전제 조건, `counter.scope_text`는 T06의 것을 그대로 쓴다. 이 작업은 `counter` 탐색을 부재의 검색어 수에서 빼는 것만 더한다.
@@ -109,6 +110,8 @@
 
 - 대응: 금액·기간이 맞는 유일한 후보의 확정. 같은 항목의 기간 간 대응(금액은 다르고 이름이 같음)과 수치가 아닌 항목의 대응을 하나씩 둔다. `match` 걸음 실패 뒤 같은 `try_match`를 한 번 더 고를 수 있음. 통과 후보가 둘이면 `ambiguous`이고 `match` 마디가 닫히지 않음. 모델이 탈락 후보를 고르면 `ambiguous_match`로 탈락. 배수가 다른 금액의 일치. `unknown` 속성의 `na`. 입력 사실이 대체되면 대응에 재검토 표시.
 - 부재: 검색어 하나, 조사만 다른 검색어 둘, 기준 검색어가 하나도 없는 탐색, 출처 하나 누락, 읽지 않은 상위 구역, 실패한 읽기 각각이 `min_search_unmet`이고 모자란 것이 다음 묶음에 들어감. `not_separable`은 받아들이기 전에는 마디를 닫지 않고 질문이 대기열에 오르며, `tele accept` 뒤에 `not_found`로 닫힘. 조건을 채우면 `scope_text`가 호출 기록과 숫자까지 같음. 구조 근거 없는 `not_separable` 거부. 문서 추가 뒤 `corpus_changed`. `tele verify`가 호출을 가리키지 못하는 부재를 잡음.
+- 표시: `internal` 검색어(`query_label`)로 찾은 부재는 근거 문서가 모두 `public`이어도 `internal`이고, `internal` 질문의 마디에 붙은 부재도 `internal`임. `tele verify`가 `calls.jsonl`의 `query_label`로 다시 계산해 맞음. 그 부재의 `scope_text`와 모자란 탐색의 거부 사유가 `external` 모드의 `choose`에서 외부 별칭이 받은 내용에 없음.
+- 전송 모드(나간 내용을 모으는 가짜 어댑터): `external` 모드에서 `internal` 항목이 든 `match`의 묶음은 외부 어댑터를 부르지 않고 `internal_model`로 가며, 없으면 `blocked_label`임. `local` 모드에서 외부 어댑터가 불리지 않음. 표지 문자열이 외부 별칭이 받은 내용에 없음.
 - 반증: `counter` 탐색 없이는 `draft_estimate`가 선택지에 없음. `counter` 탐색은 부재의 검색어 수에 들지 않음.
 - 충돌: 네 `relation` 각각과, 값이 같을 때·속성이 `unknown`일 때의 무기록. 정정이 이전 사실을 대체하고 기댄 계산이 새 판으로 나옴. 정정 뒤 `claims.jsonl`의 기존 줄이 바이트 단위로 그대로이고 새 사실은 한 줄뿐임. 정정 문서 적재 뒤 옛 문서의 사실(다시 뽑히지 않은 것)에 `amended` 재검토가 붙고 그 사실을 가리킨 문장이 보고에서 빠짐. 이전 기간의 사실과 이후 기간의 부재가 `changes`로 이어짐. 수치가 아닌 사실 둘은 값이 달라도 무기록.
 - 전제: `tele premise` 뒤 근거 찾기 마디가 생김. 같은 항목의 수치 사실이 붙으면 값에 따라 `supports`와 `contradicts`. 수치가 아닌 사실은 후보로만 보이고 `tele claim link` 뒤에 이어짐. `--about`의 차이 출력.

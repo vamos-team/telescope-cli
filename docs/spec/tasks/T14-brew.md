@@ -40,7 +40,7 @@ brew formula 하나로 `tele`를 설치할 수 있게 한다. 설치한 실행 �
 6. `README.md`
    - 설치: formula 파일로 설치하는 방법, 소스에서 설치하는 방법(가상 환경, `pip install -e ".[dev]"`).
    - 첫 실행 순서: `tele init` → 사용자 설정에 모델 별칭 등록 → `tele new <폴더>` → `tele add` 또는 `tele fetch` → `tele ask` → `tele run` → `tele report` → `tele export`.
-   - 외부 전송(`allow_external`, `label`, `input_label`)과 권한 수준을 각각 세 줄 이내로 적는다. 자세한 것은 `docs/spec/`을 가리킨다.
+   - 외부 전송(`allow_external`, `label`, 전송 모드 `mode`와 `tele switch`)과 권한 수준을 각각 세 줄 이내로 적는다. 자세한 것은 `docs/spec/`을 가리킨다.
    - 예시의 회사, 수치, 주소는 지어낸 것만 쓴다. 키의 값은 적지 않는다.
    - README의 수정은 같은 브랜치에서 `docs` 타입 커밋으로 따로 올린다.
 

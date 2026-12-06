@@ -9,9 +9,9 @@
 - `src/telescope_cli/loop/machine.py`, `limits.py`, `permissions.py`
 - `src/telescope_cli/report/build.py`, `render.py`, `report/check.py`(T06의 `check_text`에 `check_sentence`를 더한다)
 - `src/telescope_cli/ops/session.py`(T01의 것에 더한다)
-- `cli.py`에 `ask`, `run`, `stop`, `status`, `pending`, `approve`, `deny`, `level`, `report` 명령
-- `runlog.py`에 `action`, `claims`, `node`, `user_op`, `approval` 사건 쓰기
-- `tests/fixtures/loop/`(지어낸 내부 자료 XML, 공시 XML, 고친 `tele.toml`, FakeLLM 대본)
+- `cli.py`에 `ask`, `run`, `stop`, `status`, `switch`, `pending`, `approve`, `deny`, `level`, `report` 명령
+- `runlog.py`에 `action`, `claims`, `node`, `user_op`, `approval`, `mode` 사건 쓰기
+- `tests/fixtures/loop/`(지어낸 내부 자료 XML, 공시 XML, 고친 `tele.toml`, FakeLLM 대본. 내부 자료에는 본문, 제목, 수치, 거기에만 나오는 이름, 파일 이름에 표지 문자열을 심는다)
 - `tests/test_loop_machine.py`, `test_loop_limits.py`, `test_loop_permissions.py`, `test_report_build.py`, `test_report_check.py`, `test_report_render.py`, `test_ops_session.py`
 
 ## 요구 사항
@@ -28,12 +28,15 @@
    - `synthesize`: 잎에서 위로 마디마다 `synthesize` 걸음을 돌리고 8~10의 보고를 만든다. 모델 호출 한도에 닿은 뒤와 걸음이 실패한 마디에서는 모델을 부르지 않고 틀 문장만 쓴다.
 2. 마디 주기는 01의 "마디 주기" 표의 순서다: `agenda.priority` → `policy.options` → `choose` → `actions.registry.execute` → 뒤따를 걸음 → `ledger.store.append` → `agenda.close`.
    - `choose`가 실패하면 실패를 기록하고 `policy.default_choice`를 쓴다. `None`이면 행동 없이 걸음을 끝낸다.
-   - 걸음이 `blocked_label`이나 `external_not_allowed`로 실패하면 기본 선택으로 넘어가지 않고 마디를 `limit`(`blocked_label`)로 둔다.
+   - 표시 검사로 막힌 걸음은 01의 "멈춤 조건" 표대로 다룬다. `choose`가 `blocked_label`로 막히면(대상 마디가 `internal`이고 `internal_model`이 없음) 모델 없이 `policy.default_choice`를 쓴다. `agenda` 단계의 `plan`이 같은 사유로 막히면 그 마디를 잎으로 둔다. 뒤따른 걸음이 `blocked_label`로 실패하면 그 서명을 소진한 것으로 보고 다음 주기로 간다. `policy.options`가 표시 검사로 뺐거나 막힌 선택지가 있고 남은 선택지가 없을 때만 마디를 `limit`(`blocked_label`)로 둔다. `policy.options`가 뺀 수는 `choose`의 `step` 줄에 `options_blocked`로 남긴다.
+   - `external_not_allowed`로 막힌 걸음(걸음 도중 `local`로 바뀜)은 서명과 `failures`에 세지 않고 다음 걸음 경계에서 다시 돈다.
    - 닫는 조건은 마디 주기마다 확인한다. 닫는 것은 조건을 채웠고, `propose_close`가 왔거나 그 마디에 읽지 않은 탐색 결과의 `read` 선택지가 남지 않았을 때다(01의 "닫는 시점"). 잎이 아닌 마디는 자식이 모두 열림이 아니게 되면 닫는다.
    - 모델 호출 한도는 호출마다 호출 직전에 본다. 행동 중간에 닿으면 남은 조각을 `chunks_skipped`와 `redo`에 적고 그 주기를 끝낸다.
    - 승인이 필요한 행동은 실행하지 않고 대기열에 올린 뒤 마디를 `hold`(`pending`)로 두고 다음 마디로 간다.
    - T05의 `dropped` 항목은 사유와 함께 `ledger.store.reject_item`으로 넘긴다. 다른 길로 `rejected.jsonl`에 쓰지 않는다.
-   - 걸음이 낸 요청에는 그 묶음의 표시를 `ctx.bundle_label`로 넘긴다. 마디 요청과 개체 요청의 `label`에도 합친다.
+   - 걸음이 낸 요청에는 실제로 보낸 묶음의 표시(`record.label`)를 `ctx.bundle_label`로 넘긴다. 마디 요청과 개체 요청의 `label`에도 합친다.
+   - 전송 모드는 걸음 경계마다 `tele.toml`에서 다시 읽어 `ctx.mode`에 둔다. 직전 걸음 때와 다르면 `mode` 사건(`from`, `to`, `at`)을 쓰고 다음 걸음부터 적용한다. 한 주기의 묶음 조립, 표시 계산, `gate.route`는 모두 `ctx.mode`를 쓰고 파일을 다시 읽지 않는다. 모드를 읽어 정하는 곳은 여기와 실행 밖 조작(`ops.session`의 `ask`, `say`)뿐이다. `local`로 바뀐 것을 걸음 도중에 막는 읽기는 `gate.send`(T05)와 `actions.source`(T08)에만 있다. 실행을 시작할 때 이전 실행에 마지막으로 적힌 모드와 다르면 `run_start` 바로 뒤에 `mode` 사건을 쓴다(`# 미정: U42`).
+   - `choose`가 실패해 `policy.default_choice`를 쓸 때, 코드가 마디 질문에서 만든 검색어의 표시는 그 마디의 `label`이다.
 3. 원자적 기록: 걸음 하나의 결과는 확인이 모두 끝날 때까지 메모리에만 둔다. 쓰는 순서는 `calls.jsonl` → 장부 → `agenda.jsonl` → `pending.jsonl` → 실행 기록(`step`, `action`, `claims`, `node`)으로 고정한다. 중단된 걸음은 `outcome: aborted`인 `step` 사건만 남긴다. 재개할 때 `step` 사건이 없는 `step_id`의 줄을 찾으면 `aborted`로 적고 그 걸음을 다시 돌리지 않는다.
 4. 계수기와 멈춤
    - 마디의 `counters`는 마디 주기마다 새 줄로 올린다. `node_steps`는 주기의 수이고 `max_model_calls`는 재시도를 포함한 호출 수다. 새 주장이 하나라도 들어가면 `idle`을 0으로 돌린다. 걸음 실패는 `failures`를 올리고 성공하면 0으로 돌린다.
@@ -61,10 +64,13 @@
    - `reports/<report_id>.json`을 02의 모양으로 새 번호에 쓴다. 이전 보고 파일은 고치지 않는다.
 10. `report/render.py`: `to_terminal(report)`와 `to_json(report)`. 터미널 출력은 문장 끝에 주장 번호와 종류 표시를, 사실 아래에 인용 줄과 발행일을 보인다. 답하지 못한 질문과 집계, 기준 시점을 끝에 붙인다. Markdown은 T13이다.
 11. `ops/session.py`와 명령. 명령은 함수와 일대일이고 `cli.py`에는 로직을 두지 않는다.
-    - `tele ask "<글>" [--file F] [--kind K] [--trigger T] [--yes]`: `--file`은 먼저 적재한다(T02). 이미 아는 것과 아젠다 초안을 보인다. `--yes`면 조사와 보고까지 간다.
+    - `tele ask "<글>" [--file F --label public|internal] [--kind K] [--trigger T] [--yes]`: `--file`은 먼저 적재한다(T02). `--file`이 있으면 `--label`이 필수이고, 없으면 적재하지 않고 실패한다. 파일의 표시를 전송 모드로 정하지 않는다. 뿌리 마디의 `label`은 계기 글의 표시이고 계기 문서의 표시는 합치지 않는다(`# 미정: U48`). 계기 문서는 묶음에 문서 카드로 따로 들어간다. 이미 아는 것과 아젠다 초안을 보인다. `--yes`면 조사와 보고까지 간다.
     - `tele run [--node A] [--steps N]`: `review`에서는 확정으로 보고 조사한다. `paused`에서는 파일을 접어 이어 간다. `--steps`는 이번 실행의 걸음 수 상한이다.
-    - `tele stop`, `tele status`(단계, 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인 수), `tele pending`, `tele approve <요청|--all>`, `tele deny <요청>`, `tele level <수준>`(`tele.toml`의 `permission`을 고친다), `tele report [--node A]`(어느 단계에서든 현재 상태로 종합한다).
-    - 조사 중에는 걸음마다 한 줄(마디, 행동, 추가된 주장 수, 탈락 수)을 낸다. 모든 명령은 `--json`을 받는다.
+    - `tele switch [external|local]`(`ops.session.switch`): 인자가 없으면 현재 모드, 이후 입력 글의 표시, 호출이 가는 별칭을 보인다. 인자가 있으면 검사한 뒤 `tele.toml`의 `mode`만 고친다. `allow_external = false`에서 `external`은 거부한다. `internal_model`이 없거나 그 별칭이 외부 전송이면 `local`은 거부한다. 거부는 이유와 고칠 설정 이름을 밝히고 아무것도 바꾸지 않는다. 같은 모드로 바꾸면 아무것도 쓰지 않는다. 조사가 돌고 있어도 받을 수 있고, 루프가 다음 걸음 경계에서 반영한다. `user_op` 사건은 다른 조작과 같이 남는다. `internal_model`이 없고 `internal` 문서가 있으면 `switch`, `status`, 조사를 시작할 때의 첫 진행 줄이 "내부 자료는 읽지 않는다"는 경고 한 줄을 낸다.
+    - `tele ask`의 계기 글과 손으로 만든 줄의 표시는 그 명령을 받은 때의 모드로 정한다(`labels.for_input`). 명령 하나는 모드를 한 번만 읽는다.
+    - `tele approve --all`은 `external_query`를 원문 없이 한꺼번에 승인하지 않는다. 건너뛰는 규칙과 알림은 T08이 더한다.
+    - `tele stop`, `tele status`(현재 전송 모드, 단계, 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인 수), `tele pending`, `tele approve <요청|--all>`, `tele deny <요청>`, `tele level <수준>`(`tele.toml`의 `permission`을 고친다), `tele report [--node A]`(어느 단계에서든 현재 상태로 종합한다).
+    - 조사 중에는 걸음마다 한 줄(전송 모드, 마디, 행동, 추가된 주장 수, 탈락 수)을 낸다. 가림 보기로 부른 걸음은 그 줄에 가린 수를 함께 낸다. 모든 명령은 `--json`을 받는다.
 
 ## 하지 않을 것
 
@@ -99,8 +105,10 @@ tele run && tele report
 - 아젠다: `--kind`가 없는 뿌리가 `locate`, `--file`이 있으면 `trigger.type`이 `document`, 뿌리의 `plan` 실패 뒤 잎 하나로 조사, 집합 마디에서 `plan`이 한 번만 불리고 찍어 낸 마디에는 불리지 않음, `agenda` 단계에서 호출 한도에 닿으면 `review`로 감.
 - 닫기: 조건을 채웠어도 읽지 않은 탐색 결과가 남았으면 열려 있고 `propose_close` 뒤에 닫힘. 대상이 다른 사실 하나로는 닫히지 않음.
 - 재개: `--steps`로 멈춘 뒤 새 프로세스에서 이어 가도 같은 서명의 행동을 다시 실행하지 않는다. `.stop`으로 멈춤, 죽은 프로세스의 `.run` 치우기, 중단된 걸음이 부분 결과를 남기지 않음.
-- 멈춤: `node_steps`, `no_new_claims`, `step_failures`, `no_options`, `blocked_label`, `limit_calls`, `waiting_user` 각각의 상태와 이유. 한도로 멈춘 뒤에도 보고가 나오고 모델은 더 불리지 않음. 긴 구역을 읽는 중에 호출 한도에 닿으면 남은 조각이 `chunks_skipped`로 남음. 마디마다 `ask_user`를 고르는 대본에서도 질문은 마디당 1건, 실행당 `max_questions`건을 넘지 않고 다른 마디는 계속 조사됨.
+- 멈춤: `node_steps`, `no_new_claims`, `step_failures`, `no_options`, `blocked_label`, `limit_calls`, `waiting_user` 각각의 상태와 이유. `internal_model`이 없을 때 `internal` 구역의 읽기가 막혀도 `public` 구역의 선택지가 남아 있으면 마디가 계속 조사되고, 남은 선택지가 없을 때만 `blocked_label`임. `options_blocked`가 `step` 줄에 남고 경고 한 줄이 나옴. 한도로 멈춘 뒤에도 보고가 나오고 모델은 더 불리지 않음. 긴 구역을 읽는 중에 호출 한도에 닿으면 남은 조각이 `chunks_skipped`로 남음. 마디마다 `ask_user`를 고르는 대본에서도 질문은 마디당 1건, 실행당 `max_questions`건을 넘지 않고 다른 마디는 계속 조사됨.
 - 권한: 수준 `ask`에서 가지 제안이 대기열로 가고 다른 마디는 계속 조사됨, 승인 뒤 그 마디가 조사됨, 거절하면 `hold`로 남음.
 - 고장 모델 5종(스키마 위반, 없는 번호, 목록 밖 행동, 같은 행동 반복, 빈 응답)을 모든 걸음에 끼워도 실행이 `run_end`와 정해진 `stop_reason`으로 끝남. `claims.jsonl`에는 `tele verify`를 통과하는 줄만 있고, 실패와 탈락의 수가 보고의 `counts`와 맞음.
 - 보고: 아젠다의 모든 마디가 상태와 함께 나옴, 자리표시 밖에 숫자가 남은 문장 버림, 없는 주장 번호 버림, 사실과 추정이 섞인 문장 버림, 재검토 표시가 붙은 주장을 가리킨 문장 버림, 쓰이지 않은 닫는 주장의 틀 문장, 버린 문장 수. `outlook` 사실을 단정문으로 쓴 문장에 머리말과 `fact_stated`가 붙음, `actual` 사실과 섞은 문장 버림. 이전 실행의 주장을 쓴 문장에 이후 탐색이 있을 때와 없을 때의 `freshness_checked`와 문구.
-- 표시: `internal` 문서에서 나온 주장이 든 묶음은 외부 전송 별칭으로 나가지 않고, `internal_model`이 있으면 그쪽으로 돈다. `internal` 항목이 든 묶음에서 나온 추정은 `public` 주장만 가리켜도 `internal`이고, 그 추정이 든 묶음은 외부 전송 별칭으로 나가지 않는다(`--public-only` 내보내기는 T13에서 본다).
+- 전송 모드: `local`로 바꾸는데 `internal_model`이 없으면 실패하고 `tele.toml`이 그대로임. `allow_external = false`에서 `external`로 바꾸면 실패함. `--steps`로 끊어 가며 걸음 경계에서 `external` → `local` → `external`로 바꾸면 `mode` 사건이 두 번 남고, 각 `step` 줄의 `mode`가 그때의 값이며, `local` 구간에서는 외부 전송 별칭의 어댑터가 한 번도 불리지 않음. 실행 밖에서 바꾼 모드는 다음 실행의 `run_start` 뒤에 `mode` 사건으로 남음. `status`와 진행 줄에 현재 모드가 있음. 걸음 도중(묶음을 만든 뒤, 호출 전)에 `local`로 바꾸면 그 걸음의 외부 어댑터가 불리지 않고 `external_not_allowed`로 남으며, 서명과 `failures`가 그대로이고 다음 걸음이 `internal_model`로 돎. `--file`이 있는데 `--label`이 없는 `ask`는 실패하고 아무것도 적재하지 않음.
+- 표지 문자열: 표지 문자열을 심은 내부 자료와 공시로 질문 하나를 끝까지 돌린다(`external` 모드, 역할의 별칭은 외부 전송, `internal_model`은 내부 별칭, 나간 내용을 모으는 가짜 어댑터). 외부 별칭이 받은 내용 어디에도 표지 문자열이 없다. 모드를 `local`과 `external`로 오가며 돌린 뒤에도 없고, `local`에서 입력한 계기 글과 전제의 글도 `external`로 돌아온 뒤 외부 별칭이 받은 내용에 없다. 가려진 `choose`가 목록 안의 선택지를 내고 조사가 이어진다(나가는 검색어는 T08에서 본다). 심는 곳을 넓혀 같은 실행에서 함께 본다: `local`에서 입력한 뿌리 아래 가려진 `plan`이 만든 `public` 자식의 `plan`과 `choose`에 조상 질문 글이 없음, 가려진 `plan`이 가림 카드의 개체를 `target`으로 고른 마디의 `choose`에 그 개체 이름이 없음, `internal` 개체로 찍어 낸 마디의 질문 글이 없음, `local`에서 나온 검색어 원문이 `external`로 돌아온 뒤의 결과 한 줄에 없음, `internal` 질문의 마디에서 나온 계산의 `item`과 부재의 `scope_text`가 없음(T09, T10 뒤에 더한다), 내부 파일 이름과 실패한 행동의 오류 글이 없음.
+- 표시: `internal` 문서에서 나온 주장이 든 묶음은 가림 보기가 아니면 외부 전송 별칭으로 나가지 않고, `internal_model`이 있으면 그쪽으로 돈다. `internal` 항목이 든 묶음에서 나온 추정은 `public` 주장만 가리켜도 `internal`이고, 그 추정이 든 묶음은 외부 전송 별칭으로 나가지 않는다(`--public-only` 내보내기는 T13에서 본다).

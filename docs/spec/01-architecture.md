@@ -27,7 +27,7 @@ telescope-cli/
 │   ├── workspace.py             # 워크스페이스 경로 규약, tele.toml 읽기와 쓰기
 │   ├── ids.py                   # 식별자 발급, 위치 문자열 만들기와 풀기
 │   ├── jsonl.py                 # 추가 전용 쓰기(줄 단위 잠금), 접기(같은 식별자의 마지막 줄)
-│   ├── labels.py                # 공개·내부 표시와 물려받기 규칙. 순수 함수
+│   ├── labels.py                # 공개·내부 표시와 물려받기 규칙, 전송 모드별 입력 글의 표시. 순수 함수
 │   ├── runlog.py                # 실행 기록 쓰기
 │   ├── ingest/
 │   │   ├── shape.py             # 공통 모양(문서, 구역, 문장 단위, 표) 읽기 함수
@@ -71,13 +71,13 @@ telescope-cli/
 │   │   └── web.py               # 주소 하나 받기(받은 시각의 사본)
 │   ├── llm/
 │   │   ├── base.py              # LLM = (messages, JSON 스키마) → JSON
-│   │   ├── gate.py              # 전송 관문: 표시, 외부 전송 허용, 입력 상한 검사
+│   │   ├── gate.py              # 전송 관문: 전송 모드에 따른 별칭 정하기, 표시, 외부 전송 허용, 입력 상한 검사
 │   │   ├── openai_compat.py     # OpenAI 호환 HTTP 어댑터
 │   │   ├── command.py           # 외부 명령 어댑터(표준 입력 → 표준 출력)
 │   │   └── json_repair.py       # JSON 출력 보정
 │   ├── steps/
 │   │   ├── base.py              # StepSpec, run_step(관문 → 호출 → 보정 → 검사 → 한 번 재시도)
-│   │   ├── bundle.py            # 문맥 묶음 조립, 번호표 발급과 되돌리기, 예산과 나누기
+│   │   ├── bundle.py            # 문맥 묶음 조립, 가림 보기, 번호표 발급과 되돌리기, 예산과 나누기
 │   │   └── <걸음 종류>.py        # 걸음 종류마다 하나: 묶음 조립, 출력 스키마, 주장 요청으로 변환
 │   ├── actions/
 │   │   ├── registry.py          # 닫힌 행동 목록, 인자 검사, 필요한 권한, 서명(반복 거르기)
@@ -90,7 +90,7 @@ telescope-cli/
 │   │   ├── limits.py            # 한도 계수기
 │   │   └── permissions.py       # 권한 수준, 승인 대기열
 │   ├── ops/
-│   │   ├── session.py           # ask, say, run, stop, status, 승인과 거절, 권한 수준
+│   │   ├── session.py           # ask, say, run, stop, status, switch(전송 모드), 승인과 거절, 권한 수준
 │   │   ├── agenda.py            # 아젠다 수정, 범위, 지켜보기
 │   │   ├── material.py          # 자료 넣기와 받기, 기존 장부와 비교
 │   │   └── claims.py            # 전제, 주장 펼쳐 보기, 값 바꾸기, 받아들이기와 기각
@@ -125,7 +125,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | 모델과 네트워크 | `ingest`, `search`, `ledger`, `agenda`, `notes`, `packs`, `report`는 모델과 네트워크를 쓰지 않는다. 확인 코드는 모두 여기에 있다 |
 | 네트워크 | `connectors`만 외부 자료에 접속한다. `llm`의 어댑터만 모델 서버에 접속한다 |
 | 장부에 쓰는 길 | `ledger.store.append(요청)` 하나다. 이 함수가 `verify`를 부르고, 통과하면 `claims.jsonl`에, 아니면 `rejected.jsonl`에 쓴다. 다른 코드는 두 파일을 열어 쓰지 않는다 |
-| 모델을 부르는 길 | `steps.base.run_step` → `llm.gate.send` → 어댑터 하나다. `actions`, `loop`, `ops`는 어댑터를 부르지 않는다 |
+| 모델을 부르는 길 | `steps.base.run_step` → `llm.gate.send` → 어댑터 하나다. `actions`, `loop`, `ops`는 어댑터를 부르지 않는다. 어느 별칭으로 갈지는 `llm.gate`만 정한다 |
 | 외부로 나가는 검색어 | `actions.source`가 `llm.gate.check_label`(모델을 부르지 않는 순수 함수)로 같은 표시 검사를 한다. `actions`가 `llm`에서 불러오는 것은 이 함수뿐이다 |
 | 연결 장치 | `loop.policy`와 `ops.material`은 등록된 연결 장치에 `can_find`와 `accepts`를 물어 선택지와 받기 대상을 정한다. 연결 장치의 이름과 식별자 형식을 `connectors/` 밖에 쓰지 않는다 |
 | 새 자료의 비교 | 적재 뒤의 비교는 `ledger.conflict.compare_new_doc`이 한다. `ops.material`과 `actions.source.fetch`가 각각 부른다. `actions`는 `ops`를 불러오지 않는다 |
@@ -173,6 +173,13 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 걸음 하나의 결과(도구 호출 기록, 주장, 마디 상태)는 확인이 끝난 뒤 한 번에 추가한다. 중단된 걸음은 `aborted`로만 남고 부분 결과를 쓰지 않는다. 사용자 조작은 걸음과 걸음 사이에서만 반영한다.
 
+전송 모드를 읽는 규칙은 다음과 같다.
+
+- 루프가 걸음 경계마다 `tele.toml`에서 다시 읽고, 바뀌었으면 `mode` 사건을 쓴 뒤 다음 걸음부터 적용한다. 한 주기의 묶음 조립, 표시 계산, 별칭 정하기는 그 주기를 시작할 때 읽은 모드(`ctx.mode`)로 한다.
+- 모드를 읽어 정하는 곳은 둘뿐이다: 루프의 걸음 경계와, 실행 밖 조작(`ops.session`의 `ask`, `say`). `llm.gate.route`는 파일을 읽지 않고 모드를 인자로 받는다.
+- `local`로 바꾼 것은 걸음 경계를 기다리지 않고 막는다. `llm.gate.send`와 `actions.source`는 외부로 나가는 호출마다 직전에 `tele.toml`의 `mode`를 한 번 더 본다. `local`이면 외부 전송 별칭의 호출은 `external_not_allowed`로 실패하고, 승인 없는 외부 검색은 대기열로 간다. 이렇게 막힌 걸음은 서명과 실패 계수기에 세지 않고, 다음 걸음 경계에서 `local`로 다시 돈다.
+- `external`로 바꾼 것은 다음 걸음 경계부터 적용한다.
+
 ### 마디를 닫는 조건
 
 모델은 `propose_close`로 닫자고 제안만 한다. 코드는 마디 주기마다 아래 조건을 확인한다. 지식 묶음은 자리별 조건을 더할 수 있다.
@@ -200,7 +207,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | 마디 | 새 주장이 없는 걸음이 연속 `idle_node`회 | 부재 조건을 채웠으면 `not_found`, 아니면 `limit`, 이유 `no_new_claims` |
 | 마디 | 걸음 실패가 연속 `step_failures`회 | 마디 `limit`, 이유 `step_failures` |
 | 마디 | 선택지가 하나도 남지 않음 | 마디 `limit`, 이유 `no_options` |
-| 마디 | 남은 선택지가 모두 표시 검사로 막힘 | 마디 `limit`, 이유 `blocked_label` |
+| 마디 | 표시 검사로 뺐거나 막힌 선택지가 있고 남은 선택지가 없음 | 마디 `limit`, 이유 `blocked_label` |
 | 실행 | 열린 마디가 없음 | `stop_reason: all_closed` |
 | 실행 | 모델 호출 수, 수집 건수, 비용이 한도에 닿음 | `limit_calls`, `limit_fetch`, `limit_cost` |
 | 실행 | 새 주장이 없는 걸음이 실행 전체에서 연속 `idle_run`회 | `no_new_claims` |
@@ -214,6 +221,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 - `read` 한 번은 `max_chunks_per_read`개 조각까지만 읽는다. 넘는 조각은 같은 구역의 다음 `read` 선택지로 남는다.
 - `read_attrs`는 수치마다 부르지 않는다. 같은 표의 같은 열, 또는 같은 문장의 수치들에 한 번 부르고 결과를 나눠 쓴다.
 - `ask_user`는 마디마다 대기 1건, 실행마다 `max_questions`건까지다. 선택지 목록의 끝에만 나온다.
+- 뒤따를 걸음이 표시 검사로 막힐 선택지(대상이 `internal`인데 `internal_model`이 없음)는 `loop.policy`가 `llm.gate.route`에 미리 물어 목록에서 뺀다. 뺀 수는 실행 기록에 남긴다(`step.options_blocked`). 그래도 뒤따른 걸음이 `blocked_label`로 실패하면 그 서명을 소진한 것으로 보고 다음 주기로 간다. 마디 전체를 바로 `limit`로 두지 않는다.
 
 ## 행동 (닫힌 목록)
 
@@ -243,7 +251,8 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 - 기준 적용과 크기 재기는 따로 행동을 두지 않는다. 기준 적용은 성격이 `term`인 사실과 `test`가 있는 계산이다. 크기 재기는 `as_size`인 `compute`이고 결과 주장을 마디의 `size`에 붙인다.
 - 시나리오는 `scenario`가 다른 추정 여럿과 그 하위 마디로 적는다.
-- 외부로 나가는 검색어는 그 검색어를 낸 묶음의 표시가 `public`일 때만 자동으로 나간다. `internal`이면 권한 수준과 관계없이 검색어 원문을 대기열에 올려 승인받는다.
+- 외부로 나가는 검색어는 전송 모드가 `external`이고 그 검색어를 낸 묶음의 표시가 `public`일 때만 자동으로 나간다. 표시가 `internal`이거나 모드가 `local`이면 권한 수준과 관계없이 검색어 원문을 대기열에 올려 승인받는다. 코드가 만든 검색어의 표시는 재료마다의 표시를 합친 값이다. 재료는 마디 질문(마디의 `label`), 개체 이름(개체의 `label`), 별칭(`aliases.json`의 `label`), 지식 묶음의 `section_hints`(묶음의 `label`)다.
+- 외부로 나갈 검색어의 승인은 원문을 하나씩 보고 한다. `tele approve --all`은 표시가 `internal`인 `external_query`와, 모드가 `local`일 때의 모든 `external_query`를 건너뛰고 건너뛴 수를 알린다.
 - 화면 없는 실행에서 승인이 필요한 행동은 실행을 막지 않는다. 대기열에 쌓이고 그 마디만 `hold`가 된다.
 
 ## 걸음 종류
@@ -252,9 +261,9 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 | 걸음 | 역할 | 목적 | 코드가 넣는 것 | 출력 필드 |
 |---|---|---|---|---|
-| `interpret` | agenda | 자연어 입력을 조작 하나로 | 입력 글, 조작 목록, 초점 마디와 최근 보인 주장의 번호표 | `op`, `target`, `text`, `value`. `text`와 `value`는 입력 글의 연속된 부분 문자열만 받는다 |
-| `plan` | agenda | 계기 또는 마디 하나를 하위 질문으로 | 마디와 조상 질문, `recall` 결과 요약(최대 10), 개체 번호표, 지식 묶음의 자리, 남은 깊이와 가지 수 | `children`(최대 `max_children`): `kind`, `question`, `target`(개체 번호 또는 새 이름). 집합 마디에서는 `question`에 `{대상}`을 둔 틀이고 `target`은 받지 않는다 |
-| `choose` | investigate | 다음 행동 하나 | 마디 카드, 선택지 `O1`…, 최근 행동 3건의 결과 한 줄씩, 직전 거부 사유, 남은 한도 | `option`, `queries`, `text`, `kind`, `refs`, `reason` |
+| `interpret` | agenda | 자연어 입력을 조작 하나로 | 입력 글, 조작 목록, 초점 마디와 최근 보인 주장·마디·개체의 번호표. 가림 보기에서는 `internal`인 마디, 주장, 개체가 가림 카드다 | `op`, `target`, `text`, `value`. `text`와 `value`는 입력 글의 연속된 부분 문자열만 받는다 |
+| `plan` | agenda | 계기 또는 마디 하나를 하위 질문으로 | 마디와 조상 질문, `recall` 결과 요약(최대 10), 개체 번호표, 지식 묶음의 자리, 남은 깊이와 가지 수. 가림 보기에서는 `internal`인 마디, 요약, 개체가 가림 카드다 | `children`(최대 `max_children`): `kind`, `question`, `target`(개체 번호 또는 새 이름). 집합 마디에서는 `question`에 `{대상}`을 둔 틀이고 `target`은 받지 않는다 |
+| `choose` | investigate | 다음 행동 하나 | 마디 카드, 선택지 `O1`…, 최근 행동 3건의 결과 한 줄씩, 직전 거부 사유, 남은 한도. 가림 보기에서는 `internal`인 마디 카드와 선택지의 대상이 가림 카드이고, 결과 한 줄은 건수만, 거부 사유는 사유 이름만 넣는다 | `option`, `queries`, `text`, `kind`, `refs`, `reason` |
 | `extract` | extract | 번호 매긴 문장에서 근거 위치 고르기 | 마디 질문, 문서 카드, 번호 매긴 문장 한 조각, 개체 번호표 | `picks`(최대 10): `units`, `number`, `speaker`, `nature`, `subject`, `item`(고른 문장의 명사 토큰 번호 또는 연속 범위, 없으면 `none`). `none`(관련 없음) |
 | `pick_cells` | extract | 표에서 칸 고르기 | 마디 질문, 표 설명, 머리행, 행 조각 | `cells`(최대 10): `row`, `col`, `speaker`, `nature`, `subject`. `item`은 코드가 그 행의 `label`로 넣는다 |
 | `read_attrs` | extract | 수치 속성이 적힌 위치 고르기 | 규칙이 찾지 못한 속성만. 표 설명, 머리 칸, 구역 제목, 주변 문장(번호), 속성별 값 목록 | 속성마다 `value`(목록의 값 또는 `unknown`), `at`(번호 또는 `none`) |
@@ -268,11 +277,11 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 ### 걸음의 공통 처리 (`steps/base.py`)
 
-1. 묶음의 표시와 크기를 `llm.gate`가 검사한다. 막히면 호출하지 않고 실패로 기록한다.
+1. `llm.gate`가 전송 모드, 묶음의 표시, 걸음 종류로 갈 별칭과 가림 보기 여부를 정하고 크기를 검사한다. 막히면 호출하지 않고 실패로 기록한다.
 2. 호출한다. 메시지는 항상 system 하나와 user 하나다.
 3. 글에서 JSON을 찾아 보정한다. 공급자의 JSON 강제 출력이나 도구 호출에 기대지 않는다.
 4. 스키마를 검사한다. 이어서 뜻을 검사한다: 번호가 번호표에 있는가, 값이 목록 안인가, 길이 상한을 지켰는가.
-5. 목록 출력은 항목 단위로 본다. 유효한 항목은 받고 무효 항목은 탈락 기록에 남긴다(`partial`). 전체가 무효일 때만 사유를 붙여 **한 번** 다시 시킨다.
+5. 목록 출력은 항목 단위로 본다. 유효한 항목은 받고 무효 항목은 탈락 기록에 남긴다(`partial`). 전체가 무효일 때만 사유를 붙여 **한 번** 다시 시킨다. 붙이는 사유는 `fail_reason`의 이름과 항목 순번뿐이다. 탈락 기록의 `detail`, 실제 식별자, 위치 문자열은 넣지 않는다.
 6. 그래도 안 되면 `failed`와 `fail_reason`을 기록한다. 실패는 빈 결과가 아니다. 실패한 조각은 읽지 못한 것으로 남아 부재 주장의 범위에서 빠지고, 보고의 걸음 실패 수에 든다.
 
 코드가 걸음 뒤에 하는 확인은 다음과 같다.
@@ -314,9 +323,36 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 ### 표시
 
 - 묶음의 항목은 모두 표시(`public`\|`internal`)를 가진다. 표시 없는 글은 묶음에 넣을 수 없다. 묶음의 표시는 항목 중 하나라도 `internal`이면 `internal`이다.
-- `llm.gate`는 호출 직전에 세 가지를 본다. 별칭이 외부 전송이고 워크스페이스가 `allow_external = false`이면 실패한다. 묶음이 `internal`이고 별칭이 외부 전송이면 실패한다. 추정 토큰 수가 별칭의 입력 상한을 넘으면 실패한다.
-- 표시로 막힌 호출은 `tele.toml`의 `internal_model`이 있으면 그 별칭으로 한 번 돌린다. 없으면 걸음 실패다. 권한 수준으로는 풀 수 없다.
+- 사용자가 입력한 글(계기, 전제, `say`와 `ask`의 글, 손으로 만든 마디의 질문)의 표시는 입력한 때의 전송 모드가 정한다. `external`이면 `public`, `local`이면 `internal`이다. 한번 붙은 표시는 모드를 바꿔도 그대로다.
+- `NOTES.md`는 항상 `internal`이다. 묶음의 항목으로 세지 않는다. 관문이 정한 별칭이 외부 전송이면 붙이지 않고, 아니면 붙이며 그 호출의 `step.label`은 `internal`이 된다(03의 U41).
+- `llm.gate`는 호출 직전에 세 가지를 본다. 별칭이 외부 전송이고 워크스페이스가 `allow_external = false`이거나 모드가 `local`이면 실패한다. 묶음이 `internal`이고 별칭이 외부 전송이면 실패한다. 추정 토큰 수가 별칭의 입력 상한을 넘으면 실패한다.
 - 모델이 글을 쓰는 요청(추정, 제안, 마디, 개체)의 표시는 그 걸음 묶음의 표시와 근거의 표시를 합친 값이다. 모델이 고르지 않은 `internal` 항목의 내용이 글로 새는 것을 막는다(02의 "표시의 전파").
+- 행동 결과 한 줄의 표시는 그 행동의 대상, 결과 항목, 검색어(`query_label`)의 표시를 합친 값이다. `ActionResult.note`와 거부 사유는 거기 든 검색어, 구역, 마디 질문의 표시를 합친 표시를 가진다. 실패한 행동의 `error` 글은 어느 묶음에도 넣지 않고 성공 여부만 넣는다.
+- 지식 묶음의 글(자리의 `question`, `attrs`, `section_hints`)은 그 묶음의 `label`을 가진 항목으로 넣는다(02의 "지식 묶음").
+
+### 전송 모드와 가림 보기
+
+`tele.toml`의 `mode`가 현재 전송 모드다. 별칭은 `llm.gate`가 아래 표로 정한다. 역할별 지정보다 이 표가 우선한다.
+
+| 모드 | 걸음 | 묶음 | 가는 곳 |
+|---|---|---|---|
+| `local` | 모두 | 모두 | `internal_model`. 외부 전송 별칭으로 가는 호출은 없다 |
+| `external` | 모두 | `public` | 역할의 별칭 |
+| `external` | 모두 | `internal`, 역할의 별칭이 외부 전송이 아님 | 역할의 별칭 |
+| `external` | `plan`, `choose` | 걸음의 대상(풀 마디, 고를 마디)이 `internal`, 역할의 별칭이 외부 전송 | 가리지 않고 `internal_model`. 없으면 모델을 부르지 않는다. `plan`은 그 마디를 잎으로 두고, `choose`는 `policy.default_choice`를 쓴다(03의 U45) |
+| `external` | `interpret`, `plan`, `choose` | 걸음의 대상은 `public`이고 다른 항목이 `internal`, 역할의 별칭이 외부 전송 | 가림 보기로 바꿔 역할의 별칭 |
+| `external` | 그 밖의 10개 | `internal`, 역할의 별칭이 외부 전송 | `internal_model`로 한 번. 없으면 걸음 실패(`blocked_label`) |
+
+- `allow_external = false`이면 모드는 `local`로 고정이고 바꿀 수 없다. `local` 모드는 `internal_model`이 있고 그 별칭이 외부 전송이 아니어야 한다. 권한 수준으로는 풀 수 없다.
+- **가림 보기**는 `steps/bundle.py`가 만든다. 묶음의 `internal` 항목마다 내용 없는 가림 카드(02의 "가림 보기")로 바꾼다. 가림 카드의 표시는 `public`이므로 가림 보기의 표시는 `public`이다. 가림 카드를 만들 수 없는 `internal` 항목은 뺀다. 가림 보기는 걸음의 대상이 `public`이고 주변 항목만 `internal`일 때 쓴다. 대상의 질문 글이 가려지면 외부 모델이 내용 없이 질문과 검색어를 짓게 되기 때문이다. `interpret`의 대상은 입력 글이고, 그 표시는 호출할 때의 모드가 정하므로 `external`에서는 항상 `public`이다.
+- 가림 카드에는 본문, 인용, 값, 항목 이름, 제목, 파일 이름, `internal` 항목에만 나오는 개체의 이름과 별칭, `internal`인 마디의 질문 글이 들어가지 않는다.
+- 가려진 항목도 번호는 그대로 가진다. 모델은 가림 카드의 번호를 고를 수 있고, 코드는 가리지 않았을 때와 같은 검사를 한다.
+- 내용이 입력에 들어가야 하는 10개 걸음(`extract`, `pick_cells`, `read_attrs`, `resolve`, `match`, `calc`, `estimate`, `propose`, `relate`, `synthesize`)은 가리지 않는다.
+- 가림 보기로 부른 호출에서 모델이 쓴 글(`plan`의 질문, `choose`의 검색어와 글)은 `public`이다. `internal` 내용이 입력에 없었기 때문이다. 모델이 가림 카드의 번호를 근거로 고르면 그 근거의 표시는 그대로 합친다.
+- 가려진 `choose`에서는 `queries`나 `text` 빈칸이 있는 선택지 가운데 대상이 `internal`인 것을 뺀다. 코드가 채운 기준 검색어 선택지는 남긴다.
+- 마디 카드의 조상 질문과 대상 개체는 마디와 따로 가려진다(아래 "예산과 나누기"). `public`인 마디의 카드에 `internal`인 조상의 질문 글이나 `internal`인 개체의 이름이 실리지 않는다.
+- `internal`인 지식 묶음의 자리는 가림 카드를 만들지 않고 가림 보기에서 뺀다.
+- 표시는 항목에 붙어 있다. `local`에서 `internal`이 된 것은 `external`로 돌아와도 가려진다.
 
 ### 예산과 나누기
 
@@ -329,9 +365,10 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | 주장 목록 | 넘치면 마디에 직접 붙은 것 → 최근 것 순으로 남기고, 잘린 수를 카드에 적는다 |
 | 종합 | 잎에서 위로 한 마디씩 쓴다. 위쪽 마디에는 하위 마디의 통과한 문장만 넣는다 |
 
-- 마디 카드: 마디의 종류, 질문, 대상, 범위, 조상 질문, 상태, 남은 걸음 수.
+- 마디 카드: 마디의 종류, 질문, 대상, 범위, 조상 질문, 상태, 남은 걸음 수. 한 항목이 아니다. 마디 자신의 줄(종류, 질문, 범위, 상태, 남은 걸음 수)은 그 마디의 `label`로, 조상 질문은 조상마다 한 줄씩 그 조상의 `label`로, 대상은 개체 카드로 따로 넣는다. 항목마다 자기 표시와 가림 카드를 가진다.
+- 개체 카드: 이름과 종류는 개체의 `label`로 넣는다. 별칭은 별칭마다 `aliases.json`의 `label`을 가진 항목으로 따로 넣는다.
 - 문서 카드: 제목, 발행일, 대상 기간, 작성 주체, 감사·검토 여부.
-- `NOTES.md`는 system 메시지 끝에 붙인다.
+- `NOTES.md`는 system 메시지 끝에 붙인다. 외부 전송 별칭으로 가는 호출에는 붙이지 않는다(위 "표시").
 
 ## 사용자 조작과 명령
 
@@ -339,7 +376,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 | 사용자가 하는 것 (00) | 명령 | 보여 주는 것 |
 |---|---|---|
-| 질문하거나 계기를 준다 | `tele ask "<글>" [--file F] [--url U] [--kind K] [--trigger T] [--yes]` | 이미 아는 것(주장과 발행일, 이후 자료 확인 여부), 아젠다 초안 |
+| 질문하거나 계기를 준다 | `tele ask "<글>" [--file F --label public\|internal] [--url U] [--kind K] [--trigger T] [--yes]` | 이미 아는 것(주장과 발행일, 이후 자료 확인 여부), 아젠다 초안 |
 | 자연어로 조작한다 | `tele say "<글>" [--yes]` | 해석한 명령. 확인 뒤 실행. `--yes`는 조회 조작에만 통하고, 장부나 아젠다에 쓰는 조작은 항상 확인받는다 |
 | 아젠다를 고친다 | `tele agenda [show\|add\|edit\|hold\|drop\|reopen\|move]` | 나무(상태, 크기, 주장 수). `drop`은 지우지 않고 `hold`로 둔다 |
 | 범위를 넓히거나 좁힌다 | `tele scope <마디> [--sources] [--from] [--to]`, `tele level <수준>` | 바뀐 조사 계획(영향받는 마디) |
@@ -349,13 +386,18 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | 전제나 수치를 바꾼다 | `tele set <주장> [--value …] [--like <주장> \| 속성 인자]`, `tele whatif <주장>=<값> …` | 다시 계산된 값(이전 → 새), 재검토가 붙는 추정과 제안. `whatif`는 기록하지 않는다 |
 | 받아들이거나 기각한다 | `tele accept <주장> [--reason …]`, `tele reject <주장> --reason …` | 보고에서 빠지는 제안 |
 | 지켜볼 대상으로 표시한다 | `tele watch <개체\|마디>` | 바뀐 우선순위 |
-| 멈추고 이어 간다 | `tele stop`, `tele run [--node] [--steps N]`, `tele status` | 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인 |
-| 승인한다 | `tele pending`, `tele approve <요청\|--all>`, `tele deny <요청>` | 받을 자료의 제목과 출처, 나갈 검색어 원문 |
+| 멈추고 이어 간다 | `tele stop`, `tele run [--node] [--steps N]`, `tele status` | 현재 전송 모드, 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인. `internal_model`이 없는데 `internal` 문서가 있으면 "내부 자료는 읽지 않는다"는 경고 한 줄 |
+| 승인한다 | `tele pending`, `tele approve <요청\|--all>`, `tele deny <요청>` | 받을 자료의 제목과 출처, 나갈 검색어 원문. `--all`은 원문을 봐야 하는 검색어를 건너뛴다(위 "행동") |
 | 보고서로 내보낸다 | `tele report [--node]`, `tele export [--format md\|json] [--public-only]` | 보고 |
 | 찾아본다 | `tele search`, `tele docs`, `tele show <위치>`, `tele notes`, `tele pack` | 위치 주변의 원문, 개체의 이웃 |
-| 준비하고 점검한다 | `tele init`, `tele new <폴더>`, `tele claim add --loc <위치>`, `tele verify`, `tele ui` | `verify`는 장부의 모든 줄을 다시 확인한다 |
+| 전송 모드를 바꾼다 | `tele switch [external\|local]` | 바뀐 모드, 이후 입력 글의 표시, 모델 호출이 가는 별칭. 인자가 없으면 현재 모드만 보인다. 바꿀 수 없으면 이유와 함께 실패한다 |
+| 준비하고 점검한다 | `tele init`, `tele new <폴더> [--mode external\|local]`, `tele claim add --loc <위치>`, `tele verify`, `tele ui` | `verify`는 장부의 모든 줄을 다시 확인한다 |
 
-- 긴 조사는 걸음마다 한 줄씩 진행을 낸다(마디, 행동, 추가된 주장 수, 탈락 수).
+- 긴 조사는 걸음마다 한 줄씩 진행을 낸다(전송 모드, 마디, 행동, 추가된 주장 수, 탈락 수).
+- 현재 전송 모드는 항상 보인다: 화면의 상태 줄, `tele status`, 걸음마다의 진행 줄.
+- `tele ask --file`은 `--label`이 필수다. 넣는 파일의 표시는 전송 모드로 정하지 않는다. `--url`로 받은 문서는 `public`이다(03의 A23). 뿌리 마디의 `label`은 계기 글의 표시이고, 계기 문서는 자기 표시를 가진 문서 카드로 따로 들어간다(03의 U48).
+- `tele switch`, `tele status`, 조사를 시작할 때의 첫 진행 줄은 `internal_model`이 없고 `internal` 문서가 있으면 "내부 자료는 읽지 않는다"는 경고를 낸다.
+- `tele switch`는 `tele.toml`의 `mode`를 고친다. `allow_external = false`인데 `external`로 바꾸려 하거나, `internal_model`이 없거나 그 별칭이 외부 전송인데 `local`로 바꾸려 하면 이유를 밝혀 실패하고 아무것도 바꾸지 않는다. 바꾼 것은 실행 기록의 `mode` 사건으로 남는다(02).
 - `tele stop`은 워크스페이스에 `.stop` 파일을 만들고, 실행은 걸음 경계에서 멈춘다. Ctrl-C 한 번도 같다. 두 번이면 걸음을 중단한다.
 - 실행 중인 워크스페이스에는 `.run` 파일이 있다. 조사 실행은 워크스페이스마다 하나만 돈다. 다른 조작은 실행 중에도 할 수 있고 다음 걸음 경계에서 반영된다.
 - `tele set`과 `tele reject`는 영향받는 마디를 다시 연다.
@@ -370,7 +412,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 6. **문맥은 코드가 짠다.** 호출은 이력을 공유하지 않는다. 상태는 파일에만 있다.
 7. **모델은 함수 하나다.** (메시지, JSON 스키마) → JSON. 공급자에 묶인 코드는 `llm/` 밖에 두지 않는다.
 8. **실패를 숨기지 않는다.** 걸음 실패, 대조 탈락, 닫히지 않은 마디, 버린 문장은 모두 수와 이유가 보고에 나온다.
-9. **표시가 전송을 막는다.** 내부 표시가 든 입력은 외부로 나가지 않는다. 권한 수준과 역할 지정보다 이 규칙이 우선한다.
+9. **표시가 전송을 막는다.** 내부 표시가 든 항목의 내용은 외부로 나가지 않는다. 외부 모델은 진행을 정하는 걸음에서 내용 없는 가림 카드만 본다. 로컬 모드에서는 모든 호출이 온프레미스 모델로 간다. 권한 수준과 역할 지정보다 이 규칙이 우선한다.
 10. **한도와 권한은 코드가 지킨다.** 모델은 한도를 넘지 못하고, 권한 밖의 행동은 대기열로 간다.
 11. **작업 이름으로 가르지 않는다.** 새 과제는 지식 묶음과 연결 장치로만 받는다. 단계, 주장 종류, 걸음 종류, 프롬프트를 더하지 않는다.
 12. **보장의 범위를 적는다.** 코드가 보장하는 것은 인용의 실재, 수치의 일치, 계산의 재현, 참조의 실재다. 인용이 주장을 뒷받침하는지, 말한 주체와 성격을 옳게 골랐는지, 추정이 타당한지는 보장하지 않는다.
@@ -381,7 +423,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 | 항목 | 기본 동작 |
 |---|---|
-| 사용자가 입력한 글(계기, 전제, `NOTES.md`)의 표시 | `tele.toml`의 `input_label`, 기본 `internal`. 외부 모델을 쓰려면 사용자가 `public`으로 바꾼다 |
+| 외부 전송 별칭으로 가는 호출의 `NOTES.md` | 붙이지 않는다. `NOTES.md`는 항상 `internal`이고 가림 카드로 바꿀 수 없다 |
 | 보고 문장의 수치·날짜·이름 | 자리표시만 허용한다. 00의 규칙보다 엄격하다 |
 | 권한 수준 `collect`와 "승인한 자료만 받는다"(03의 D7)의 관계 | 수준을 올린 것을 한도 안의 포괄 승인으로 본다 |
 | 산식의 상수 | 0, 1, 100만 허용한다. 다른 수는 입력 주장이어야 한다 |
@@ -389,3 +431,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | PDF 글자 추출 라이브러리 | pypdf |
 | DART 공시 XML의 실제 태그 구조 | 표본으로 확인하기 전에는 `xml_generic`과 같은 방식으로 처리한다 |
 | 대화 화면 | 따로 줄 단위 대화 모드를 두지 않는다. 화면 전에는 `tele say`와 하위 명령을 쓴다 |
+| `internal`로 만들어진 개체와 별칭이 뒤에 `public` 자료에서 확인될 때 | 표시를 다시 매기지 않는다(03의 U44) |
+| `external` 모드에서 대상 마디가 `internal`인 `plan`과 `choose` | `internal_model`로 보낸다. 없으면 모델을 부르지 않는다(03의 U45) |
+| 지식 묶음의 표시 | 묶음마다 `label`을 필수로 적는다(03의 U47) |
+| 계기 문서가 `internal`일 때 뿌리 마디의 표시 | 계기 글의 표시만 쓴다(03의 U48) |
