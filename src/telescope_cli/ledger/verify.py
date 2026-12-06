@@ -13,6 +13,7 @@ from .. import ids, jsonl
 from ..ingest import shape
 from ..ingest.shape import LocError
 from ..workspace import Workspace
+from . import absence
 from .schema import (
     read_claims,
     read_marks,
@@ -103,6 +104,10 @@ def check(ws: Workspace, request: Any, ctx: Ctx | None = None, refs: Refs | None
         raise NotImplementedError(f"{kind} 주장의 확인은 아직 없다(대응·부재는 T10, 계산은 T09)")
     if isinstance(result, Failed):
         return result
+    if kind in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
+        # 범위 문장은 코드가 호출 기록에서 만든다(T06의 absence.scope_text). 모델의 글을 받지 않는다
+        counter = result.fields["counter"]
+        counter["scope_text"] = absence.scope_text(ws, counter["calls"], all_calls=list(refs.calls.values()))
     if req.supersedes is not None:
         bad = _supersedes(req.supersedes, kind, refs.view, recheck)
         if bad is not None:
@@ -345,7 +350,6 @@ def _estimate(req: Any, refs: Refs) -> Passed | Failed:
         "text": req.text, "based_on": list(req.based_on), "premises": list(req.premises),
         "value": req.value.model_dump(mode="json"), "like": req.like, **attrs,
         "target_time": req.target_time, "falsifier": req.falsifier,
-        # scope_text는 코드가 호출 기록에서 만든다(T06의 absence.scope_text). 그 전에는 null이다.
         "counter": {"calls": list(req.counter.calls), "claims": list(req.counter.claims), "scope_text": None},
         "scenario": req.scenario.model_dump(mode="json") if req.scenario else None,
     })

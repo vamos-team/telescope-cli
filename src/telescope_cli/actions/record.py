@@ -1,0 +1,244 @@
+"""장부, 아젠다, 승인 대기에 닿는 행동: draft_estimate, draft_proposal, propose_branch, propose_close, ask_user.
+
+행동은 파일에 쓰지 않는다. 마디 요청, 승인 요청, 뒤따를 걸음만 돌려준다. 쓰는 것은 호출자(T07)다.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from .. import jsonl, labels
+from ..agenda import close, store as agenda_store
+from ..agenda.schema import NodeKind
+from ..ledger import absence
+from ..ledger import store as ledger_store
+from ..ledger.schema import ClaimKind, claim_id
+from ..workspace import Workspace
+from .registry import ActionCtx, ActionResult, ActionSpec, Follow, Note, register
+
+
+class _Args(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class NoArgs(_Args):
+    pass
+
+
+class BranchArgs(_Args):
+    text: str
+    kind: NodeKind
+    refs: list[str] = []
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("질문이 비었다")
+        return v.strip()
+
+    @field_validator("refs")
+    @classmethod
+    def _refs(cls, v: list[str]) -> list[str]:
+        return [claim_id(x) for x in v]
+
+
+class CloseArgs(_Args):
+    kind: Literal["answered", "not_found"]
+
+
+class AskArgs(_Args):
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("질문이 비었다")
+        return v.strip()
+
+
+# ---------------------------------------------------------------- 도움
+
+
+def node_calls(ws: Workspace, node_id: str) -> list[dict[str, Any]]:
+    return [c for c in jsonl.read(ws.calls_file) if c.get("node_id") == node_id]
+
+
+def counter_calls(ws: Workspace, node_id: str) -> list[dict[str, Any]]:
+    """이 마디의 반증 탐색(`purpose: counter`) 가운데 성공한 것."""
+    return [c for c in node_calls(ws, node_id)
+            if c.get("action") == "search" and c.get("purpose") == "counter" and c.get("ok")]
+
+
+def _subtree(ws: Workspace, node: Any) -> list[str]:
+    tree = agenda_store.load(ws)
+    if node.node_id not in tree:
+        return [node.node_id]
+    return [node.node_id, *(n.node_id for n in tree.descendants(node.node_id))]
+
+
+def basis_claims(ws: Workspace, node: Any) -> list[str]:
+    """추정이 기댈 수 있는 주장: 이 마디와 하위 마디의 현재 판 가운데 재검토·기각 표시가 없고 추정·제안이 아닌 것."""
+    view = ledger_store.view(ws)
+    nodes = set(_subtree(ws, node))
+    out = []
+    for c in view.current():
+        if c.get("node_id") not in nodes or c["kind"] in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
+            continue
+        st = view.marks_of(c["claim_id"])
+        if st.review_needed or st.rejected:
+            continue
+        out.append(c["claim_id"])
+    return out
+
+
+def live_estimates(ws: Workspace, node: Any) -> list[str]:
+    """이 마디와 하위 마디의 기각되지 않은 현재 판 추정."""
+    view = ledger_store.view(ws)
+    nodes = set(_subtree(ws, node))
+    return [c["claim_id"] for c in view.current()
+            if c["kind"] == ClaimKind.ESTIMATE and c.get("node_id") in nodes and not view.marks_of(c["claim_id"]).rejected]
+
+
+def _count_kind(ws: Workspace, node_id: str, kind: str) -> int:
+    return sum(1 for c in ledger_store.current(ws) if c.get("node_id") == node_id and c["kind"] == kind)
+
+
+# ---------------------------------------------------------------- draft_estimate
+
+
+def _pre_estimate(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    counters = counter_calls(ws, node.node_id)
+    if not counters:
+        return "반증 탐색 기록이 하나도 잡히지 않았다. 먼저 purpose counter인 search를 한다"
+    n = ws.settings.absence.min_read_hits
+    calls = jsonl.read(ws.calls_file)
+    if not all(absence.reads_done(ws, c, n, calls) for c in counters):
+        return f"반증 탐색 결과의 상위 구역 {n}개를 아직 읽지 않았다"
+    if not basis_claims(ws, node):
+        return "기댈 주장이 하나도 잡히지 않았다"
+    return None
+
+
+def _sig_estimate(ws: Workspace, node: Any) -> Any:
+    return {"basis": sorted(basis_claims(ws, node)), "estimates": _count_kind(ws, node.node_id, ClaimKind.ESTIMATE)}
+
+
+def run_draft_estimate(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    basis = basis_claims(ws, node)
+    counters = [c["call_id"] for c in counter_calls(ws, node.node_id) if c.get("call_id")]
+    return ActionResult(follow=Follow("estimate", {"basis": basis, "counter_calls": counters}),
+                        note=Note(f"추정 초안: 기댈 주장 {len(basis)}개", node.label))
+
+
+# ---------------------------------------------------------------- draft_proposal
+
+
+def _pre_proposal(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    if not live_estimates(ws, node):
+        return "기각되지 않은 현재 판 추정이 하나도 잡히지 않았다"
+    return None
+
+
+def _sig_proposal(ws: Workspace, node: Any) -> Any:
+    return {"estimates": sorted(live_estimates(ws, node)), "proposals": _count_kind(ws, node.node_id, ClaimKind.PROPOSAL)}
+
+
+def run_draft_proposal(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    ests = live_estimates(ws, node)
+    counters = [c["call_id"] for c in counter_calls(ws, node.node_id) if c.get("call_id")]
+    return ActionResult(follow=Follow("propose", {"estimates": ests, "counter_calls": counters}),
+                        note=Note(f"제안 초안: 기댈 추정 {len(ests)}개", node.label))
+
+
+# ---------------------------------------------------------------- propose_branch
+
+
+def _pre_branch(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    try:
+        agenda_store.check_add(agenda_store.load(ws), ws.settings.limits, node.node_id)
+    except agenda_store.LimitError as e:
+        return f"한도 {e.limit}에 걸린다"
+    if args is None:
+        return None if ledger_store.current(ws) else "근거로 댈 주장이 하나도 잡히지 않았다"
+    if not args["refs"]:
+        return "근거 주장(refs)이 비었다"
+    view = ledger_store.view(ws)
+    for r in args["refs"]:
+        if not view.is_current(r):
+            return f"근거 주장 {r}가 장부의 현재 판이 아니다"
+    return None
+
+
+def run_propose_branch(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    view = ledger_store.view(ws)
+    # 질문 글은 choose 걸음의 모델이 썼다. 그 묶음의 표시와 근거 주장의 표시를 합친다(02의 "표시의 전파")
+    lab = labels.merge([ctx.step_label or node.label, *(view.get(r)["label"] for r in args["refs"])])
+    auto = ctx.level == "auto"
+    req = {"op": "add", "parent": node.node_id, "kind": args["kind"], "question": args["text"], "origin": "model",
+           "basis_claims": list(args["refs"]), "approved": auto, "label": lab}
+    pending = None if auto else {
+        "kind": "branch", "detail": {"parent": node.node_id, "kind": args["kind"], "question": args["text"],
+                                     "basis_claims": list(args["refs"])},
+        "label": lab, "node_id": node.node_id, "status": "pending"}
+    return ActionResult(node_requests=[req], pending=pending,
+                        note=Note("가지 추가 " + ("바로 추가" if auto else "승인 대기"), lab))
+
+
+# ---------------------------------------------------------------- propose_close
+
+
+def _sig_close(ws: Workspace, node: Any) -> Any:
+    return sorted(c["claim_id"] for c in ledger_store.current(ws) if c.get("node_id") == node.node_id)
+
+
+def run_propose_close(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    decision, missing = close.check(ws, node)
+    if decision is not None and decision.status == args["kind"]:
+        return ActionResult(note=Note(f"닫는 조건을 채웠다({decision.status})", node.label),
+                            data={"decision": decision})
+    why = "; ".join(missing) if missing else f"조건은 {decision.status if decision else '미달'}이다"
+    return ActionResult(note=Note(f"닫는 조건 미달: {why}", node.label, "close_unmet"), data={"decision": None})
+
+
+# ---------------------------------------------------------------- ask_user
+
+
+def _pending(ws: Workspace) -> list[dict[str, Any]]:
+    return list(jsonl.fold_last(jsonl.read(ws.pending_file), "req_id").values())
+
+
+def _pre_ask(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    pend = _pending(ws)
+    if any(p.get("kind") == "question" and p.get("node_id") == node.node_id and p.get("status") == "pending"
+           for p in pend):
+        return "이 마디에 대기 중인 질문이 있다"
+    asked = sum(1 for p in pend if p.get("kind") == "question" and ctx.run_id and p.get("run_id") == ctx.run_id)
+    if asked >= ws.settings.limits.max_questions:
+        return f"실행의 질문 수가 max_questions={ws.settings.limits.max_questions}에 닿았다"
+    return None
+
+
+def run_ask_user(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    lab = labels.merge([ctx.step_label or node.label, node.label])
+    pending = {"kind": "question", "detail": {"text": args["text"]}, "label": lab, "node_id": node.node_id,
+               "status": "pending"}
+    req = {"op": "status", "node_id": node.node_id, "status": "hold", "status_reason": "ask_user"}
+    return ActionResult(pending=pending, node_requests=[req], note=Note("사용자에게 질문을 올렸다", lab))
+
+
+register(ActionSpec(name="draft_estimate", args=NoArgs, run=run_draft_estimate, precondition=_pre_estimate,
+                    signature_inputs=_sig_estimate, follows="estimate"))
+register(ActionSpec(name="draft_proposal", args=NoArgs, run=run_draft_proposal, precondition=_pre_proposal,
+                    signature_inputs=_sig_proposal, follows="propose"))
+register(ActionSpec(name="propose_branch", args=BranchArgs, run=run_propose_branch, blanks=("text", "kind", "refs"),
+                    needs="auto", precondition=_pre_branch, approvable=True))
+register(ActionSpec(name="propose_close", args=CloseArgs, run=run_propose_close, blanks=("kind",),
+                    signature_inputs=_sig_close))
+register(ActionSpec(name="ask_user", args=AskArgs, run=run_ask_user, blanks=("text",), precondition=_pre_ask,
+                    sig_exclude=("text",)))
+
+__all__ = ["AskArgs", "BranchArgs", "CloseArgs", "NoArgs", "basis_claims", "counter_calls", "live_estimates"]
