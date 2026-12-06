@@ -50,7 +50,7 @@
    - `append_many(path, records)`: 한 파일에 여러 줄을 한 번의 잠금으로 추가한다.
    - `read(path) -> list[dict]`: 파일이 없으면 빈 목록이다. 마지막 줄이 줄바꿈 없이 끊겨 있으면 그 줄은 버리고 경고한다.
    - `fold_last(records, id_field) -> dict`: 같은 식별자의 마지막 줄만 남긴다(마디, 승인 대기).
-   - `current(records, id_field) -> list[dict]`: 어떤 줄의 `supersedes`에도 나오지 않는 줄만 남긴다(주장, 개체, 관계).
+   - `current(records, id_field) -> list[dict]`: 어떤 줄의 `supersedes`에도 나오지 않는 줄만 남긴다(주장, 관계). 개체, 마디, 승인 대기는 `fold_last`로 같은 식별자의 마지막 줄을 쓴다(02의 공통 규칙).
    - 덮어쓰기, 줄 삭제, 줄 수정 함수는 두지 않는다. 수는 02의 규칙대로 문자열로 쓰고 Decimal로 읽는 도우미를 둔다.
 6. `labels.py` (순수 함수)
    - `Label`은 `public`과 `internal`뿐이다. `merge(labels) -> Label`: 하나라도 `internal`이면 `internal`이다.

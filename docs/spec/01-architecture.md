@@ -65,7 +65,7 @@ telescope-cli/
 │   │   └── query.py             # networkx로 올려 이웃과 경로 조회
 │   ├── packs.py                 # 지식 묶음 읽기. 없어도 동작한다
 │   ├── connectors/
-│   │   ├── base.py              # 연결 장치 규약: can_find, accepts, find(조건) → 후보, fetch(후보) → 원본과 출처 속성의 목록
+│   │   ├── base.py              # 연결 장치 규약: can_find, accepts, find(조건) → 후보, fetch(후보) → 원본과 출처 속성의 목록. 식별자를 찾을 수 있는 장치만 lookup(이름, 종류) → 식별자 후보를 더 가진다
 │   │   ├── local.py             # 사용자가 넣는 파일
 │   │   ├── dart.py              # OpenDART 목록, 원문, 재무제표 수치
 │   │   └── web.py               # 주소 하나 받기(받은 시각의 사본)
@@ -82,7 +82,7 @@ telescope-cli/
 │   ├── actions/
 │   │   ├── registry.py          # 닫힌 행동 목록, 인자 검사, 필요한 권한, 서명(반복 거르기)
 │   │   ├── local.py             # search, outline, read, recall, neighbors
-│   │   ├── source.py            # find_source, fetch
+│   │   ├── source.py            # find_source, fetch, 식별자 찾기(lookup. 모델이 고르는 행동이 아니다)
 │   │   └── record.py            # 장부·아젠다·관계 노트에 닿는 행동
 │   ├── loop/
 │   │   ├── machine.py           # 단계와 전환, 멈춤 판정, 걸음 결과의 원자적 기록
@@ -144,7 +144,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | `recall` | 모델 없이 장부, 관계 노트, 문서를 검색해 관련 주장을 발행일과 함께 보인다. 이전 실행에서 적힌 주장에는 이후 자료를 확인했는지를 함께 적는다(보고 문장 규칙 9) | 사용자가 충분하다고 하면 `done`. 아니면 `agenda` |
 | `agenda` | 뿌리 마디를 만들고 `plan` 걸음으로 마디 하나씩 하위 질문을 낸다. 깊이와 가지 한도까지만 한다. 대상이 집합인 마디는 아래 "집합 마디"대로 코드가 하위 마디를 찍는다 | 초안이 끝나거나 모델 호출 한도에 닿으면 `review`. 남은 마디는 잎으로 둔다 |
 | `review` | 나무를 보여 주고 수정과 확정을 기다린다 | 확정하면 `investigate`. `--yes`면 바로 확정 |
-| `investigate` | 마디 주기를 반복한다(아래) | 열린 마디가 없거나 한도에 닿으면 `synthesize`. 사용자가 멈추거나 승인 대기만 남으면 `paused` |
+| `investigate` | 마디 주기를 반복한다(아래) | 열린 마디가 없고 다시 찾을 마디도 없거나(아래 "다시 찾기"), 한도에 닿으면 `synthesize`. 사용자가 멈추거나 승인 대기만 남으면 `paused` |
 | `synthesize` | 잎에서 위로 마디마다 `synthesize` 걸음을 돌리고 문장을 검사해 보고 파일을 만든다. 걸음이 실패했거나 모델 호출 한도에 닿은 마디는 코드가 틀 문장으로 쓴다 | `done` |
 | `paused` | 멈춘 이유를 기록한다. 파일만 남는다 | `tele run`이면 파일을 접어 `investigate` |
 | `done` | 보고를 보인다 | 새 입력이면 `intake` |
@@ -156,6 +156,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 - 뿌리 마디의 `kind`는 `tele ask --kind`로 받고 기본값은 `locate`다. `trigger.type`은 코드가 정한다. `--file`이나 `--url`이 있으면 `document`, 없으면 `question`이다. `event`와 `entity`는 `--trigger`로만 받는다.
 - 뿌리의 `plan`이 실패하면 계기 글을 질문으로 하는 잎 하나로 조사한다. 다른 마디의 `plan`이 실패하면 그 마디가 잎으로 남는다.
 - `plan`이 낸 `target`의 새 이름은 계기 글이나 묶음에 든 주장의 인용에 글자 그대로 있을 때만 받는다. 코드가 대조하고, 없으면 그 항목만 탈락한다. 받은 이름은 `notes.resolve`의 규칙으로 풀고, 없으면 코드가 개체 줄을 만든다. 외부 식별자가 없는 개체는 외부 조회의 인자가 되지 않는다.
+- **식별자 찾기**: `review`로 가기 전에, 아젠다의 대상 개체 가운데 외부 식별자가 없는 것마다 코드가 식별자를 찾을 수 있는 연결 장치(`lookup`)에 후보를 묻는다. 모델을 부르지 않는다. 결과는 개체의 `code_candidates`에 조회 번호(`call_id`)와 함께 적는다. 정규화한 이름이나 별칭이 같은 후보가 정확히 하나이고 워크스페이스에 그 이름의 개체가 하나뿐이면 코드가 `codes`로 확정하고, 그 밖에 후보가 있으면 승인 대기(`code`)에 올려 사용자가 고른다. 없으면 후보 없음으로 둔다. 확정한 식별자의 표시는 02의 `code_labels` 규칙대로 조회 결과, 개체의 `label`, 맞춰 본 이름과 별칭의 표시를 합친 값이다. 밖으로 나가는 인자와 권한은 `find_source`와 같은 규칙을 따른다. `tele run`을 시작할 때도 대상 개체 가운데 `codes`가 비었고 아직 조회한 적이 없는 것(그 개체를 인자로 한 `lookup` 호출 기록이 없는 것)에 같은 일을 한다. 그 사이 `tele agenda add`, `edit`, 집합 구성원으로 들어온 대상도 이렇게 찾는다. 사용자는 `tele notes code`로 언제든 찾거나 고른다.
 - 집합 마디에는 `plan`을 한 번만 돌린다. 출력은 대상 자리(`{대상}`)를 둔 질문 틀의 목록이다(최대 `max_children`). 코드가 대상 × 틀로 하위 마디를 찍고, 찍어 낸 마디에는 `plan`을 다시 돌리지 않는다. `plan`이 실패하면 집합 마디의 질문을 틀 하나로 쓴다.
 - 찍기 전에 대상 수 × 틀 수가 `max_nodes`의 남은 수를 넘으면 틀을 뒤에서부터 줄이고 줄인 수를 실행 기록에 남긴다. 틀 하나도 들어가지 않으면 찍지 않는다.
 
@@ -163,7 +164,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 | 순서 | 하는 일 | 주체 |
 |---|---|---|
-| 1 고르기 | 열린 마디 하나를 고른다. 지켜보기 표시 → 크기(`size.ratio`)가 큰 것 → 얕은 것 → `order` 순이다. 크기가 작은 가지는 뒤로 가지만 지우지 않는다 | `agenda.priority` |
+| 1 고르기 | 열린 마디 하나를 고른다. 지켜보기 표시 → 크기(`size.ratio`)가 큰 것 → 얕은 것 → `order` 순이다. 크기가 작은 가지는 뒤로 가지만 지우지 않는다. 이번 실행에서 다시 연 마디(`revisit` 사건에 든 것)는 지켜보기 표시가 있어도 맨 뒤다 | `agenda.priority` |
 | 2 선택지 | 그 마디에서 지금 가능한 행동을 구체적인 선택지(`O1`…, 최대 16개)로 늘어놓는다. 권한 밖, 한도 밖, 전제 조건 미달, 이미 실행한 서명은 뺀다 | `loop.policy` |
 | 3 선택 | `choose` 걸음이 선택지 하나를 고른다. 걸음이 실패하면 실패를 기록하고 목록의 첫 선택지를 쓴다(목록 순서는 고정). 검색어가 필요하면 마디 질문의 명사를 쓴다 | 모델, `loop.policy` |
 | 4 실행 | 행동을 실행하고 도구 호출 기록을 남긴다. 승인이 필요하면 대기열에 올리고 마디를 `hold`로 둔 뒤 다른 마디로 간다 | `actions` |
@@ -194,10 +195,12 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | `value` | 속성에 `unknown`이 없는 수치 사실, 또는 정렬된 계산 | 부재 |
 | `match` | `decision`이 `confirmed`인 대응 | 부재. 후보가 여럿 남으면 닫지 않는다 |
 | `criterion` | 성격이 `term`인 사실과, 그것을 입력으로 하고 `test`가 있는 계산 | 조건 또는 수치의 부재 |
-| `compare` | 찍어 낸 하위 마디가 모두 열림이 아님. 코드가 표로 모으고 빈 칸은 하위 마디의 상태로 적는다 | 없음 |
+| `compare` | 찍어 낸 하위 마디가 모두 열림이 아니고, 하나 이상이 `answered`나 `not_found`. 코드가 표로 모으고 빈 칸은 하위 마디의 상태로 적는다 | 없음 |
 | `estimate` | 필수 항목이 찬 추정이고, 반증 탐색 기록이 1건 이상이며 결과가 있던 반증 탐색마다 상위 `min_read_hits`개 구역을 읽음 | 없음 |
 | `options` | 제안 1개 이상이고, 기댄 추정이 모두 기각되지 않음 | 없음 |
-| 잎이 아닌 마디 | 자식이 모두 열림이 아님 | 없음 |
+| 잎이 아닌 마디 | 자식이 모두 열림이 아니고, 하나 이상이 `answered`나 `not_found` | 없음 |
+
+- **추가 정보 필요**: 잎이 아닌 마디와 `compare`에서 자식이 모두 열림이 아닌데 `answered`나 `not_found`인 자식이 하나도 없으면(모두 보류나 한도), 코드가 그 마디를 `hold`(`needs_info`)로 둔다. 장부의 주장 없이 닫지 않는다. 다만 승인이나 사용자 답을 기다리는 자식(`pending`, `ask_user`)이 하나라도 있으면 멈춘 것이 아니므로 판정하지 않고 그대로 둔다. `needs_info`는 코드가 매기고 코드가 푸는 유일한 보류다. 자식이 다시 열리면 `open`으로, 자식이 닫히면 위 표대로 다시 판정한다. 사용자가 그 마디를 손으로 보류하면 사용자의 보류가 이긴다.
 
 ### 멈춤 조건과 기록하는 이유
 
@@ -208,10 +211,10 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | 마디 | 걸음 실패가 연속 `step_failures`회 | 마디 `limit`, 이유 `step_failures` |
 | 마디 | 선택지가 하나도 남지 않음 | 마디 `limit`, 이유 `no_options` |
 | 마디 | 표시 검사로 뺐거나 막힌 선택지가 있고 남은 선택지가 없음 | 마디 `limit`, 이유 `blocked_label` |
-| 실행 | 열린 마디가 없음 | `stop_reason: all_closed` |
+| 실행 | 열린 마디가 없고 다시 찾을 마디도 없음(아래 "다시 찾기") | `stop_reason: all_closed` |
 | 실행 | 모델 호출 수, 수집 건수, 비용이 한도에 닿음 | `limit_calls`, `limit_fetch`, `limit_cost` |
 | 실행 | 새 주장이 없는 걸음이 실행 전체에서 연속 `idle_run`회 | `no_new_claims` |
-| 실행 | 실행할 수 있는 마디가 없고 승인 대기만 남음 | `waiting_user` (`paused`) |
+| 실행 | 실행할 수 있는 마디가 없고 승인 대기만 남음. 다시 찾을 마디가 있으면 먼저 다시 찾는다 | `waiting_user` (`paused`) |
 | 실행 | 사용자가 멈춤 | `user_stop` (`paused`) |
 
 한도로 멈춘 실행도 `synthesize`를 거친다. 닫히지 않은 마디는 상태와 이유와 함께 보고에 나온다. 모델 호출 한도에 닿은 뒤의 종합은 모델 없이 코드가 만든 틀 문장으로 쓴다.
@@ -222,6 +225,15 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 - `read_attrs`는 수치마다 부르지 않는다. 같은 표의 같은 열, 또는 같은 문장의 수치들에 한 번 부르고 결과를 나눠 쓴다.
 - `ask_user`는 마디마다 대기 1건, 실행마다 `max_questions`건까지다. 선택지 목록의 끝에만 나온다.
 - 뒤따를 걸음이 표시 검사로 막힐 선택지(대상이 `internal`인데 `internal_model`이 없음)는 `loop.policy`가 `llm.gate.route`에 미리 물어 목록에서 뺀다. 뺀 수는 실행 기록에 남긴다(`step.options_blocked`). 그래도 뒤따른 걸음이 `blocked_label`로 실패하면 그 서명을 소진한 것으로 보고 다음 주기로 간다. 마디 전체를 바로 `limit`로 두지 않는다.
+
+### 다시 찾기 (추가 정보 필요)
+
+- **대상**: `hold`(`needs_info`)인 마디의 후손 가운데 `limit`인 잎이다. 사용자가 보류한 마디(`user_hold`, `user_drop`)와 사용자 답을 기다리는 마디(`pending`, `ask_user`)는 다시 열지 않는다.
+- **유휴 시간**: 실행 중에 열린 마디가 없어 `all_closed`로 멈추려 할 때, 실행 한도가 남았으면 대상을 다시 열고(`counters`를 0으로) 조사를 잇는다. 한 실행에서 같은 마디는 한 번만 다시 연다. 다시 연 마디는 마디 고르기에서 맨 뒤다. 그 사이 다른 마디가 적재한 자료로 다시 찾는다.
+- **사용자 요청**: `tele run --revisit [--node A]`는 유휴 시간을 기다리지 않고 대상을 바로 다시 연다(`--node`면 그 마디 밑만). `tele agenda reopen <마디>`도 그 마디 밑의 대상을 함께 연다.
+- 루프가 다시 연 것은 실행 기록의 `revisit` 사건(마디 번호, `trigger`: `idle` 또는 `user`)으로 남는다. `tele agenda reopen`은 실행 밖의 조작이라 `revisit` 사건을 쓰지 않는다. 연 마디의 상태는 `agenda.jsonl`에 남는다.
+- 다시 연 마디에서는 `search`와 `read`의 서명이 같아도, 그 서명의 마지막 호출에 적힌 `corpus_rev`가 지금과 다르면 다시 실행할 수 있다. 그 사이 적재된 자료로 같은 탐색을 다시 하기 위해서다. `corpus_rev`가 같으면 이전처럼 거른다. 다시 연 잎이 또 한도에 닿으면 위 마디는 `needs_info`로 남는다.
+- 실행 밖에서 스스로 다시 찾지 않는다(00의 범위 밖: 예약 실행과 상시 감시).
 
 ## 행동 (닫힌 목록)
 
@@ -251,7 +263,7 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 
 - 기준 적용과 크기 재기는 따로 행동을 두지 않는다. 기준 적용은 성격이 `term`인 사실과 `test`가 있는 계산이다. 크기 재기는 `as_size`인 `compute`이고 결과 주장을 마디의 `size`에 붙인다.
 - 시나리오는 `scenario`가 다른 추정 여럿과 그 하위 마디로 적는다.
-- 외부로 나가는 검색어는 전송 모드가 `external`이고 그 검색어를 낸 묶음의 표시가 `public`일 때만 자동으로 나간다. 표시가 `internal`이거나 모드가 `local`이면 권한 수준과 관계없이 검색어 원문을 대기열에 올려 승인받는다. 코드가 만든 검색어의 표시는 재료마다의 표시를 합친 값이다. 재료는 마디 질문(마디의 `label`), 개체 이름(개체의 `label`), 별칭(`aliases.json`의 `label`), 지식 묶음의 `section_hints`(묶음의 `label`)다.
+- 외부로 나가는 검색어는 전송 모드가 `external`이고 그 검색어를 낸 묶음의 표시가 `public`일 때만 자동으로 나간다. 표시가 `internal`이거나 모드가 `local`이면 권한 수준과 관계없이 검색어 원문을 대기열에 올려 승인받는다. 코드가 만든 검색어의 표시는 재료마다의 표시를 합친 값이다. 재료는 마디 질문(마디의 `label`), 개체 이름(개체의 `label`), 별칭(`aliases.json`의 `label`), 개체의 외부 식별자(`code_labels`의 그 키의 표시. 식별자만 보내도 개체의 `label`을 함께 합친다), 지식 묶음의 `section_hints`(묶음의 `label`)다.
 - 외부로 나갈 검색어의 승인은 원문을 하나씩 보고 한다. `tele approve --all`은 표시가 `internal`인 `external_query`와, 모드가 `local`일 때의 모든 `external_query`를 건너뛰고 건너뛴 수를 알린다.
 - 화면 없는 실행에서 승인이 필요한 행동은 실행을 막지 않는다. 대기열에 쌓이고 그 마디만 `hold`가 된다.
 
@@ -378,7 +390,8 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 |---|---|---|
 | 질문하거나 계기를 준다 | `tele ask "<글>" [--file F --label public\|internal] [--url U] [--kind K] [--trigger T] [--yes]` | 이미 아는 것(주장과 발행일, 이후 자료 확인 여부), 아젠다 초안 |
 | 자연어로 조작한다 | `tele say "<글>" [--yes]` | 해석한 명령. 확인 뒤 실행. `--yes`는 조회 조작에만 통하고, 장부나 아젠다에 쓰는 조작은 항상 확인받는다 |
-| 아젠다를 고친다 | `tele agenda [show\|add\|edit\|hold\|drop\|reopen\|move]` | 나무(상태, 크기, 주장 수). `drop`은 지우지 않고 `hold`로 둔다 |
+| 아젠다를 고친다 | `tele agenda [show\|add\|edit\|hold\|drop\|reopen\|move]` | 나무(상태, 크기, 주장 수). `drop`은 지우지 않고 `hold`로 둔다. `reopen`은 `needs_info` 밑의 멈춘 잎도 연다 |
+| 답하지 못한 질문을 다시 찾게 한다 | `tele run --revisit [--node A]` | 다시 연 마디, 이어서 조사 진행 |
 | 범위를 넓히거나 좁힌다 | `tele scope <마디> [--sources] [--from] [--to]`, `tele level <수준>` | 바뀐 조사 계획(영향받는 마디) |
 | 자료를 넣는다 | `tele add <파일> --date … --label public\|internal`, `tele fetch <주소\|출처의 식별자> [--kind K]` | 적재 요약, 새로 보이는 것, 충돌, 변화, 기준 다름 |
 | 반박하거나 정보를 준다 | `tele premise "<글>" [--about <주장>] [--value … --like <주장> \| --unit --scale --currency --basis --period]`, `tele claim link <전제> <사실> --relation supports\|contradicts` | 전제 번호, 기존 주장과의 차이, 근거를 찾는 마디 |
@@ -386,10 +399,11 @@ cli, tui → ops → loop → steps, actions → llm, connectors, report
 | 전제나 수치를 바꾼다 | `tele set <주장> [--value …] [--like <주장> \| 속성 인자]`, `tele whatif <주장>=<값> …` | 다시 계산된 값(이전 → 새), 재검토가 붙는 추정과 제안. `whatif`는 기록하지 않는다 |
 | 받아들이거나 기각한다 | `tele accept <주장> [--reason …]`, `tele reject <주장> --reason …` | 보고에서 빠지는 제안 |
 | 지켜볼 대상으로 표시한다 | `tele watch <개체\|마디>` | 바뀐 우선순위 |
-| 멈추고 이어 간다 | `tele stop`, `tele run [--node] [--steps N]`, `tele status` | 현재 전송 모드, 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인. `internal_model`이 없는데 `internal` 문서가 있으면 "내부 자료는 읽지 않는다"는 경고 한 줄 |
-| 승인한다 | `tele pending`, `tele approve <요청\|--all>`, `tele deny <요청>` | 받을 자료의 제목과 출처, 나갈 검색어 원문. `--all`은 원문을 봐야 하는 검색어를 건너뛴다(위 "행동") |
+| 멈추고 이어 간다 | `tele stop`, `tele run [--node] [--steps N] [--revisit]`, `tele status` | 현재 전송 모드, 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인. `internal_model`이 없는데 `internal` 문서가 있으면 "내부 자료는 읽지 않는다"는 경고 한 줄 |
+| 승인한다 | `tele pending`, `tele approve <요청\|--all> [--pick <후보>]`, `tele deny <요청>` | 받을 자료의 제목과 출처, 나갈 검색어 원문, 식별자 후보. `--all`은 원문을 봐야 하는 검색어와 식별자 후보 고르기(`code`)를 건너뛴다(위 "행동"). `code` 요청은 `--pick`으로만 승인하고, `deny`는 후보를 모두 `rejected`로 적는다 |
 | 보고서로 내보낸다 | `tele report [--node]`, `tele export [--format md\|json] [--public-only]` | 보고 |
 | 찾아본다 | `tele search`, `tele docs`, `tele show <위치>`, `tele notes`, `tele pack` | 위치 주변의 원문, 개체의 이웃 |
+| 대상의 식별자를 정한다 | `tele notes code <개체> [--lookup \| --pick <후보> \| --set <키>=<값>]` | 개체의 식별자와 후보(이름, 값, 찾은 조회). 고르거나 적은 식별자는 같은 개체 번호로 확정된다 |
 | 전송 모드를 바꾼다 | `tele switch [external\|local]` | 바뀐 모드, 이후 입력 글의 표시, 모델 호출이 가는 별칭. 인자가 없으면 현재 모드만 보인다. 바꿀 수 없으면 이유와 함께 실패한다 |
 | 준비하고 점검한다 | `tele init`, `tele new <폴더> [--mode external\|local]`, `tele claim add --loc <위치>`, `tele verify`, `tele ui` | `verify`는 장부의 모든 줄을 다시 확인한다 |
 

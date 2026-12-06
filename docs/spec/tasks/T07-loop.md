@@ -7,6 +7,7 @@
 ## 만들 파일
 
 - `src/telescope_cli/loop/machine.py`, `limits.py`, `permissions.py`
+- 고치는 파일: `agenda/priority.py`(`next_node`에 다시 연 마디를 맨 뒤로 보내는 인자)
 - `src/telescope_cli/report/build.py`, `render.py`, `report/check.py`(T06의 `check_text`에 `check_sentence`를 더한다)
 - `src/telescope_cli/ops/session.py`(T01의 것에 더한다)
 - `cli.py`에 `ask`, `run`, `stop`, `status`, `switch`, `pending`, `approve`, `deny`, `level`, `report` 명령
@@ -30,7 +31,7 @@
    - `choose`가 실패하면 실패를 기록하고 `policy.default_choice`를 쓴다. `None`이면 행동 없이 걸음을 끝낸다.
    - 표시 검사로 막힌 걸음은 01의 "멈춤 조건" 표대로 다룬다. `choose`가 `blocked_label`로 막히면(대상 마디가 `internal`이고 `internal_model`이 없음) 모델 없이 `policy.default_choice`를 쓴다. `agenda` 단계의 `plan`이 같은 사유로 막히면 그 마디를 잎으로 둔다. 뒤따른 걸음이 `blocked_label`로 실패하면 그 서명을 소진한 것으로 보고 다음 주기로 간다. `policy.options`가 표시 검사로 뺐거나 막힌 선택지가 있고 남은 선택지가 없을 때만 마디를 `limit`(`blocked_label`)로 둔다. `policy.options`가 뺀 수는 `choose`의 `step` 줄에 `options_blocked`로 남긴다.
    - `external_not_allowed`로 막힌 걸음(걸음 도중 `local`로 바뀜)은 서명과 `failures`에 세지 않고 다음 걸음 경계에서 다시 돈다.
-   - 닫는 조건은 마디 주기마다 확인한다. 닫는 것은 조건을 채웠고, `propose_close`가 왔거나 그 마디에 읽지 않은 탐색 결과의 `read` 선택지가 남지 않았을 때다(01의 "닫는 시점"). 잎이 아닌 마디는 자식이 모두 열림이 아니게 되면 닫는다.
+   - 닫는 조건은 마디 주기마다 확인한다. 닫는 것은 조건을 채웠고, `propose_close`가 왔거나 그 마디에 읽지 않은 탐색 결과의 `read` 선택지가 남지 않았을 때다(01의 "닫는 시점"). 잎이 아닌 마디는 자식이 모두 열림이 아니게 되면 01의 표대로 `answered` 또는 `hold`(`needs_info`)로 판정한다(`close.apply`). 마디의 상태를 `limit`나 `hold`로 바꾸거나 다시 열 때마다 그 부모에 `close.apply`(부모가 닫혀 있으면 `close.recheck`)를 돌려 부모 사슬을 다시 판정한다.
    - 모델 호출 한도는 호출마다 호출 직전에 본다. 행동 중간에 닿으면 남은 조각을 `chunks_skipped`와 `redo`에 적고 그 주기를 끝낸다.
    - 승인이 필요한 행동은 실행하지 않고 대기열에 올린 뒤 마디를 `hold`(`pending`)로 두고 다음 마디로 간다.
    - T05의 `dropped` 항목은 사유와 함께 `ledger.store.reject_item`으로 넘긴다. 다른 길로 `rejected.jsonl`에 쓰지 않는다.
@@ -39,6 +40,7 @@
    - `choose`가 실패해 `policy.default_choice`를 쓸 때, 코드가 마디 질문에서 만든 검색어의 표시는 그 마디의 `label`이다.
 3. 원자적 기록: 걸음 하나의 결과는 확인이 모두 끝날 때까지 메모리에만 둔다. 쓰는 순서는 `calls.jsonl` → 장부 → `agenda.jsonl` → `pending.jsonl` → 실행 기록(`step`, `action`, `claims`, `node`)으로 고정한다. 중단된 걸음은 `outcome: aborted`인 `step` 사건만 남긴다. 재개할 때 `step` 사건이 없는 `step_id`의 줄을 찾으면 `aborted`로 적고 그 걸음을 다시 돌리지 않는다.
 4. 계수기와 멈춤
+   - 다시 찾기(01): 열린 마디가 없어 `all_closed`로 멈추려 할 때, 실행 한도가 남았으면 `hold`(`needs_info`) 마디 밑의 `limit` 잎을 다시 열고(`counters`를 0으로) 조사를 잇는다. 한 실행에서 같은 마디는 한 번만 연다. 사용자가 보류한 마디와 답을 기다리는 마디는 열지 않는다. 다시 연 마디는 `agenda.priority`의 순서에서 지켜보기 표시와 관계없이 맨 뒤로 보낸다(`exclude`가 아니라 뒤로 미루는 인자). 대상은 T04의 `ops.agenda.revisit_targets`로 구한다. 다시 연 마디의 `search`와 `read`는 같은 서명이라도 마지막 호출의 `corpus_rev`가 지금과 다르면 다시 고를 수 있다(01의 "다시 찾기"). 열린 마디가 없고 승인 대기와 다시 찾을 잎이 함께 있으면 `waiting_user`로 멈추기 전에 먼저 다시 찾는다. `revisit` 사건(`node_ids`, `trigger: idle`)을 쓴다. `--revisit`은 실행을 시작할 때 같은 일을 하고 `trigger: user`로 쓴다. 다시 열 대상이 없을 때만 `all_closed`다.
    - 마디의 `counters`는 마디 주기마다 새 줄로 올린다. `node_steps`는 주기의 수이고 `max_model_calls`는 재시도를 포함한 호출 수다. 새 주장이 하나라도 들어가면 `idle`을 0으로 돌린다. 걸음 실패는 `failures`를 올리고 성공하면 0으로 돌린다.
    - 01의 "멈춤 조건" 표의 조건과 이유를 모두 만든다. 마디의 `idle_node`에서는 부재 조건을 채웠는지 `agenda.close`에 묻고, 아니면 `limit`(`no_new_claims`)다.
    - 실행이 끝나면 `run_end`에 `stop_reason`, `counts`, `cost`를 쓴다. 한도로 멈춘 실행도 `synthesize`를 거친다. `waiting_user`와 `user_stop`은 `paused`로 가고 보고를 만들지 않는다.
@@ -46,7 +48,7 @@
 6. `loop/permissions.py`
    - `allowed(action_needs, level) -> bool`. 수준은 `ask` < `collect` < `auto`다. `allow_external`은 수준으로 풀리지 않는다.
    - `enqueue(ws, request)`, `fold(ws)`, `decide(ws, req_id, approved)`: 02의 `pending.jsonl` 모양으로 같은 `req_id`의 새 줄을 추가한다. 이 작업은 `branch`와 `question`을 다룬다(`fetch`, `external_query`는 T08).
-   - `branch`를 승인하면 마디에 `approved: true`를, 거절하면 `hold`(`user_drop`)를 쓴다. `question`은 승인하면 `done`으로 닫고 마디를 다시 연다. 질문의 답은 사용자가 `tele premise`로 적는다.
+   - `branch`를 승인하면 마디에 `approved: true`를, 거절하면 `hold`(`user_drop`)를 쓴다. `question`은 승인하면 `done`으로 닫고 마디를 다시 연다. 마디를 다시 열 때도 부모 사슬을 다시 판정한다(`needs_info`인 조상은 `open`이 된다). 질문의 답은 사용자가 `tele premise`로 적는다.
 7. 실행 표시: 조사를 시작할 때 `.run`에 프로세스 번호를 쓰고 끝나면 지운다. `.run`이 있고 그 프로세스가 살아 있으면 두 번째 조사는 시작하지 않는다. 죽은 프로세스의 `.run`은 치우고 이어 간다. `.stop`은 걸음 경계마다 확인하고, 있으면 지운 뒤 `user_stop`으로 멈춘다. Ctrl-C 한 번은 `.stop`과 같고, 두 번이면 걸음을 `aborted`로 끝낸다.
 8. `report/check.py`: `check_sentence(sentence, ledger, entities) -> (통과한 문장 | None, 사유)`. 01의 "보고 문장 규칙" 1~4를 순서대로 본다.
    - 가리킨 주장이 없거나, 현재 판이 아니거나, `review_needed`나 `rejected` 표시가 있으면 버린다. 기각된 추정에 기댄 제안도 버린다.
@@ -65,7 +67,7 @@
 10. `report/render.py`: `to_terminal(report)`와 `to_json(report)`. 터미널 출력은 문장 끝에 주장 번호와 종류 표시를, 사실 아래에 인용 줄과 발행일을 보인다. 답하지 못한 질문과 집계, 기준 시점을 끝에 붙인다. Markdown은 T13이다.
 11. `ops/session.py`와 명령. 명령은 함수와 일대일이고 `cli.py`에는 로직을 두지 않는다.
     - `tele ask "<글>" [--file F --label public|internal] [--kind K] [--trigger T] [--yes]`: `--file`은 먼저 적재한다(T02). `--file`이 있으면 `--label`이 필수이고, 없으면 적재하지 않고 실패한다. 파일의 표시를 전송 모드로 정하지 않는다. 뿌리 마디의 `label`은 계기 글의 표시이고 계기 문서의 표시는 합치지 않는다(`# 미정: U48`). 계기 문서는 묶음에 문서 카드로 따로 들어간다. 이미 아는 것과 아젠다 초안을 보인다. `--yes`면 조사와 보고까지 간다.
-    - `tele run [--node A] [--steps N]`: `review`에서는 확정으로 보고 조사한다. `paused`에서는 파일을 접어 이어 간다. `--steps`는 이번 실행의 걸음 수 상한이다.
+    - `tele run [--node A] [--steps N] [--revisit]`: `review`에서는 확정으로 보고 조사한다. `paused`에서는 파일을 접어 이어 간다. `--steps`는 이번 실행의 걸음 수 상한이다. `--revisit`은 아래 "다시 찾기"의 사용자 요청이다.
     - `tele switch [external|local]`(`ops.session.switch`): 인자가 없으면 현재 모드, 이후 입력 글의 표시, 호출이 가는 별칭을 보인다. 인자가 있으면 검사한 뒤 `tele.toml`의 `mode`만 고친다. `allow_external = false`에서 `external`은 거부한다. `internal_model`이 없거나 그 별칭이 외부 전송이면 `local`은 거부한다. 거부는 이유와 고칠 설정 이름을 밝히고 아무것도 바꾸지 않는다. 같은 모드로 바꾸면 아무것도 쓰지 않는다. 조사가 돌고 있어도 받을 수 있고, 루프가 다음 걸음 경계에서 반영한다. `user_op` 사건은 다른 조작과 같이 남는다. `internal_model`이 없고 `internal` 문서가 있으면 `switch`, `status`, 조사를 시작할 때의 첫 진행 줄이 "내부 자료는 읽지 않는다"는 경고 한 줄을 낸다.
     - `tele ask`의 계기 글과 손으로 만든 줄의 표시는 그 명령을 받은 때의 모드로 정한다(`labels.for_input`). 명령 하나는 모드를 한 번만 읽는다.
     - `tele approve --all`은 `external_query`를 원문 없이 한꺼번에 승인하지 않는다. 건너뛰는 규칙과 알림은 T08이 더한다.
@@ -100,6 +102,7 @@ tele run && tele report
 
 테스트에는 다음 경우가 있어야 한다.
 
+- 다시 찾기: 자식이 모두 한도에 닿은 마디가 `needs_info`가 되고 보고에 "추가 정보 필요"로 나옴. 같은 실행의 유휴 시간에 그 잎이 한 번만 다시 열리고, 그 사이 적재된 자료로 사실이 붙으면 위 마디가 `answered`가 됨. `--revisit`이 `trigger: user`로 바로 엶. 사용자가 보류한 잎은 열리지 않음.
 - 끝까지 돌기: FakeLLM 대본으로 질문 하나가 `all_closed`로 끝나고, 보고의 모든 내용 문장이 실재하는 주장 번호를 가진다.
 - 모델을 바꿔도 같은 절차: 같은 fixture 워크스페이스와 같은 질문을 FakeLLM 대본 둘(가지와 고르기를 많이 내는 대본, 가지 하나와 `none`·빈 응답이 섞인 대본)로 돌린다. 두 실행 모두 `stage` 사건의 순서가 01의 전환 표 안에 있고, `tele verify`가 통과하고, 보고에 모든 마디가 상태와 함께 나오고, 내용 문장이 모두 주장 번호를 가진다. 달라지는 것은 주장 수, 마디 수와 깊이, `counts`뿐임을 단언한다. 같은 대본을 외부 명령 어댑터(T05)로도 한 번 돌려 결과 모양이 같음을 본다.
 - 아젠다: `--kind`가 없는 뿌리가 `locate`, `--file`이 있으면 `trigger.type`이 `document`, 뿌리의 `plan` 실패 뒤 잎 하나로 조사, 집합 마디에서 `plan`이 한 번만 불리고 찍어 낸 마디에는 불리지 않음, `agenda` 단계에서 호출 한도에 닿으면 `review`로 감.
