@@ -57,6 +57,18 @@ class Bounds(BaseModel):
 
     forward_quarters: int = Field(default=8, ge=1)
     max_rounds: int = Field(default=2, ge=0)
+    # T09의 기준선(01의 "중요성 기준선"). 숫자는 03의 A30 등급의 기본값이다
+    enabled: bool = True
+    decision_entity: str = ""
+    base_claim: str = ""
+    base_order: list[str] = Field(default_factory=lambda: ["pretax_income", "revenue", "equity", "assets"])
+    pct: dict[str, str] = Field(default_factory=lambda: {"pretax_income": "0.05", "revenue": "0.01",
+                                                         "equity": "0.01", "assets": "0.01"})
+    pm_ratio: str = "0.75"
+    ct_ratio: str = "0.05"
+    flag_factor: str = "0.5"
+    event_ratio: str = "0.10"
+    measure_steps: int = Field(default=3, ge=0)
 
 
 class Settings(BaseModel):

@@ -26,7 +26,8 @@ from ..workspace import Workspace
 MAX_OPTIONS = 16
 QUERIES_MAX = 5
 #: 뒤따를 걸음과 그 역할(표시 검사로 막힐 선택지를 미리 뺄 때 쓴다).
-FOLLOW_ROLE = {"extract": "extract", "estimate": "synthesize", "propose": "synthesize"}
+FOLLOW_ROLE = {"extract": "extract", "pick_cells": "extract", "calc": "investigate", "estimate": "synthesize",
+               "propose": "synthesize"}
 CLOSE_KINDS = ("answered", "not_found")
 NODE_KINDS = tuple(k.value for k in NodeKind)
 
@@ -169,8 +170,9 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
         lab = _doc_label(ws, ids.parse_loc(loc).doc_id)
         if not pre("read", {"target": loc}):
             continue
-        push(Option("read", {"target": loc}, desc="구역 읽기", label=lab, target=("section", loc),
-                    target_label=lab, follow="extract"))
+        from ..actions.local import is_table
+        push(Option("read", {"target": loc}, desc="표 읽기" if is_table(ws, loc) else "구역 읽기", label=lab,
+                    target=("section", loc), target_label=lab, follow="pick_cells" if is_table(ws, loc) else "extract"))
     # 3. 새 검색어
     push(Option("search", {"purpose": "find"}, blanks=("queries",), desc="검색어를 정해 워크스페이스를 찾는다",
                 label=node.label, target_label=node.label))
@@ -204,6 +206,13 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     if node.kind in (NodeKind.ESTIMATE, NodeKind.OPTIONS):
         push(Option("search", {"purpose": "counter"}, blanks=("queries",), desc="반증 탐색(뒤집을 근거를 찾는다)",
                     label=node.label, target_label=node.label))
+    # 6'. 계산(T09). 쓸 수 있는 수치 주장이 있을 때만. 크기 재기는 value·estimate 마디에서 크기가 없을 때
+    if pre("compute"):
+        push(Option("compute", {"as_size": False}, desc="수치 주장으로 계산한다", label=node.label,
+                    target_label=node.label, follow="calc"))
+        if node.kind in (NodeKind.VALUE, NodeKind.ESTIMATE) and node.size is None:
+            push(Option("compute", {"as_size": True}, desc="크기를 잰다(결과는 배나 %)", label=node.label,
+                        target_label=node.label, follow="calc"))
     # 7~8. 초안
     if pre("draft_estimate"):
         push(Option("draft_estimate", {}, desc="추정 초안", label=node.label, target_label=node.label,

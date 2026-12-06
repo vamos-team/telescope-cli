@@ -189,6 +189,28 @@ def test_loop_closes_by_sufficiency_and_cuts_options(tmp_path, dart):
     assert node_ev and node_ev[0]["reason"] == "sufficient"
     cur = agenda_store.get(env.ws, root.node_id)
     assert (cur.status, cur.status_reason) == ("answered", "claims")
-    steps = [e for e in runlog.events(env.ws, rid, "step") if e.get("type") == "choose"]
+    steps = [e for e in runlog.events(env.ws, rid, "step") if e.get("type") == "choose" and e.get("node_id") == root.node_id]
     assert steps and (steps[0].get("options_cut") or {}).get("sufficient", 0) >= 1
     assert res["report"]["bounds"]["sufficiency_off_docs"] == bounds.sufficiency_off_docs(env.ws)
+
+
+def test_baseline_node_and_bound_event(tmp_path):
+    """T09: 판단 주체가 있고 기준치가 없으면 기준치 마디 하나(`origin: code`)가 생기고, `bound` 사건이 `unresolved`다."""
+    from telescope_cli import labels, runlog
+    from telescope_cli.agenda import store as agenda_store
+    from telescope_cli.loop import machine
+    from telescope_cli.notes import resolve
+    from tests.loopenv import Brain, io_for, loop_env
+    env = loop_env(tmp_path)
+    eid = resolve.ensure(env.ws, "가상회사", "company", None, "public")
+    llms = {a: Brain(alias=a, external=a == "api-a", children=[], prefer=("search", "recall"))
+            for a in ("api-a", "local-a")}
+    out = machine.start(env.ws, io_for(env, llms), text="가상회사 규모", label=labels.PUBLIC, yes=False)
+    agenda_store.update(env.ws, out["root"], target={"entities": [eid]})
+    res = machine.resume(env.ws, io_for(env, llms), max_steps=2)
+    machine.resume(env.ws, io_for(env, llms), max_steps=1)
+    code = [n for n in agenda_store.load(env.ws).nodes.values() if n.origin == "code"]
+    assert len(code) == 1 and code[0].target.entity == eid and code[0].parent == out["root"]
+    ev = runlog.events(env.ws, res["run_id"], "bound")
+    assert ev and ev[0]["status"] == "unresolved" and ev[0]["cause"] == "initial"
+    assert res["report"] is None or res["report"]["bounds"]["baseline"]["status"] == "unresolved"

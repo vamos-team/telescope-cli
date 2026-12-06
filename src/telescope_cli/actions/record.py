@@ -230,6 +230,61 @@ def run_ask_user(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx)
     return ActionResult(pending=pending, node_requests=[req], note=Note("사용자에게 질문을 올렸다", lab))
 
 
+# ---------------------------------------------------------------- compute(T09)
+
+
+class ComputeArgs(_Args):
+    as_size: bool = False
+
+
+def compute_inputs(ws: Workspace, node: Any) -> tuple[list[str], int]:
+    """마디에 붙은 현재 판 수치 주장 가운데 `usable`인 것과, 쓸 수 없어 뺀 수.
+
+    수치 사실, 계산, 수치인 사용자 전제, `value.num`이 찬 추정이 대상이다. 전제의 근거 찾기 마디라면 그 전제도 든다.
+    """
+    from ..ledger import quantity
+    from ..ledger.schema import numeric_attrs
+
+    view = ledger_store.view(ws)
+    mine = [c for c in view.current() if c.get("node_id") == node.node_id
+            or c["claim_id"] in (getattr(node, "basis_claims", None) or [])]
+    ok, bad = [], 0
+    for c in mine:
+        if c.get("kind") not in (ClaimKind.FACT, ClaimKind.CALC, ClaimKind.PREMISE, ClaimKind.ESTIMATE):
+            continue
+        if c.get("kind") == ClaimKind.ESTIMATE and (c.get("value") or {}).get("num") is None:
+            bad += 1
+            continue
+        if numeric_attrs(c) is None:
+            if c.get("kind") != ClaimKind.FACT or c.get("num"):
+                bad += 1
+            continue
+        if quantity.usable(c) and not view.is_rejected(c["claim_id"]):
+            ok.append(c["claim_id"])
+        else:
+            bad += 1
+    return sorted(ok), bad
+
+
+def _pre_compute(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    ok, _ = compute_inputs(ws, node)
+    if not ok:
+        return "계산에 쓸 수 있는 수치 주장(속성에 unknown이 없는 것)이 하나도 없다"
+    return None
+
+
+def _sig_compute(ws: Workspace, node: Any) -> Any:
+    return {"claims": compute_inputs(ws, node)[0]}
+
+
+def run_compute(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    ok, bad = compute_inputs(ws, node)
+    return ActionResult(follow=Follow("calc", {"claims": ok, "excluded": bad, "as_size": bool(args.get("as_size"))}),
+                        note=Note(f"계산: 수치 주장 {len(ok)}개, 뺀 것 {bad}개", node.label))
+
+
+register(ActionSpec(name="compute", args=ComputeArgs, run=run_compute, precondition=_pre_compute,
+                    signature_inputs=_sig_compute, follows="calc"))
 register(ActionSpec(name="draft_estimate", args=NoArgs, run=run_draft_estimate, precondition=_pre_estimate,
                     signature_inputs=_sig_estimate, follows="estimate"))
 register(ActionSpec(name="draft_proposal", args=NoArgs, run=run_draft_proposal, precondition=_pre_proposal,
@@ -241,4 +296,4 @@ register(ActionSpec(name="propose_close", args=CloseArgs, run=run_propose_close,
 register(ActionSpec(name="ask_user", args=AskArgs, run=run_ask_user, blanks=("text",), precondition=_pre_ask,
                     sig_exclude=("text",)))
 
-__all__ = ["AskArgs", "BranchArgs", "CloseArgs", "NoArgs", "basis_claims", "counter_calls", "live_estimates"]
+__all__ = ["AskArgs", "BranchArgs", "CloseArgs", "ComputeArgs", "NoArgs", "compute_inputs", "basis_claims", "counter_calls", "live_estimates"]

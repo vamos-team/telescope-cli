@@ -76,7 +76,7 @@ def test_premise_like_copies_attrs(ws, table_doc) -> None:
     out = claims.premise(ws, "내부 계획 매출", value="1500", like=cell["claim_id"])
     assert out["ok"]
     n = out["claim"]["num"]
-    assert n["value"] == "1500" and n["unit"] == UNKNOWN and all(v is None for v in n["src"].values())
+    assert n["value"] == "1500" and n["unit"] == cell["num"]["unit"] and all(v is None for v in n["src"].values())
 
 
 def test_premise_like_copies_given_attrs(ws) -> None:
@@ -451,3 +451,41 @@ def test_claim_add_on_bad_meta_is_error_not_crash(ws, basic_doc) -> None:
     (ws.root / "docs" / basic_doc / "meta.json").write_text("[]", encoding="utf-8")
     r = tele(ws, "claim", "add", "--loc", f"{basic_doc}#s0002.u004", "--speaker", "party", "--nature", "actual")
     assert r.exit_code == 1 and isinstance(r.exception, SystemExit), (r.output, r.exception)
+
+
+# ---------------------------------------------------------------- tele set의 표시와 마디(T09 검토)
+
+
+def _mode(ws, mode):
+    s = ws.settings
+    s.mode = mode
+    ws.save_settings(s)
+
+
+def test_set_premise_keeps_internal_label(ws) -> None:
+    from telescope_cli.ledger.schema import Ctx
+    p = store.append(ws, {"kind": "premise", "text": "secret-local-text",
+                          "num": {"value": "10", "unit": "원", "scale": "1", "currency": "KRW",
+                                  "basis": "consolidated", "period": "2025"}}, Ctx(mode="local")).claim
+    assert p["label"] == "internal"
+    _mode(ws, "external")
+    out = claims.set_value(ws, p["claim_id"], value="11")
+    new = store.view(ws).get(out["claim"]["claim_id"])
+    assert new["label"] == "internal" and new["text"] == "secret-local-text"
+    assert claims.verify_all(ws)["ok"]
+
+
+def test_set_estimate_keeps_step_label_and_node(ws, chain, counter_call, step_ctx) -> None:
+    e = store.append(ws, est([chain["f"]], counter_call()), step_ctx("internal", 3, node_id="a0001")).claim
+    assert e["label"] == "internal"
+    out = claims.set_value(ws, e["claim_id"], value="6")
+    new = store.view(ws).get(out["claim"]["claim_id"])
+    assert new["label"] == "internal" and new["node_id"] == "a0001"
+    assert claims.verify_all(ws)["ok"]
+
+
+def test_set_estimate_value_takes_input_mode(ws, chain) -> None:
+    _mode(ws, "local")
+    out = claims.set_value(ws, chain["e"], value="6")
+    assert store.view(ws).get(out["claim"]["claim_id"])["label"] == "internal"
+    assert claims.verify_all(ws)["ok"]

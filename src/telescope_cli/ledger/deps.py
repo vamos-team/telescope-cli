@@ -113,6 +113,14 @@ def fill(ws: Workspace, passed: Passed, ctx: Ctx, view: LedgerView, calls: dict[
         nl = node_label(ws, ctx.node_id)
         if nl is not None:
             parts.append(nl)
+    if kind in (ClaimKind.CALC, ClaimKind.PREMISE, ClaimKind.ESTIMATE) and f.get("supersedes") \
+            and view.get(f["supersedes"]):
+        # 다시 돌린 계산은 대체하는 줄의 표시를 잇는다(T09 요구 19). `tele set`으로 고친 전제와 추정도
+        # 이전 줄의 글(전제의 글, 추정의 text·falsifier)을 그대로 가지므로 이전 줄의 표시를 잇는다.
+        parts.append(view.get(f["supersedes"])["label"])
+    if kind == ClaimKind.ESTIMATE and ctx.mode is not None:
+        # 사용자가 `tele set --value`로 준 값은 입력한 때의 전송 모드의 표시를 갖는다
+        parts.append(labels.for_input(ctx.mode))
     if kind == ClaimKind.ABSENCE:
         calls = calls if calls is not None else load_calls(ws)
         parts.extend(calls[k]["query_label"] for k in f.get("calls") or [] if calls.get(k, {}).get("query_label"))
@@ -165,6 +173,8 @@ class _Recompute:
         refs = extract_deps(kind, claim)
         if kind == ClaimKind.PREMISE and claim.get("about"):
             refs.append(claim["about"])
+        if kind in (ClaimKind.CALC, ClaimKind.PREMISE, ClaimKind.ESTIMATE) and claim.get("supersedes"):
+            refs.append(claim["supersedes"])
         return refs
 
     def flags(self, claim: dict[str, Any]) -> tuple[str, bool]:
@@ -226,6 +236,13 @@ class _Recompute:
             nl = node_label(self.ws, claim.get("node_id"), claim.get("at"))
             if nl is not None:
                 parts.append(nl)
+        if kind in (ClaimKind.CALC, ClaimKind.PREMISE, ClaimKind.ESTIMATE) \
+                and claim.get("supersedes") in self.cache:
+            parts.append(self.cache[claim["supersedes"]][0])
+        if kind == ClaimKind.ESTIMATE and claim.get("supersedes") and claim.get("step_id") is None:
+            # 사용자가 고친 추정의 값은 입력한 때의 전송 모드의 표시를 갖는다. 모드는 기록에 남지 않으므로
+            # 저장된 표시를 그 값의 표시로 본다(사용자 전제와 같다)
+            parts.append(claim["label"])
         if kind == ClaimKind.ABSENCE:
             for k in claim.get("calls") or []:
                 ql = self.calls.get(k, {}).get("query_label")
@@ -340,7 +357,50 @@ def on_supersede(ws: Workspace, old_id: str, new_id: str) -> list[str]:
     return marked
 
 
+# ---------------------------------------------------------------- 계산 다시 돌리기
+
+
+def latest(view: LedgerView, cid: str) -> str:
+    """대체 사슬의 끝(현재 판). 갈래가 여럿이면 번호가 큰 쪽이다."""
+    seen = set()
+    while cid in view.superseded_by and cid not in seen:
+        seen.add(cid)
+        cid = max(view.superseded_by[cid])
+    return cid
+
+
+def recompute(ws: Workspace, superseded: str) -> list[tuple[str, str | None]]:
+    """`superseded`를 입력으로 쓰던 현재 판 계산을 다시 돌려 새 줄을 쓴다. ((이전, 새 번호 또는 None))의 목록.
+
+    입력은 대체 사슬의 끝으로 바꾼다. 새 줄의 `model`과 `prompt_hash`는 null이다. 통과하지 못하면 `ledger.store`가
+    탈락 기록을 남기고, 이전 판에 `review_needed`를 붙인다. 새 줄을 쓰면 그 줄의 `append`가 다음 단계를 다시 돌린다.
+    """
+    from . import store  # store가 이 모듈을 불러오므로 함수 안에서 불러온다
+
+    out: list[tuple[str, str | None]] = []
+    view = _load_view(ws)
+    targets = [c for c in view.current() if c.get("kind") == ClaimKind.CALC and superseded in (c.get("deps") or [])]
+    for c in sorted(targets, key=lambda x: x["claim_id"]):
+        view = _load_view(ws)
+        if not view.is_current(c["claim_id"]):
+            continue        # 앞선 단계에서 이미 새 판이 되었다
+        inputs = {k: latest(view, v) for k, v in (c.get("inputs") or {}).items()}
+        test = c.get("test")
+        req = {"kind": "calc", "expr": c["expr"], "inputs": inputs, "subject": c.get("subject"), "item": c.get("item"),
+               "supersedes": c["claim_id"],
+               "test": {"op": test["op"], "threshold": latest(view, test["threshold"])} if test else None}
+        r = store.append(ws, req, Ctx(node_id=c.get("node_id")))
+        if r.ok:
+            out.append((c["claim_id"], r.claim_id))
+            out.extend(getattr(r, "recomputed", []) or [])
+        else:
+            store.add_mark(ws, c["claim_id"], MarkKind.REVIEW_NEEDED, by=MarkBy.CODE,
+                           reason=ReviewReason.SUPERSEDED, cause=superseded)
+            out.append((c["claim_id"], None))
+    return out
+
+
 __all__ = [
     "Flags", "LocError", "StepNotFound", "dependents", "extract_deps", "fill", "node_label", "on_supersede",
-    "recompute_dates", "recompute_flags", "step_label", "tree",
+    "latest", "recompute", "recompute_dates", "recompute_flags", "step_label", "tree",
 ]

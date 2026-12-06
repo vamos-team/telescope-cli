@@ -403,10 +403,20 @@ class _RequestBase(_Model):
 
 
 class FactNumIn(_Model):
-    """사실 요청에 붙는 기대값. 속성은 받지 않는다(속성 확인은 T09)."""
+    """사실 요청에 붙는 기대값. 속성을 주면 코드가 `src` 위치에 그 표기가 있는지 본다(`quantity.check_num`).
+
+    주지 않은 속성은 코드가 규칙으로 찾는다(`quantity.find_attrs`). 저장되는 `num`의 모양은 02 그대로다.
+    """
 
     raw: str | None = None
     value: str | None = None
+    unit: str | None = None
+    scale: str | None = None
+    currency: str | None = None
+    basis: str | None = None
+    period: str | None = None
+    restated: str | None = None
+    src: dict[str, str | None] | None = None
 
     @field_validator("value")
     @classmethod
@@ -488,6 +498,8 @@ class CalcRequest(_RequestBase):
     expr: str
     inputs: dict[str, str]
     test: CalcTestIn | None = None
+    expect_value: str | None = None      # 다시 확인할 때만: 저장된 result.value(다르면 recompute_mismatch)
+    as_size: bool = False                # 크기 재기. 저장하지 않는다(결과 단위가 배나 %여야 한다)
 
     @field_validator("inputs")
     @classmethod
@@ -641,13 +653,13 @@ ClaimRequest = Annotated[
 _REQUEST = TypeAdapter(ClaimRequest)
 
 #: 확인이 아직 없는 종류. `verify.check`는 이 종류를 받지 않는다(T09, T10).
-UNVERIFIED_KINDS = frozenset({ClaimKind.MATCH, ClaimKind.CALC, ClaimKind.ABSENCE})
+UNVERIFIED_KINDS = frozenset({ClaimKind.MATCH, ClaimKind.ABSENCE})
 
 
 def parse_request(data: Any) -> Any:
     """요청 dict 또는 모델을 요청 모델로 바꾼다. 모양이 틀리면 ValueError."""
     if isinstance(data, BaseModel):
-        data = data.model_dump(mode="json", exclude_unset=False)
+        data = data.model_dump(mode="json", exclude_unset=True)
     if not isinstance(data, dict):
         raise ValueError("주장 요청은 객체다")
     return _REQUEST.validate_python(data)
@@ -796,7 +808,7 @@ class CalcTest(_Model):
     op: CalcOp
     threshold: str
     satisfied: bool
-    headroom: str
+    headroom: str | None       # 기준값이 0이면 null
 
 
 class CalcClaim(_ClaimBase):

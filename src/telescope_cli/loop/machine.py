@@ -36,16 +36,22 @@ from ..report import check as report_check
 from ..search.tokenize import nouns
 from ..steps import choose as choose_step
 from ..steps import estimate as estimate_step
+from ..steps import calc as calc_step
 from ..steps import extract as extract_step
+from ..steps import pick_cells as cells_step
+from ..steps import read_attrs as attrs_step
 from ..steps import plan as plan_step
 from ..steps import propose as propose_step
 from ..steps import synthesize as synth_step
 from ..steps.base import StepCtx, StepResult, load_prompt, run_step
+from ..ingest.shape import value_at as shape_value
 from ..workspace import ROLES, Workspace
+from . import baseline as baseline_mod
 from . import bounds, permissions, policy
 from .limits import Counters
 
-STEP_TYPES_BY_ROLE = {"agenda": ("plan",), "investigate": ("choose",), "extract": ("extract",),
+STEP_TYPES_BY_ROLE = {"agenda": ("plan",), "investigate": ("choose", "calc"),
+                      "extract": ("extract", "pick_cells", "read_attrs"),
                       "synthesize": ("estimate", "propose", "synthesize")}
 #: 01의 전환 표. 새 실행의 첫 `stage`는 `from`이 null이다. `tele report`는 어느 단계에서든 `synthesize`로 간다.
 TRANSITIONS = frozenset({
@@ -304,7 +310,79 @@ class Machine:
                 continue
             queue.extend(self.plan(node))
         self.identify()
+        self.baseline_node()
         self.stage("review", "draft_done")
+
+    # ---- 기준선(T09)
+    def baseline_node(self) -> str | None:
+        """판단 주체가 있고 기준치가 없으면 뿌리 밑에 `value` 잎 하나(`origin: code`, 승인됨, 라운드 0).
+        판단 주체당 1개다. 권한 수준과 관계없이 만든다. 한도에 걸리면 만들지 않는다."""
+        tree = agenda_store.load(self.ws)
+        root = tree.get(self.root)
+        bl = baseline_mod.baseline(self.ws, root)
+        if bl.status != "unresolved" or bl.decision_entity is None:
+            return None
+        for n in tree.nodes.values():
+            if n.origin == "code" and n.target.entity == bl.decision_entity:
+                return None
+        from ..notes import store as notes_store
+        ent = notes_store.get_entity(self.ws, bl.decision_entity) or {}
+        try:
+            node = agenda_store.add_node(self.ws, parent=self.root, kind="value",
+                                         question=f"{ent.get('name') or bl.decision_entity}의 기준 수치",
+                                         target={"entities": [bl.decision_entity]}, origin="code",
+                                         label=ent.get("label") or labels.INTERNAL, approved=True,
+                                         run_id=self.run_id, round=0)
+        except agenda_store.LimitError:
+            return None
+        self.run.node(node.node_id, None, "open", None)
+        return node.node_id
+
+    def check_bound(self) -> dict[str, Any] | None:
+        """걸음 경계에서 기준선을 다시 계산하고, 앞선 `bound` 사건과 다르면 새 사건을 쓴다.
+        원인: 처음이면 `initial`, 설정이 바뀌었으면 `user`, 기준치가 대체되었으면 `rebase`."""
+        tree = agenda_store.load(self.ws)
+        bl = baseline_mod.baseline(self.ws, tree.get(self.root))
+        ev = bl.event()
+        ev["settings"] = self.ws.settings.bounds.model_dump(mode="json")
+        prev = None
+        for rid in runlog.run_ids(self.ws):
+            for r in runlog.events(self.ws, rid, "bound"):
+                if r.get("root") == self.root:
+                    prev = r
+        if prev is not None and all(prev.get(k) == ev.get(k) for k in ev):
+            return None
+        if prev is None:
+            cause = "initial"
+        elif prev.get("settings") != ev["settings"]:
+            cause = "user"
+        else:
+            cause = "rebase"
+        self._bl = bl
+        return self.run.bound(root=self.root, cause=cause, **ev)
+
+    def size_check(self, node: Any) -> bool:
+        """열린 크기 규칙 대상 마디의 노출이 CT 미만이고 닫는 조건 미달이면 `limit`/`below_trivial`. 마디의
+        `bound` 필드(노출, 노출 주장, 약화 표시, 표시)를 새 줄로 쓴다. 멈췄으면 True."""
+        tree = agenda_store.load(self.ws)
+        bl = baseline_mod.baseline(self.ws, tree.get(self.root))
+        if bl.status != "set" or node.origin == "code":
+            return False
+        rule, ex = baseline_mod.size_rule(self.ws, node, bl, watched=priority.watched_ids(self.ws))
+        rec = ex.record()
+        if (node.bound or {}).get("override"):
+            rec["override"] = node.bound["override"]
+        if node.bound != rec:
+            node = agenda_store.update(self.ws, node.node_id, bound=rec)
+        if rule != "below_trivial":
+            return False
+        decision, _ = close.check(self.ws, node)
+        if decision is not None:
+            return False
+        before = self.snapshot()
+        agenda_store.set_status(self.ws, node.node_id, Status.LIMIT, "below_trivial")
+        self.node_event(before)
+        return True
 
     def plan(self, node: Any) -> list[str]:
         sid = self.next_step_id()
@@ -405,8 +483,11 @@ class Machine:
             why = self.boundary()
             if why:
                 return why
+            self.check_bound()
             self.run_approved()
             node = priority.next_node(self.ws, back=self.revisited, root=self.root, within=self.within)
+            if node is not None and self.size_check(node):
+                continue
             if node is None:
                 self.settle_open()
                 node = priority.next_node(self.ws, back=self.revisited, root=self.root, within=self.within)
@@ -498,7 +579,7 @@ class Machine:
         nodes = [tree.need(self.root), *tree.descendants(self.root)]
         before = self.snapshot()
         for n in sorted(nodes, key=lambda x: -x.depth):
-            if n.status == Status.OPEN and tree.children(n.node_id):
+            if n.status == Status.OPEN and [k for k in tree.children(n.node_id) if k.origin != "code"]:
                 close.apply(self.ws, n.node_id)
         self.node_event(before)
 
@@ -614,6 +695,10 @@ class Machine:
         f = ar.follow
         if f.step == "extract":
             follow_failed = self._extract(node, ar, out)
+        elif f.step == "pick_cells":
+            follow_failed = self._cells(node, ar, out)
+        elif f.step == "calc":
+            follow_failed = self._calc(node, ar, out)
         elif f.step in ("estimate", "propose"):
             follow_failed = self._draft(node, ar, out)
         return ar, follow_failed
@@ -659,6 +744,109 @@ class Machine:
                     continue
                 seen_locs.add(req["loc"])
                 out.claims.append((req, ctx))
+        self._attrs(node, out)
+        return self._read_call(ar, done_chunks, skipped, blocked)
+
+    def _cells(self, node: Any, ar: Any, out: _Pending) -> bool:
+        """표 경로(T09): 행 조각마다 `pick_cells`를 돌리고 칸마다 사실 요청을 만든다."""
+        lim = self.ws.settings.limits
+        bundles = cells_step.build(self.ws, node, ar.follow.inputs)
+        done_chunks: list[tuple[StepResult, Any]] = []
+        skipped: list[int] = []
+        blocked = False
+        seen = {req["loc"] for req, _ in out.claims}
+        for b in bundles:
+            if self.counters_with(out).exceeded(lim) is not None:
+                skipped.append(b.meta.get("chunk"))
+                continue
+            sid = self.next_step_id()
+            r = run_step(cells_step.SPEC, b, self.step_ctx(node.node_id, sid))
+            out.steps.append(r.record)
+            done_chunks.append((r, b))
+            if r.fail_reason == "blocked_label":
+                blocked = True
+            ctx = self._ctx_for(node, r)
+            for item, why in r.dropped:
+                out.drops.append((item, why, ctx))
+            for req in cells_step.to_requests(r, b):
+                if req["loc"] in seen:
+                    continue
+                seen.add(req["loc"])
+                out.claims.append((req, ctx))
+        self._attrs(node, out)
+        return self._read_call(ar, done_chunks, skipped, blocked)
+
+    def _attrs(self, node: Any, out: _Pending) -> None:
+        """수치 사실의 속성(T09 요구 9, 10). 규칙이 먼저 돌고, `unknown`이 남은 무리(같은 열, 같은 문장)마다
+        `read_attrs`를 한 번 부른다. 받은 답은 그 무리의 수치에 나눠 쓴다. 걸음이 실패해도 사실은 그대로 적는다."""
+        from ..ledger import quantity
+        lim = self.ws.settings.limits
+        groups: dict[tuple, list[tuple[int, list[str]]]] = {}
+        for i, (req, _) in enumerate(out.claims):
+            if req.get("kind") != "fact":
+                continue
+            try:
+                loc = ids.parse_loc(req["loc"])
+                if loc.kind not in ("cell", "number") or shape_value(self.ws, loc) is None:
+                    continue
+                found = quantity.find_attrs(self.ws, loc)
+            except (ValueError, KeyError, StopIteration):
+                continue
+            missing = [a for a in attrs_step.ASKABLE if found.values.get(a) == "unknown"]
+            if missing:
+                groups.setdefault(attrs_step.group_key(req["loc"]), []).append((i, missing))
+        for key, members in groups.items():
+            if self.counters_with(out).exceeded(lim) is not None:
+                break
+            locs = [out.claims[i][0]["loc"] for i, _ in members]
+            missing = sorted({m for _, ms in members for m in ms})
+            b = attrs_step.build(self.ws, locs, missing)
+            sid = self.next_step_id()
+            r = run_step(attrs_step.SPEC, b, self.step_ctx(node.node_id, sid))
+            out.steps.append(r.record)
+            got = attrs_step.accept(self.ws, r, b)
+            if not got:
+                continue
+            for i, ms in members:
+                req, ctx = out.claims[i]
+                num = dict(req.get("num") or {})
+                src = dict(num.get("src") or {})
+                for name in ms:
+                    if name not in got:
+                        continue
+                    value, where = got[name]
+                    if name == "unit":
+                        u, sc, cur = value
+                        num.update(unit=u, scale=sc)
+                        src["unit"] = where
+                        if cur is not None:
+                            num["currency"], src["currency"] = cur, where
+                    else:
+                        num[name], src[name] = value, where
+                if num:
+                    num["src"] = src
+                    # 묶음의 표시를 합친다(read_attrs 묶음이 internal이면 그 사실의 표시도 internal이 된다)
+                    lab = labels.merge([ctx.bundle_label or labels.PUBLIC, r.record.get("label") or labels.PUBLIC])
+                    out.claims[i] = ({**req, "num": num}, ctx.model_copy(update={"bundle_label": lab}))
+
+    def _calc(self, node: Any, ar: Any, out: _Pending) -> bool:
+        if self.counters_with(out).exceeded(self.ws.settings.limits) is not None:
+            return False
+        b = calc_step.build(self.ws, node, ar.follow.inputs)
+        sid = self.next_step_id()
+        r = run_step(calc_step.SPEC, b, self.step_ctx(node.node_id, sid))
+        out.steps.append(r.record)
+        ctx = self._ctx_for(node, r)
+        for item, why in r.dropped:
+            out.drops.append((item, why, ctx))
+        req = calc_step.to_requests(r, b, node)
+        if req is not None:
+            out.claims.append((req, ctx))
+        if ar.call is not None:
+            ar.call = dict(ar.call, follow="failed" if r.outcome == "failed" else r.outcome)
+        return r.outcome == "failed" and r.fail_reason != "blocked_label"
+
+    def _read_call(self, ar: Any, done_chunks: list, skipped: list, blocked: bool) -> bool:
         failed_chunks = sorted({b.meta.get("chunk") for r, b in done_chunks if r.outcome == "failed"} - {None})
         oks = [r for r, _ in done_chunks if r.outcome != "failed"]
         follow = "failed" if (done_chunks and not oks) else ("partial" if failed_chunks or skipped else "ok")
@@ -709,8 +897,8 @@ class Machine:
     def settle_parent(self, node_id: str) -> None:
         tree = agenda_store.load(self.ws)
         n = tree.get(node_id)
-        if n is None or n.parent is None:
-            return
+        if n is None or n.parent is None or n.origin == "code":
+            return      # 기준치 마디는 부모의 판정에 세지 않는다
         p = tree.need(n.parent)
         if p.status in close.CLOSED:
             close.recheck(self.ws, p.node_id)
@@ -740,6 +928,10 @@ class Machine:
                 continue
             if r.ok:
                 added_claims.append(r.claim)
+                if req.get("kind") == "calc" and req.get("as_size") and ctx.node_id:
+                    # 크기 재기(T09 요구 13): 결과 단위가 배나 %일 때만 장부가 받는다
+                    agenda_store.update(ws, ctx.node_id, size={"claim_id": r.claim_id,
+                                                               "ratio": r.claim["result"]["value"]})
             else:
                 rejected += 1
         for item, why, ctx in out.drops:
@@ -755,11 +947,16 @@ class Machine:
                     cut = self.branch_cut(req["parent"], req["question"], req.get("target") or {},
                                           req.get("basis_claims") or [])
                     if cut is not None:
+                        val, thr = getattr(self, "_cut_size", (None, None)) if cut in ("below_trivial", "below_materiality") else (None, None)
                         out.cuts.append({"rule": cut, "node_id": req["parent"],
+                                         "value": None if val is None else format(val, "f"),
+                                         "threshold": None if thr is None else format(thr, "f"),
                                          "proposed": {"kind": req["kind"], "question": req["question"],
                                                       "target": self._target_of(req.get("target"))},
                                          "basis": list(req.get("basis_claims") or []),
-                                         "label": self._cut_label(req)})
+                                         "label": labels.merge([self._cut_label(req),
+                                                                getattr(self, "_cut_bl_label", labels.PUBLIC)
+                                                                if val is not None else labels.PUBLIC])})
                         continue      # 마디를 만들지 않고 승인 대기에도 올리지 않는다
                     try:
                         child = agenda_store.add_node(ws, parent=req["parent"], kind=req["kind"], question=req["question"],
@@ -837,8 +1034,26 @@ class Machine:
         rnd = agenda_store.default_round(self.ws, tree, parent, target, None)
         ent = agenda_store._target_entity(target)
         done = bounds.propagated(self.ws, tree) if ent is not None else set()
-        return bounds.branch_cut(question=question, round_=rnd, as_of=s.as_of, quarters=s.bounds.forward_quarters,
-                                 max_rounds=s.bounds.max_rounds, target=ent, done_entities=done)
+        cut = bounds.branch_cut(question=question, round_=rnd, as_of=s.as_of, quarters=s.bounds.forward_quarters,
+                                max_rounds=s.bounds.max_rounds, target=ent, done_entities=done)
+        if cut is not None:
+            return cut
+        # 크기 규칙(T09 요구 28): 근거 노출 < CT면 `below_trivial`, 부모가 CT ≤ 노출 < PM이면 `below_materiality`
+        bl = baseline_mod.baseline(self.ws, tree.get(self.root))
+        if bl.status != "set":
+            return None
+        rule, value = baseline_mod.basis_cut(self.ws, bl, list(basis))
+        self._cut_size = (value, bl.CT)
+        self._cut_bl_label = bl.label
+        if rule is not None:
+            return rule
+        p = tree.get(parent)
+        if p is not None and p.origin != "code":
+            prule, ex = baseline_mod.size_rule(self.ws, p, bl)
+            if prule == "below_materiality":
+                self._cut_size = (ex.value, bl.PM)
+                return "below_materiality"
+        return None
 
     @staticmethod
     def _target_of(target: Any) -> str | None:
@@ -1012,6 +1227,7 @@ def resume(ws: Workspace, io: LoopIO, *, node: str | None = None, max_steps: int
         else:
             m.stage("investigate", "resume")
         m.identify()
+        m.baseline_node()
         if revisit:
             m.revisit("user", node)
         try:

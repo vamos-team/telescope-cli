@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
 from .. import jsonl
@@ -368,3 +369,146 @@ def _check_line(ws: Workspace, c: dict[str, Any], i: int, full: LedgerView, call
         problems.append(f"label: {e}")
     except (ValueError, LocError, KeyError) as e:
         problems.append(f"chain: {_first_line(e)}")
+
+
+# ---------------------------------------------------------------- 값 바꾸기(T09)
+
+
+def follow_sizes(ws: Workspace, pairs: list[tuple[str, str | None]]) -> list[str]:
+    """`size`를 준 계산이 새 판이 되면 마디의 `size`도 새 줄로 고친다. 고친 마디의 번호."""
+    moved = {old: new for old, new in pairs if new}
+    if not moved:
+        return []
+    out = []
+    for n in agenda_store.load(ws).nodes.values():
+        if n.size is not None and n.size.claim_id in moved:
+            new = store.get(ws, moved[n.size.claim_id])
+            agenda_store.update(ws, n.node_id, size={"claim_id": new["claim_id"], "ratio": new["result"]["value"]})
+            out.append(n.node_id)
+    return out
+
+
+def set_value(ws: Workspace, claim_id: str, *, value: str | None = None, like: str | None = None,
+              unit: str | None = None, scale: str | None = None, currency: str | None = None,
+              basis: str | None = None, period: str | None = None) -> dict[str, Any]:
+    """사용자 전제와 추정의 값과 속성을 바꾼다. 바뀐 것만 다른 새 줄이 이전 줄을 대체하고, 계산이 다시 돌며,
+    기댄 추정과 제안에 `review_needed`(`premise_changed`)가 붙고, 영향받는 마디가 다시 열린다. 사실에는 쓰지 못한다."""
+    v = LedgerView(store.load(ws), store.view(ws).marks)
+    old = v.get(claim_id)
+    if old is None:
+        raise ValueError(f"없는 주장이다: {claim_id}")
+    kind = old.get("kind")
+    if kind == ClaimKind.FACT:
+        raise ValueError("사실은 고치지 않는다. 다른 값을 주려면 `tele premise --about "
+                         f"{claim_id} --value …`로 사용자 전제를 적는다")
+    if kind not in (ClaimKind.PREMISE, ClaimKind.ESTIMATE):
+        raise ValueError(f"tele set은 사용자 전제와 추정에만 쓴다. {claim_id}는 {kind}다")
+    if not v.is_current(claim_id):
+        raise ValueError(f"{claim_id}는 현재 판이 아니다. {', '.join(v.superseded_by.get(claim_id, []))}를 고친다")
+    attrs = {"unit": unit, "scale": scale, "currency": currency, "basis": basis, "period": period}
+    given = {k: (_none_or(x) if k in ("currency", "basis") else x) for k, x in attrs.items() if x is not None}
+    if like is not None and given:
+        raise ValueError("--like와 속성 인자는 함께 주지 않는다")
+    if value is None and like is None and not given:
+        raise ValueError("바꿀 값(--value, --like, 속성 인자)이 없다")
+    req = verify.request_from_claim(old)
+    req["supersedes"] = claim_id
+    if kind == ClaimKind.PREMISE:
+        num = dict(req.get("num") or {})
+        if not num and value is None:
+            raise ValueError("수치가 아닌 전제에는 --value를 함께 준다")
+        if value is not None:
+            num["value"] = _canonical(value, "--value")
+        if like is not None:
+            num = {"value": num["value"]}
+            req["like"] = like
+        elif given:
+            if req.get("like"):
+                n = old.get("num") or {}
+                num.update({k: n.get(k) for k in ("unit", "scale", "currency", "basis", "period")})
+                req["like"] = None
+            num.update(given)
+            if "scale" in num and num["scale"] not in (None, "unknown"):
+                num["scale"] = _canonical(num["scale"], "--scale")
+        req["num"] = num
+        ctx = Ctx(node_id=old.get("node_id"), mode=ws.settings.mode)
+    else:
+        if given:
+            raise ValueError("추정의 속성은 --like로만 바꾼다(코드가 그 주장에서 복사한다)")
+        val = dict(req.get("value") or {})
+        if value is not None:
+            val = {"num": _canonical(value, "--value"), "low": None, "high": None, "label": None}
+        req["value"] = val
+        if like is not None:
+            req["like"] = like
+        # 붙은 마디를 잇는다. 사용자가 친 값은 지금 모드의 표시를 갖는다(이전 줄의 표시는 deps.fill이 잇는다)
+        ctx = Ctx(node_id=old.get("node_id"), mode=ws.settings.mode if value is not None else None)
+    r = store.append(ws, req, ctx)
+    out = _outcome(r)
+    if not r.ok:
+        return out
+    new_id = r.claim_id
+    redone = r.recomputed or []
+    view = store.view(ws)
+    marked = []
+    for c in deps.dependents(ws, new_id, view) + deps.dependents(ws, claim_id, view):
+        if c.get("kind") in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL) and c["claim_id"] not in marked:
+            store.add_mark(ws, c["claim_id"], MarkKind.REVIEW_NEEDED, by=MarkBy.CODE, reason="premise_changed",
+                           cause=claim_id)
+            marked.append(c["claim_id"])
+    sizes = follow_sizes(ws, redone)
+    reopened = [n.node_id for n in close.reopen_affected(ws, [claim_id, *[o for o, _ in redone]])]
+    out.update({"recomputed": [{"old": o, "new": n} for o, n in redone], "review_marked": marked,
+                "sizes": sizes, "reopened": reopened})
+    return out
+
+
+def _with_value(c: dict[str, Any], value: str) -> dict[str, Any]:
+    c = json.loads(json.dumps(c))
+    kind = c.get("kind")
+    if kind in (ClaimKind.FACT, ClaimKind.PREMISE) and c.get("num"):
+        c["num"]["value"] = value
+    elif kind == ClaimKind.ESTIMATE:
+        c["value"] = {"num": value, "low": None, "high": None, "label": None}
+    elif kind == ClaimKind.CALC:
+        c["result"]["value"] = value
+    else:
+        raise ValueError(f"{c.get('claim_id')}는 값을 바꿀 수 있는 수치 주장이 아니다")
+    return c
+
+
+def whatif(ws: Workspace, assignments: dict[str, str]) -> dict[str, Any]:
+    """같은 계산을 메모리에서만 돌린다. 어떤 파일에도 쓰지 않는다."""
+    from ..ledger import calc as calc_mod
+
+    view = store.view(ws)
+    cur = {c["claim_id"]: c for c in view.current()}
+    changed: dict[str, dict[str, Any]] = {}
+    for cid, val in assignments.items():
+        if cid not in cur:
+            raise ValueError(f"현재 판의 주장이 아니다: {cid}")
+        changed[cid] = _with_value(cur[cid], _canonical(val, cid))
+    rows = []
+    failed = []
+    for cid in sorted(cur):
+        c = cur[cid]
+        if c.get("kind") != ClaimKind.CALC or not any(d in changed for d in c.get("deps") or []):
+            continue
+        get = lambda x: changed.get(x) or cur.get(x) or view.get(x)  # noqa: E731
+        try:
+            tree_ = calc_mod.parse(c["expr"], (c.get("inputs") or {}).keys())
+            o = calc_mod.evaluate(tree_, {n: get(x) for n, x in c["inputs"].items()})
+            t = c.get("test")
+            test = calc_mod.apply_test(o, t["op"], get(t["threshold"])) if t else None
+        except calc_mod.CalcError as e:
+            failed.append({"claim_id": cid, "reason": e.reason, "detail": e.detail})
+            continue
+        new = json.loads(json.dumps(c))
+        new["result"] = o.result
+        new["test"] = test
+        changed[cid] = new
+        rows.append({"claim_id": cid, "old": c["result"]["value"], "new": o.result["value"],
+                     "unit": o.result["unit"], "satisfied": (test or {}).get("satisfied")})
+    review = sorted({d["claim_id"] for k in changed for d in deps.dependents(ws, k, view)
+                     if d.get("kind") in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL)})
+    return {"changed": list(assignments), "calcs": rows, "failed": failed, "review_needed": review}

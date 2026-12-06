@@ -26,12 +26,15 @@ def is_watched(node: Node, watched: set[str]) -> bool:
 
 def _key(node: Node, watched: set[str]) -> tuple:
     size = (0, Decimal(0)) if node.size is None else (1, -Decimal(node.size.ratio))
-    return (0 if is_watched(node, watched) else 1, size, node.depth, node.order, node.node_id)
+    # 지켜보기 → 중요 사건(T10, 재료가 아직 없어 건너뛴다) → 기준치 마디(`origin: code`) → 크기 → 깊이 → order
+    code = 0 if getattr(node, "origin", None) == "code" else 1
+    return (0 if is_watched(node, watched) else 1, code, size, node.depth, node.order, node.node_id)
 
 
 def candidates(tree: store.Tree) -> list[Node]:
     """`open`이고 `approved`이며 자식이 없는 마디."""
-    return [n for n in tree.nodes.values() if n.status == Status.OPEN and n.approved and not tree.children(n.node_id)]
+    return [n for n in tree.nodes.values() if n.status == Status.OPEN and n.approved
+            and not [k for k in tree.children(n.node_id) if getattr(k, "origin", None) != "code"]]
 
 
 def ranked(ws: Workspace) -> list[Node]:

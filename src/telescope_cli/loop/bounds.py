@@ -409,22 +409,35 @@ def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[di
     """보고의 `bounds` 블록(초안 §3.11). 기준선과 크기 규칙은 T09 전이라 판정 불가로 적는다."""
     rt = tree.get(root)
     off = sufficiency_off_docs(ws) if ws is not None else None
+    node_objs = [tree.get(i) for i in nodes if tree.get(i) is not None]
+    size_nodes = [n for n in node_objs if n.kind in ("value", "estimate") and n.origin != "code"]
+    base_blk = {"status": "not_applicable", "decision_entity": None, "base": None, "M": None, "PM": None,
+                "CT": None, "fallback": False, "sources": {}, "calibrated": False, "label": "public"}
+    unmeasured: list[str] = []
+    if ws is not None:
+        from . import baseline as _bl
+        b = _bl.baseline(ws, rt)
+        base_blk = b.block()
+        if b.status == "set":
+            unmeasured = [n.node_id for n in size_nodes if (n.bound or {}).get("exposure", "unknown") == "unknown"]
+    is_set = base_blk["status"] == "set"
+    defaults_only = all(v == "default" for v in (base_blk.get("sources") or {}).values())
     extra_notes = [f"출처 속성(assurance, primary)이 unknown인 문서 {off}건은 증거 충분성 판정에 쓰지 않았다"] if off else []
     return {
         "stop_kind": stop_kind(stop_reason, rt.status if rt else None, judged_reasons(tree, root, stop_reason)),
-        "baseline": {"status": "not_applicable", "decision_entity": None, "base": None, "M": None, "PM": None,
-                     "CT": None, "fallback": False, "sources": {}, "calibrated": False},
-        "residual": {"R": None, "undetermined_because": "no_baseline", "may_change": True},
-        "size_scope": {"size_nodes": 0, "all_nodes": len(nodes)},
+        "baseline": base_blk,
+        "residual": {"R": None, "undetermined_because": "not_computed" if is_set else "no_baseline", "may_change": True},
+        "size_scope": {"size_nodes": len(size_nodes) if is_set else 0, "all_nodes": len(nodes)},
+        "defaults_only": defaults_only,
         "boundary": boundary(tree, cuts, nodes),
         "rounds": rounds_table(tree, nodes),
         "leakage": None,
-        "unmeasured": [],
+        "unmeasured": unmeasured,
         "held_candidates": [c for c in cuts if c.get("rule") in CUT_RULES],
         "held_out": [c.get("cut_id") for c in cuts if c.get("rule") in HELD_OUT_RULES and c.get("cut_id")],
         "sufficiency_off_docs": off,
         "notes": [*extra_notes,
-            "기준치 미확정: 크기 기반 판정을 쓰지 않았다. 멈춤은 구조 조건(전파 1회, 포화)과 횟수 상한에 따른 것이다",
+            *([] if is_set else ["기준치 미확정: 크기 기반 판정을 쓰지 않았다. 멈춤은 구조 조건(전파 1회, 포화)과 횟수 상한에 따른 것이다"]),
             "멈춤 기준은 보정되지 않은 기본값이다",
         ],
     }

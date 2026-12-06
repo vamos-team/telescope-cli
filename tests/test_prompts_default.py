@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from telescope_cli.config import parse_config
-from telescope_cli.steps import base, choose, estimate, extract, plan, propose, synthesize
+from telescope_cli.steps import base, calc, choose, estimate, extract, pick_cells, plan, propose, read_attrs, synthesize
 from telescope_cli.steps.bundle import budget
 
 FIELDS = {
@@ -14,6 +14,9 @@ FIELDS = {
                "counter", "scenario", "text"],
     propose: ["based_on", "counter", "unverified", "text"],
     synthesize: ["sentences", "text", "claims", "tag"],
+    pick_cells: ["cells", "row", "col", "speaker", "nature", "subject"],
+    read_attrs: ["unit", "basis", "period", "value", "at"],
+    calc: ["expr", "inputs", "test", "op", "threshold"],
 }
 
 

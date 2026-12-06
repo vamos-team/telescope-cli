@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 단위가 다른 표(천원, 별도 기준). -->
+<report>
+  <title>가상 별도 보고서</title>
+  <section>
+    <title>요약 별도 재무 정보</title>
+    <table>
+      <caption>(단위: 천원, 별도 기준)</caption>
+      <thead>
+        <tr><th>구분</th><th>2025</th><th>2024</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>매출액</td><td>500,000</td><td>450,000</td></tr>
+        <tr><td>영업이익</td><td>50,000</td><td>(10,000)</td></tr>
+      </tbody>
+    </table>
+  </section>
+</report>

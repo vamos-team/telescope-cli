@@ -17,7 +17,7 @@ STOP_REASONS = (
 )
 EVENTS = (
     "run_start", "stage", "step", "action", "claims", "node",
-    "user_op", "approval", "mode", "revisit", "cut", "run_end",
+    "user_op", "approval", "mode", "revisit", "cut", "bound", "run_end",
 )
 #: 이 길이보다 짧은 환경 변수 값은 우연한 일치가 많아 검사하지 않는다.
 MIN_SECRET_LEN = 6
@@ -94,6 +94,10 @@ class Run:
                   "basis": [], "value": None, "threshold": None, **extra}
         fields["label"] = extra.get("label") or "internal"
         return self.event("cut", rule=rule, **fields)
+
+    def bound(self, **fields: Any) -> dict[str, Any]:
+        """02의 `bound` 사건(T09): 판단 주체, 기준치, M·PM·CT, 상태, 출처 등급, 원인, 표시."""
+        return self.event("bound", **fields)
 
     def end(self, stop_reason: str, counts: dict[str, int], cost: Any = "0", seconds: float = 0.0,
             **extra: Any) -> dict[str, Any]:

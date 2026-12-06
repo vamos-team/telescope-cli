@@ -196,12 +196,15 @@ def _brains(prefer):
 
 def test_loop_ask_waits_approve_runs_deny_not_again(tmp_path, dart):
     env = _run_env(tmp_path, "ask")
+    s = env.ws.settings     # 기준치 마디(T09)의 대기 없이 뿌리의 승인 흐름만 본다
+    env.ws.save_settings(s.model_copy(update={"bounds": s.bounds.model_copy(update={"enabled": False})}))
     eid = _coded(env)
     llms = _brains(("find_source", "propose_close"))
     out = _ask_root(env, llms, eid)
     res = machine.resume(env.ws, io_for(env, llms))
     assert res["stop_reason"] == "waiting_user" and dart.requests == []
-    [req] = [p for p in permissions.waiting(env.ws) if p["kind"] == "external_query"]
+    # 기준치 마디(T09)의 검색어 대기도 있을 수 있다. 뿌리의 것만 본다
+    [req] = [p for p in permissions.waiting(env.ws) if p["kind"] == "external_query" and p["node_id"] == out["root"]]
     root = agenda_store.get(env.ws, out["root"])
     assert (root.status, root.status_reason) == ("hold", "pending")
     session.approve(env.ws, req["req_id"])
@@ -219,7 +222,8 @@ def test_loop_denied_signature_not_offered_again(tmp_path, dart):
     llms = _brains(("find_source", "propose_close"))
     out = _ask_root(env, llms, eid)
     machine.resume(env.ws, io_for(env, llms))
-    [req] = [p for p in permissions.waiting(env.ws) if p["kind"] == "external_query"]
+    # 기준치 마디(T09)의 검색어 대기도 있을 수 있다. 뿌리의 것만 본다
+    [req] = [p for p in permissions.waiting(env.ws) if p["kind"] == "external_query" and p["node_id"] == out["root"]]
     session.deny(env.ws, req["req_id"])
     root = agenda_store.get(env.ws, out["root"])
     assert root.status == "open"
@@ -273,6 +277,9 @@ def test_masked_choose_find_source_has_no_canary(tmp_path, dart):
     env = _run_env(tmp_path, "auto")
     eid = _coded(env)
     llms = _brains(("find_source", "propose_close"))
+    # 기준치 마디(T09)가 공개 검색어로 같은 대상을 먼저 찾으면 뿌리의 검색어가 나오지 않는다. 뿌리만 본다
+    s = env.ws.settings
+    env.ws.save_settings(s.model_copy(update={"bounds": s.bounds.model_copy(update={"enabled": False})}))
     env.ws.save_settings(env.ws.settings.model_copy(update={"mode": "local"}))
     _ask_root(env, llms, eid, text="ZQXLOCALTEXT 가나전자 내부 검토")
     env.ws.save_settings(env.ws.settings.model_copy(update={"mode": "external"}))

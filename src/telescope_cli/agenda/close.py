@@ -185,7 +185,8 @@ def check(ws: Workspace, node: Node, *, tree: store.Tree | None = None, view: Le
     if extra < 0:
         raise ValueError("extra는 0 이상이다")
     tree = tree or store.load(ws)
-    kids = tree.children(node.node_id)
+    # 기준치 마디(`origin: code`)는 부모의 닫힘 판정에 세지 않는다(01의 "부모 판정에서 빼기")
+    kids = [k for k in tree.children(node.node_id) if getattr(k, "origin", None) != "code"]
     if kids:
         still_open = [k.node_id for k in kids if k.status == Status.OPEN]
         if still_open:
@@ -232,6 +233,8 @@ def apply(ws: Workspace, node_id: str, *, extra: int = 0) -> list[Node]:
             node = tree.need(cur)
             if not _judged(node) or not node.approved:
                 break
+            if cur != node_id and not [k for k in tree.children(cur) if k.origin != "code"]:
+                break   # 기준치 마디만 자식인 마디는 잎이다. 잎의 닫는 시점은 부르는 쪽이 본다
             if needs_info(node) and not tree.children(cur):
                 decision = None     # 자식을 잃은 needs_info 마디는 잎이다. 열어서 잎의 규칙으로 다시 본다
             else:

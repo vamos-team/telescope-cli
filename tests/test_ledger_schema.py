@@ -30,7 +30,6 @@ def test_request_refuses_code_filled_fields(field: str) -> None:
     {"period": "2026Q5"},
     {"supersedes": "c1"},
     {"num": {"value": "1,234"}},
-    {"num": {"value": "12", "unit": "원"}},   # 속성은 받지 않는다(T09)
     {"unknown_field": 1},
 ])
 def test_bad_request_is_value_error(bad) -> None:

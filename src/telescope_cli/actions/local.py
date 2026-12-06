@@ -170,9 +170,36 @@ def _pre_read(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Action
     return None
 
 
+def is_table(ws: Workspace, target: str) -> bool:
+    loc = ids.parse_loc(target)
+    sec = next((s for s in shape.list_sections(ws, loc.doc_id) if s["section_id"] == loc.section), None)
+    return bool(sec and sec.get("kind") == "table" and shape.load_table(ws, loc.doc_id, loc.section))
+
+
+def row_plan(ws: Workspace, target: str, chunk_chars: int) -> list[list[str]]:
+    """표 구역의 행을 조각으로 나눈다(01의 표 나누기). 조각은 행 번호의 목록이다. 표 설명과 머리행은 조각마다 다시 든다."""
+    loc = ids.parse_loc(target)
+    tbl = shape.load_table(ws, loc.doc_id, loc.section) or {"rows": []}
+    out: list[list[str]] = []
+    cur: list[str] = []
+    used = 0
+    cap = max(chunk_chars, 1)
+    for r in tbl["rows"]:
+        size = sum(len(str(c.get("raw") or "")) + 6 for c in r.get("cells") or []) + 8
+        if cur and used + size > cap:
+            out.append(cur)
+            cur, used = [], 0
+        cur.append(r["r"])
+        used += size
+    if cur:
+        out.append(cur)
+    return out
+
+
 def run_read(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
     target = args["target"]
-    plan = chunk_plan(ws, target, ctx.chunk_chars)
+    table = is_table(ws, target)
+    plan = row_plan(ws, target, ctx.chunk_chars) if table else chunk_plan(ws, target, ctx.chunk_chars)
     todo = list(range(1, len(plan) + 1))
     last = _last_read(ws, node.node_id, target)
     if last is not None and (last.get("read") or {}).get("redo"):
@@ -185,7 +212,10 @@ def run_read(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> 
     call = {"read": read, "results": [target]}
     if not give:
         return ActionResult(call=call, note=Note("읽을 문장 0개", lab))
-    follow = Follow("extract", {"section": target, "chunks": [{"index": i, "units": plan[i - 1]} for i in give]})
+    if table:
+        follow = Follow("pick_cells", {"section": target, "chunks": [{"index": i, "rows": plan[i - 1]} for i in give]})
+    else:
+        follow = Follow("extract", {"section": target, "chunks": [{"index": i, "units": plan[i - 1]} for i in give]})
     note = Note(f"구역 읽기: 조각 {len(give)}개, 남은 조각 {len(rest)}개", lab)
     return ActionResult(call=call, follow=follow, note=note)
 

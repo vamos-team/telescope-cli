@@ -839,3 +839,131 @@ def report_cmd(
 
 if __name__ == "__main__":
     app()
+
+
+# ---------------------------------------------------------------- T09: 값 바꾸기, whatif, 기준선
+
+
+def _assignments(items: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for it in items:
+        if "=" not in it:
+            _fail(ValueError(f"키=값 모양이어야 한다: {it}"))
+        k, v = it.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+@app.command("set")
+def set_cmd(
+    ctx: typer.Context,
+    claim: str = typer.Argument(..., help="사용자 전제나 추정의 번호"),
+    value: Optional[str] = typer.Option(None, "--value"),
+    like: Optional[str] = typer.Option(None, "--like", help="속성을 복사할 수치 주장"),
+    unit: Optional[str] = typer.Option(None, "--unit"),
+    scale: Optional[str] = typer.Option(None, "--scale"),
+    currency: Optional[str] = typer.Option(None, "--currency"),
+    basis: Optional[str] = typer.Option(None, "--basis"),
+    period: Optional[str] = typer.Option(None, "--period"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """전제나 추정의 값을 바꾼다. 영향받는 계산이 새 판으로 다시 돌고 이전 판은 남는다."""
+    try:
+        out = claims.set_value(_ws(ctx), claim, value=value, like=like, unit=unit, scale=scale, currency=currency,
+                               basis=basis, period=period)
+    except ValueError as e:
+        _fail(e)
+    lines = [f"새 줄: {out.get('new') or out.get('claim_id') or '-'}"]
+    for r in out.get("recomputed") or []:
+        lines.append(f"  다시 계산: {r['old']} → {r['new'] or '실패(재검토 표시)'}")
+    if out.get("review_marked"):
+        lines.append(f"  재검토 표시: {', '.join(out['review_marked'])}")
+    if out.get("reopened"):
+        lines.append(f"  다시 열린 마디: {', '.join(out['reopened'])}")
+    _emit(out, as_json, lines)
+
+
+@app.command("whatif")
+def whatif_cmd(
+    ctx: typer.Context,
+    assignments: list[str] = typer.Argument(..., help="<주장>=<값> 여럿"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """값을 바꿨을 때의 계산을 메모리에서만 보인다. 기록하지 않는다."""
+    try:
+        out = claims.whatif(_ws(ctx), _assignments(assignments))
+    except ValueError as e:
+        _fail(e)
+    lines = [f"{c['claim_id']}: {c['old']} → {c['new']}" for c in out.get("calcs") or []]
+    if out.get("failed"):
+        lines.append(f"다시 계산 실패: {', '.join(f['claim_id'] for f in out['failed'])}")
+    if out.get("review_needed"):
+        lines.append(f"재검토가 붙을 주장: {', '.join(out['review_needed'])}")
+    _emit(out, as_json, lines or ["바뀌는 계산이 없다"])
+
+
+bound_app = typer.Typer(help="중요성 기준선(판단 주체, 기준치, M·PM·CT)", no_args_is_help=False)
+app.add_typer(bound_app, name="bound")
+
+
+def _bound_lines(out: dict[str, Any]) -> list[str]:
+    lines = [f"기준선: {out.get('status')}  판단 주체 {out.get('decision_entity') or '-'}  "
+             f"기준치 {out.get('base') or '-'}({out.get('account') or '-'})",
+             f"  M {out.get('M') or '-'}  PM {out.get('PM') or '-'}  CT {out.get('CT') or '-'}  "
+             f"fallback {out.get('fallback')}  표시 {out.get('label')}"]
+    for s in out.get("skipped") or []:
+        lines.append(f"  건너뜀: {s}")
+    return lines
+
+
+@bound_app.callback(invoke_without_command=True)
+def bound_main(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) -> None:
+    if ctx.invoked_subcommand is None:
+        out = _agenda_call(agenda_ops.bound_show, _ws(ctx))
+        _emit(out, as_json, _bound_lines(out))
+
+
+@bound_app.command("show")
+def bound_show_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) -> None:
+    """현재 기준선을 보인다."""
+    out = _agenda_call(agenda_ops.bound_show, _ws(ctx))
+    _emit(out, as_json, _bound_lines(out))
+
+
+@bound_app.command("entity")
+def bound_entity_cmd(ctx: typer.Context, ref: str = typer.Argument(...), as_json: bool = typer.Option(False, "--json")) -> None:
+    """판단 주체를 정한다."""
+    out = _agenda_call(agenda_ops.bound_entity, _ws(ctx), ref)
+    _emit(out, as_json, _bound_lines(out))
+
+
+@bound_app.command("base")
+def bound_base_cmd(ctx: typer.Context, claim: str = typer.Argument(...), as_json: bool = typer.Option(False, "--json")) -> None:
+    """기준치 주장을 정한다."""
+    out = _agenda_call(agenda_ops.bound_base, _ws(ctx), claim)
+    _emit(out, as_json, _bound_lines(out))
+
+
+@bound_app.command("set")
+def bound_set_cmd(ctx: typer.Context, assignments: list[str] = typer.Argument(..., help="pct.<계정>=값, pm_ratio=값 …"),
+                  as_json: bool = typer.Option(False, "--json")) -> None:
+    """문턱 설정을 고친다(tele.toml)."""
+    out = _agenda_call(agenda_ops.bound_set, _ws(ctx), _assignments(assignments))
+    _emit(out, as_json, _bound_lines(out))
+
+
+@bound_app.command("off")
+def bound_off_cmd(ctx: typer.Context, node: Optional[str] = typer.Option(None, "--node"),
+                  as_json: bool = typer.Option(False, "--json")) -> None:
+    """크기 규칙만 끈다. --node면 그 마디만."""
+    out = _agenda_call(agenda_ops.bound_off, _ws(ctx), node)
+    _emit(out, as_json, _bound_lines(out) if node is None else [f"{node}: 크기 규칙 끔(user_off)"])
+
+
+@bound_app.command("whatif")
+def bound_whatif_cmd(ctx: typer.Context, assignments: list[str] = typer.Argument(...),
+                     as_json: bool = typer.Option(False, "--json")) -> None:
+    """기록하지 않고 바꾼 문턱을 보인다."""
+    out = _agenda_call(agenda_ops.bound_whatif, _ws(ctx), _assignments(assignments))
+    _emit(out, as_json, ["이전:", *_bound_lines(out["before"]), "이후:", *_bound_lines(out["after"]),
+                         f"다시 판정될 마디: {out['would_reopen']}"])
