@@ -6,9 +6,6 @@
 
 from __future__ import annotations
 
-import fcntl
-import os
-import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
@@ -65,44 +62,15 @@ class Rejected:
         return False
 
 
-_locks: dict[str, threading.RLock] = {}
-_locks_guard = threading.Lock()
-_depth = threading.local()
-
-
 @contextmanager
 def _ledger_lock(ws: Workspace) -> Iterator[None]:
     """장부의 쓰기(주장, 탈락, 표시)를 하나씩 한다. 확인과 쓰기 사이에 다른 쓰기가 끼지 않는다.
 
-    프로세스 사이는 파일 잠금, 스레드 사이는 RLock으로 막는다. 같은 스레드는 다시 들어가도 된다
-    (`append` 안에서 `on_supersede`가 `add_mark`를 부른다). 줄의 시각은 잠금 안에서 찍으므로
-    시각의 앞뒤가 쓴 순서다(`LedgerView.prefix`가 기댄다).
+    같은 스레드는 다시 들어가도 된다(`append` 안에서 `on_supersede`가 `add_mark`를 부른다).
+    줄의 시각은 잠금 안에서 찍으므로 시각의 앞뒤가 쓴 순서다(`LedgerView.prefix`가 기댄다).
     """
-    key = str(ws.ledger_dir)
-    with _locks_guard:
-        rlock = _locks.setdefault(key, threading.RLock())
-    with rlock:
-        depths: dict[str, int] = getattr(_depth, "d", None) or {}
-        _depth.d = depths
-        if depths.get(key, 0):
-            depths[key] += 1
-            try:
-                yield
-            finally:
-                depths[key] -= 1
-            return
-        ws.ledger_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(ws.ledger_dir / ".ledger.lock", os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                depths[key] = 1
-                yield
-            finally:
-                depths[key] = 0
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+    with jsonl.dir_lock(ws.ledger_dir / ".ledger.lock"):
+        yield
 
 
 def _ctx(ctx: Ctx | dict[str, Any] | None) -> Ctx:

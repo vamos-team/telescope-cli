@@ -29,14 +29,17 @@
 │   ├── tables/<section_id>.jsonl  # 표의 머리행과 행
 │   └── text/<section_id>.txt    # 정규화 텍스트. 대조와 검색의 대상
 ├── agenda.jsonl                 # 아젠다의 마디
+├── .agenda.lock                 # 아젠다 쓰기 잠금
 ├── ledger/
 │   ├── claims.jsonl             # 주장 7종
 │   ├── marks.jsonl              # 재검토, 사용자 판단, 지켜보기, 주장 사이의 연결
-│   └── rejected.jsonl           # 대조 탈락
+│   ├── rejected.jsonl           # 대조 탈락
+│   └── .ledger.lock             # 장부 쓰기 잠금
 ├── notes/
 │   ├── entities.jsonl
 │   ├── relations.jsonl
-│   └── aliases.json
+│   ├── aliases.json
+│   └── .notes.lock              # 개체와 별칭 쓰기 잠금
 ├── log/calls.jsonl              # 도구 호출 기록. 부재 주장의 근거
 ├── pending.jsonl                # 승인 대기
 ├── packs/<name>.yaml            # 지식 묶음(선택)

@@ -111,3 +111,33 @@ def step_ctx(ws):
                    bundle_label=label)
 
     return _make
+
+
+@pytest.fixture
+def raw_claim(ws):
+    """확인 길이 아직 없는 종류(대응, 계산, 부재)의 줄을 `claims.jsonl`에 직접 쓴다(T04 테스트의 준비용).
+
+    모양은 02의 저장 모양을 지킨다. 장부를 일부러 고치는 것이 아니라 T09·T10이 쓸 줄을 미리 흉내 낸다.
+    """
+    from telescope_cli import jsonl
+
+    def _make(kind: str, *, node_id=None, subject=None, period=None, deps=(), **fields):
+        n = len(jsonl.read(ws.claims_file)) + 1
+        rec = {"claim_id": f"c{n:06d}", "kind": kind, "node_id": node_id, "subject": subject, "item": None,
+               "period": period, "published_date": "2026-11-28", "label": "public", "assumed": False,
+               "deps": list(deps), "supersedes": None, "call_id": None, "run_id": None, "step_id": None,
+               "model": None, "prompt_hash": None}
+        if kind == "match":
+            rec.update(left=deps[0], right=deps[1], decision="confirmed", rejected_candidates=[],
+                       criteria=[{"name": "amount", "result": "match", "detail": ""}])
+        elif kind == "calc":
+            rec.update(expr="a", inputs={"a": deps[0]} if deps else {}, test=None, aligned=True,
+                       result={"value": "1", "unit": "원", "scale": "1", "currency": "KRW", "basis": None,
+                               "period": period})
+        elif kind == "absence":
+            rec.update(type="not_found", calls=[], structural_basis=None, scope_text="범위", corpus_rev="1-00000000")
+        rec.update(fields)
+        jsonl.append(ws.claims_file, rec)
+        return rec["claim_id"]
+
+    return _make

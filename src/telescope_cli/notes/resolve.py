@@ -1,0 +1,88 @@
+"""이름 → 개체. 규칙만 쓴다. 모델을 부르지 않고, 이름이 비슷하다는 이유로 합치지 않는다."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from ..workspace import Workspace
+from . import store
+
+# 법인 표기. NFKC를 거치면 ㈜는 (주)가 된다.
+_KO_CORP = re.compile(r"\((?:주|유|사|재)\)|주식회사|유한회사|유한책임회사|합자회사|합명회사|사단법인|재단법인")
+# 영문 법인 표기는 이름 끝에서, 앞에 공백이나 쉼표가 있을 때만 뗀다("Costco"의 co는 떼지 않는다).
+_EN_CORP = re.compile(
+    r"[\s,]+(?:co\.?\s*,?\s*ltd\.?|inc\.?|corp\.?|corporation|llc|l\.l\.c\.|ltd\.?|limited|plc|co\.?|company)$"
+)
+
+
+def normalize_name(name: str) -> str:
+    """전각 → 반각(NFKC), 영문 소문자, 법인 표기 제거, 공백 제거."""
+    text = unicodedata.normalize("NFKC", name or "").lower().strip()
+    text = _KO_CORP.sub(" ", text)
+    while True:
+        cut = _EN_CORP.sub("", text.rstrip())
+        if cut == text.rstrip():
+            break
+        text = cut
+    return re.sub(r"\s+", "", text)
+
+
+def resolve(ws: Workspace, name: str | None, type: str | None = None,  # noqa: A002 - 02의 필드 이름
+            codes: dict[str, str] | None = None) -> str | None:
+    """① 키와 관계없이 외부 식별자 값이 같은 개체 ② 별칭 ③ 정규화한 이름이 같은 개체 ④ 없으면 None.
+
+    같은 단계에서 여럿이 걸리면 번호가 앞선 개체다.
+    """
+    entities = sorted(store.current_entities(ws), key=lambda e: e["entity_id"])
+    values = {v for v in (codes or {}).values() if isinstance(v, str) and v.strip()}
+    if values:
+        for e in entities:
+            if values & set(e.get("codes", {}).values()):
+                return e["entity_id"]
+    if not name or not name.strip():
+        return None
+    aliases = store.load_aliases(ws)
+    hit = aliases.get(name.strip())
+    if hit is None:
+        key = normalize_name(name)
+        for alias in sorted(aliases):
+            if key and normalize_name(alias) == key:
+                hit = aliases[alias]
+                break
+    if hit is not None:
+        ent = store.get_entity(ws, hit["entity_id"])
+        if ent is not None:
+            return ent["entity_id"]
+    key = normalize_name(name)
+    if not key:
+        return None
+    for e in entities:
+        if normalize_name(e["name"]) == key and (type is None or e["type"] == type):
+            return e["entity_id"]
+    return None
+
+
+def check_name(name: str | None, codes: dict[str, str] | None = None) -> None:
+    """새 개체 줄의 이름으로 쓸 수 있는지 본다. 파일을 쓰기 전에 부르는 쪽이 미리 부를 수 있다.
+
+    법인 표기만 있는 이름은 정규화하면 비어 규칙으로 다시 풀 수 없다. 부를 때마다 개체가 늘지 않게 받지 않는다.
+    외부 식별자가 있으면 식별자로 풀리므로 받는다.
+    """
+    has_code = any(isinstance(v, str) and v.strip() for v in (codes or {}).values())
+    if not normalize_name(name or "") and not has_code:
+        raise ValueError(f"개체 이름이 비었다(법인 표기를 빼면 남는 글자가 없다): {name!r}")
+
+
+def ensure(ws: Workspace, name: str, type: str, codes: dict[str, str] | None,  # noqa: A002
+           label: str, *, run_id: str | None = None) -> str:
+    """풀리면 그 개체, 아니면 새 개체 줄. 개체 줄을 만드는 길은 이 함수 하나다."""
+    check_name(name, codes)
+    with store.notes_lock(ws):
+        found = resolve(ws, name, type, codes)
+        if found is not None:
+            return found
+        return store.add_entity(ws, type=type, name=name, codes=codes, label=label, run_id=run_id)
+
+
+__all__ = ["check_name", "ensure", "normalize_name", "resolve"]
