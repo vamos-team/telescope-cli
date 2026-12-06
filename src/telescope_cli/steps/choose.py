@@ -71,12 +71,18 @@ def _check(item: dict[str, Any], handles: Handles, ctx: StepCtx) -> str | None:
     opt = opts.get((item.get("option") or "").strip())
     if opt is None:
         return "out_of_list"
+    if ctx.extra.get("masked") and _hidden(opt):
+        return "out_of_list"    # 가림 보기에서 보이지 않던 선택지는 목록 밖이다(T07에서 정함)
     args = fill(opt, item, handles)
     if isinstance(args, str):
         return args
     if opt.sign(args) in (ctx.extra.get("executed") or ()):
         return "repeat"
     return None
+
+
+def _hidden(opt: Any) -> bool:
+    return opt.target_label == labels.INTERNAL and bool(set(opt.blanks) & {"queries", "text"})
 
 
 SPEC = StepSpec(type="choose", role="investigate", schema=ChooseOut, check=_check, handle_fields=("refs",))
@@ -159,6 +165,11 @@ def build(ws: Workspace, node: Any, options: list[Any], *, wv: WsView | None = N
             masked = None       # 가린 choose에서는 대상이 internal인 빈칸 선택지를 뺀다
         b.add(line, opt.label, handle=oh, masked_text=masked)
         by_handle[oh] = opt
+    if any("refs" in o.blanks for o in options):
+        # refs 빈칸이 고를 주장(이 마디에 붙은 현재 판, 최근 것부터 최대 15). internal이면 가림 카드다(T07)
+        mine = [c for c in wv.claims if c.get("node_id") == node.node_id][-15:]
+        for c in mine:
+            add_claim(b, c, state=wv.view.marks_of(c["claim_id"]))
     calls = [c for c in jsonl.read(ws.calls_file) if c.get("node_id") == node.node_id][-RECENT:]
     if calls:
         claims = ledger_store.load(ws)

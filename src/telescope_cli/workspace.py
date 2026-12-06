@@ -50,6 +50,15 @@ class Absence(BaseModel):
     min_read_hits: int = Field(default=3, ge=1)
 
 
+class Bounds(BaseModel):
+    """02의 `[bounds]`. T07이 쓰는 것은 `forward_quarters`와 `max_rounds`뿐이다. 나머지 키는 받기만 한다(T09, T12)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    forward_quarters: int = Field(default=8, ge=1)
+    max_rounds: int = Field(default=2, ge=0)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -63,6 +72,7 @@ class Settings(BaseModel):
     roles: dict[str, str] = Field(default_factory=dict)
     limits: Limits = Field(default_factory=Limits)
     absence: Absence = Field(default_factory=Absence)
+    bounds: Bounds = Field(default_factory=Bounds)
 
     @field_validator("as_of")
     @classmethod

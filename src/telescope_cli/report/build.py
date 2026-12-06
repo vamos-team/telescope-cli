@@ -1,0 +1,227 @@
+"""보고 조립(02의 "보고"). 아젠다 나무 순서로 마디마다 문장을 모으고, 근거와 집계를 붙여 새 번호의 파일로 쓴다.
+
+모델을 부르지 않는다. 모델이 쓴 문장 후보(`drafts`)는 종합 단계(`loop.machine`)가 넘기고, 여기서 `check_sentence`로
+다시 검사한다. 부재 문장, 마디 상태 줄, 답하지 못한 질문, 집계, 틀 문장, 이후 자료 확인 문구는 코드가 쓴다.
+`report`는 `loop`를 부르지 않는다. 경계 표는 아젠다와 실행 기록의 `cut` 사건에서 만든다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from .. import ids, jsonl, labels, runlog
+from ..agenda import store as agenda_store
+from ..agenda.schema import NEEDS_INFO
+from ..ingest import shape
+from ..ledger import store as ledger_store
+from ..notes import store as notes_store
+from ..workspace import Workspace
+from . import check
+
+STATUS_KO = {"open": "열림", "answered": "답함", "not_found": "이 범위에서 찾지 못함", "hold": "보류", "limit": "한도 도달"}
+REASON_KO = {NEEDS_INFO: "추가 정보 필요", "pending": "승인 대기", "ask_user": "사용자 답 대기", "user_hold": "사용자 보류",
+             "user_drop": "사용자가 뺌"}
+
+
+def freshness(ws: Workspace, run_id: str | None, claim: dict[str, Any], calls: list[dict[str, Any]] | None = None) -> bool:
+    """01의 규칙 9. 이번 실행의 주장이면 참. 앞선 실행의 주장이면 이번 실행에 그 주장의 `subject`를 범위로 하고
+    기간이 발행일 이후를 덮는 `find_source`나 `search`가 있을 때만 참이다."""
+    if claim.get("run_id") == run_id and run_id is not None:
+        return True
+    subj = claim.get("subject")
+    pub = claim.get("published_date") or ""
+    if not subj or not run_id:
+        return False
+    calls = calls if calls is not None else jsonl.read(ws.calls_file)
+    for c in calls:
+        if c.get("run_id") != run_id or not c.get("ok") or c.get("action") not in ("search", "find_source"):
+            continue
+        scope = (c.get("args") or {}).get("scope") or c.get("args") or {}
+        if scope.get("entity") != subj:
+            continue
+        to = scope.get("period_to")
+        if to is None or str(to) >= pub[:len(str(to))]:
+            return True
+    return False
+
+
+def stale_note(claim: dict[str, Any]) -> str:
+    return f"{claim.get('published_date')} 기준. 이후 자료는 확인하지 않았다"
+
+
+def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: list[dict[str, Any]]) -> dict[str, Any]:
+    c = view.get(cid) or {}
+    ev: dict[str, Any] = {"claim_id": cid, "kind": c.get("kind"), "label": c.get("label"),
+                          "published_date": c.get("published_date"),
+                          "freshness_checked": freshness(ws, run_id, c, calls), "notes": []}
+    if c.get("kind") == "fact":
+        meta = {}
+        try:
+            meta = shape.load_meta(ws, c["loc"].split("#")[0])
+        except (shape.LocError, KeyError):
+            pass
+        ev.update(quote=c.get("quote"), loc=c.get("loc"), doc_title=meta.get("title"),
+                  author_role=(meta.get("attrs") or {}).get("author_role"),
+                  assurance=(meta.get("attrs") or {}).get("assurance"), url=meta.get("url"))
+        num = c.get("num")
+        if isinstance(num, dict) and num.get("restated") == "not_marked":
+            ev["notes"].append("재작성 표기 없음")
+    elif c.get("kind") == "calc":
+        ev.update(expr=c.get("expr"), inputs=c.get("inputs"), result=c.get("result"))
+    elif c.get("kind") == "estimate":
+        ev.update(premises=c.get("premises"), falsifier=c.get("falsifier"),
+                  counter_scope=(c.get("counter") or {}).get("scope_text"))
+    elif c.get("kind") == "absence":
+        ev.update(scope_text=c.get("scope_text"))
+    elif c.get("kind") == "proposal":
+        if not c.get("unverified"):
+            ev["notes"].append("확인하지 못한 것을 적지 않았다")
+    if not ev["freshness_checked"]:
+        ev["notes"].append(stale_note(c))
+    return ev
+
+
+def _closure(view: Any, cids: list[str]) -> list[str]:
+    out: list[str] = []
+    stack = list(cids)
+    while stack:
+        cid = stack.pop(0)
+        if cid in out:
+            continue
+        out.append(cid)
+        c = view.get(cid) or {}
+        stack.extend(d for d in c.get("deps") or [] if d not in out)
+    return out
+
+
+def _next_report_id(ws: Workspace) -> str:
+    ws.reports_dir.mkdir(parents=True, exist_ok=True)
+    while True:
+        best = None
+        best_n = 0
+        for p in ws.reports_dir.glob("rp*.json"):
+            try:
+                n = ids.id_number("report", p.stem)
+            except ValueError:
+                continue
+            if n > best_n:
+                best_n, best = n, p.stem
+        rid = ids.next_id("report", best)
+        try:
+            fd = os.open(ws.report_file(rid), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return rid
+
+
+def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None, *,
+          drafts: dict[str, list[dict[str, Any]]] | None = None, stop_reason: str | None = None,
+          bounds: dict[str, Any] | None = None, write: bool = True) -> dict[str, Any]:
+    """보고 하나. `drafts`는 마디 → 모델이 쓴 문장 후보(번호 자리표시의 틀, `handles`)다.
+
+    `bounds`는 부르는 쪽(`loop`, `ops`)이 `loop.bounds.bounds_block`으로 만든 블록이다(`report`는 `loop`를 부르지 않는다).
+    """
+    drafts = drafts or {}
+    tree = agenda_store.load(ws)
+    top = tree.need(node or root)
+    order = [top, *tree.descendants(top.node_id)]
+    view = ledger_store.view(ws)
+    entities = {e["entity_id"]: e for e in notes_store.current_entities(ws)}
+    calls = jsonl.read(ws.calls_file)
+    sentences: list[dict[str, Any]] = []
+    dropped = 0
+    drop_reasons: dict[str, int] = {}
+    unanswered: list[str] = []
+    status_lines: list[dict[str, Any]] = []
+
+    def note_drop(why: str | None) -> None:
+        nonlocal dropped
+        dropped += 1
+        drop_reasons[why or "?"] = drop_reasons.get(why or "?", 0) + 1
+
+    for n in order:
+        node_sents: list[dict[str, Any]] = []
+        for d in drafts.get(n.node_id, []):
+            ok, why = check.check_sentence({**d, "node_id": n.node_id}, view, entities)
+            if ok is None:
+                note_drop(why)
+            else:
+                node_sents.append(ok)
+        used = {c for s in sentences + node_sents for c in s["claims"]}
+        # 부재 문장(코드)
+        for c in view.current():
+            if c.get("node_id") == n.node_id and c.get("kind") == "absence" and c["claim_id"] not in used:
+                node_sents.append({"text": c.get("scope_text") or "", "template": None, "claims": [c["claim_id"]],
+                                   "tag": "absence", "by": "code", "node_id": n.node_id,
+                                   "label": c.get("label") or labels.INTERNAL})
+                used.add(c["claim_id"])
+        # 닫은 주장 가운데 쓰이지 않은 것의 틀 문장
+        for cid in n.closed_by:
+            if cid in used:
+                continue
+            c = view.get(cid)
+            if c is None:
+                continue
+            subj = c.get("subject") if c.get("subject") in entities else None
+            ok, why = check.check_sentence(check.template_for(c, subj), view, entities)
+            if ok is None:
+                note_drop(why)
+            else:
+                node_sents.append(ok)
+                used.add(cid)
+        # 이후 자료 확인(규칙 9)
+        extra = []
+        for s in node_sents:
+            for cid in s["claims"]:
+                c = view.get(cid) or {}
+                if not freshness(ws, run_id, c, calls):
+                    extra.append({"text": stale_note(c), "template": None, "claims": [cid], "tag": s["tag"],
+                                  "by": "code", "node_id": n.node_id, "label": c.get("label") or labels.INTERNAL})
+        sentences += node_sents + extra
+        if n.status != "answered":
+            unanswered.append(n.node_id)
+            reason = REASON_KO.get(n.status_reason or "", n.status_reason)
+            status_lines.append({"node_id": n.node_id, "status": n.status, "status_reason": n.status_reason,
+                                 "text": f"{STATUS_KO.get(n.status, n.status)}" + (f"({reason})" if reason else "")
+                                         + f": {n.question}", "by": "code"})
+
+    claim_ids = list(dict.fromkeys(c for s in sentences for c in s["claims"]))
+    evidence = [_evidence(ws, view, cid, run_id, calls) for cid in _closure(view, claim_ids)]
+    start = (runlog.events(ws, run_id, "run_start") or [{}])[0] if run_id else {}
+    steps = [r for r in runlog.events(ws, run_id, "step")] if run_id else []
+    cuts = runlog.events(ws, run_id, "cut") if run_id else []
+    if stop_reason is None and run_id:
+        ends = runlog.events(ws, run_id, "run_end")
+        stop_reason = ends[-1]["stop_reason"] if ends else None
+    rejected = [r for r in jsonl.read(ws.rejected_file) if run_id and r.get("run_id") == run_id]
+    report = {
+        "report_id": None, "run_id": run_id, "root": root, "as_of": ws.settings.as_of,
+        "generated_at": jsonl.now_utc(), "models": start.get("roles") or {}, "prompt_hashes": start.get("prompt_hashes") or {},
+        "mode": ws.settings.mode, "stop_reason": stop_reason,
+        "contains_internal": any((s.get("label") or labels.INTERNAL) == labels.INTERNAL for s in sentences)
+                             or any(labels.INTERNAL == (view.get(c) or {}).get("label") for c in claim_ids)
+                             or any(n.label == labels.INTERNAL for n in order),
+        "nodes": [{"node_id": n.node_id, "parent": n.parent, "kind": n.kind, "question": n.question,
+                   "status": n.status, "status_reason": n.status_reason, "depth": n.depth, "label": n.label}
+                  for n in order],
+        "sentences": sentences,
+        "status_lines": status_lines,
+        "evidence": evidence,
+        "unanswered": unanswered,
+        "counts": {"steps": len(steps), "steps_failed": sum(1 for s in steps if s.get("outcome") in ("failed", "aborted")),
+                   "rejected": len(rejected), "sentences_dropped": dropped,
+                   "nodes_limit": sum(1 for n in order if n.status == "limit")},
+        "dropped_reasons": drop_reasons,
+        "bounds": bounds if bounds is not None else {"stop_kind": None, "cuts": len(cuts)},
+    }
+    if write:
+        rid = _next_report_id(ws)
+        report["report_id"] = rid
+        ws.report_file(rid).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return report
+
+
+__all__ = ["build", "freshness", "stale_note"]

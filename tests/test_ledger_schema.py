@@ -71,7 +71,9 @@ def test_enums_match_spec_lists() -> None:
     assert {r.value for r in S.RejectReason} == {
         "bad_handle", "loc_not_found", "quote_mismatch", "value_mismatch", "not_fact_eligible", "after_as_of",
         "attr_unknown", "not_aligned", "recompute_mismatch", "ref_missing", "ref_not_current", "required_empty",
-        "min_search_unmet", "ambiguous_match", "bad_expr"}
+        "min_search_unmet", "ambiguous_match", "bad_expr", "out_of_horizon",
+        # 걸음 검사가 항목 단위로 뺀 것(T07, 03의 변경 기록)
+        "schema", "out_of_list", "bad_text", "repeat"}
     assert {d.value for d in S.Decision} == {"confirmed", "ambiguous"}
     assert {t.value for t in S.AbsenceType} == {"not_found", "not_separable"}
     assert {c.value for c in S.CriterionName} == {"amount", "period", "counterparty", "name"}

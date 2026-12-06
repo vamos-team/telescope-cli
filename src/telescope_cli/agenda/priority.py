@@ -40,12 +40,22 @@ def ranked(ws: Workspace) -> list[Node]:
     return sorted(candidates(store.load(ws)), key=lambda n: _key(n, watched))
 
 
-def next_node(ws: Workspace, exclude: Iterable[str] = ()) -> Node | None:
+def next_node(ws: Workspace, exclude: Iterable[str] = (), *, back: Iterable[str] = (),
+              root: str | None = None, within: str | None = None) -> Node | None:
+    """다음 마디. `back`(이번 실행에서 다시 연 마디)은 지켜보기 표시와 관계없이 맨 뒤로 보낸다(뺀 것이 아니다).
+
+    `root`를 주면 그 뿌리의 나무에서만, `within`을 주면 그 마디와 그 밑에서만 고른다.
+    """
     skip = set(exclude)
-    for n in ranked(ws):
-        if n.node_id not in skip:
-            return n
-    return None
+    later = set(back)
+    tree = store.load(ws) if within is not None else None
+    allowed = None
+    if tree is not None and within in tree:
+        allowed = {within, *(d.node_id for d in tree.descendants(within))}
+    pool = [n for n in ranked(ws) if n.node_id not in skip and (root is None or n.root == root)
+            and (allowed is None or n.node_id in allowed)]
+    pool.sort(key=lambda n: n.node_id in later)      # 안정 정렬: 순서를 지킨 채 다시 연 마디만 뒤로
+    return pool[0] if pool else None
 
 
 __all__ = ["candidates", "is_watched", "next_node", "ranked", "watched_ids"]

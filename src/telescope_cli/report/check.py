@@ -1,4 +1,4 @@
-"""보고 문장 규칙 2와 3(01의 "보고 문장 규칙"). 나머지 규칙은 T07이 더한다.
+"""보고 문장 규칙(01의 "보고 문장 규칙"). T06이 2와 3(`check_text`)을, T07이 1, 4, 8과 채우기(`check_sentence`)를 더한다.
 
 - 규칙 2: 수치와 날짜는 자리표시(`{C3.value}`, `{C3.period}`)로만 쓴다. 자리표시 밖에 숫자가 남으면 버린다.
 - 규칙 3: 개체 이름은 `{E2}`로 쓴다. 자리표시 밖의 고유명사는 허용된 글(가리킨 주장의 인용, `item`, 행 이름과
@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
+from .. import labels
 from ..search.tokenize import proper_nouns
 
 PLACEHOLDER_RE = re.compile(r"\{(?P<h>[CE][1-9]\d*)(?:\.(?P<f>[a-z_]+))?\}")
@@ -82,4 +83,183 @@ def to_real(text: str, handles) -> str:
     return PLACEHOLDER_RE.sub(sub, text)
 
 
-__all__ = ["allowed_from", "check_step_text", "FIELDS", "PLACEHOLDER_RE", "REAL_RE", "check_text", "placeholders", "to_real"]
+
+# ---------------------------------------------------------------- T07: 문장 하나의 검사와 채우기
+
+#: 01의 규칙 4의 세 묶음.
+GROUP_FACT, GROUP_ASSUMED, GROUP_PROPOSAL = 1, 2, 3
+STATED = {"plan": "계획", "outlook": "전망", "report": "보도"}
+SPEAKER_KO = {"party": "당사자", "auditor": "감사인", "regulator": "규제 기관", "third_party": "제3자"}
+
+
+class _Map:
+    """번호 → 실제 식별자의 표(문장 하나의 것)."""
+
+    def __init__(self, mapping: dict[str, str]):
+        self._m = dict(mapping or {})
+
+    def resolve(self, h: str) -> str | None:
+        return self._m.get(h)
+
+
+def group_of(claim: dict) -> int:
+    kind = claim.get("kind")
+    if kind == "proposal":
+        return GROUP_PROPOSAL
+    if kind in ("estimate", "premise") or (kind == "calc" and claim.get("assumed")):
+        return GROUP_ASSUMED
+    return GROUP_FACT
+
+
+def tag_of(claims: list[dict]) -> str:
+    """종류 표시는 코드가 주장의 종류와 `assumed`로 정한다(모델의 값을 쓰지 않는다)."""
+    kinds = [c.get("kind") for c in claims]
+    g = group_of(claims[0])
+    if g == GROUP_PROPOSAL:
+        return "proposal"
+    if g == GROUP_ASSUMED:
+        if "estimate" in kinds:
+            return "estimate"
+        if "calc" in kinds:
+            return "calc_assumed"
+        return "premise"
+    if any(c.get("kind") == "fact" and c.get("nature") in STATED for c in claims):
+        return "fact_stated"
+    for k in ("calc", "match", "absence"):
+        if k in kinds:
+            return k
+    return "fact"
+
+
+def claim_field(claim: dict, field: str | None) -> str:
+    """자리표시를 채울 값. 값이 없으면 "미확인"."""
+    kind = claim.get("kind")
+    if field in (None, "value"):
+        if kind == "fact":
+            num = claim.get("num")
+            if isinstance(num, dict) and num.get("raw"):
+                return str(num["raw"]) if field else (claim.get("item") or str(num["raw"]))
+            return claim.get("quote") or "미확인" if field else (claim.get("item") or claim.get("quote") or "미확인")
+        if kind == "calc":
+            r = claim.get("result") or {}
+            return f"{r.get('value')}{r.get('unit') or ''}"
+        if kind == "estimate":
+            v = claim.get("value") or {}
+            if v.get("num") is not None:
+                return str(v["num"])
+            if v.get("low") is not None:
+                return f"{v['low']}~{v['high']}"
+            return str(v.get("label") or "미확인")
+        if kind == "premise":
+            num = claim.get("num")
+            return str(num.get("raw")) if isinstance(num, dict) and num.get("raw") else (claim.get("text") or "미확인")
+        return claim.get("item") or claim.get("text") or claim.get("scope_text") or "미확인"
+    if field == "period":
+        return claim.get("period") or (claim.get("target_time") if kind == "estimate" else None) or "기간 미확인"
+    if field in ("low", "high"):
+        return str((claim.get("value") or {}).get(field) or "미확인")
+    if field == "unit":
+        num = claim.get("num") or claim.get("result") or {}
+        return str(num.get("unit") or claim.get("unit") or "미확인")
+    v = claim.get(field)
+    return str(v) if v is not None else "미확인"
+
+
+def fill(text: str, mapping: dict[str, str], ledger, entities: dict) -> str:
+    def sub(m: re.Match[str]) -> str:
+        real = mapping[m.group("h")]
+        if real.startswith("e"):
+            return (entities.get(real) or {}).get("name") or real
+        return claim_field(ledger.get(real) or {}, m.group("f"))
+    return PLACEHOLDER_RE.sub(sub, text)
+
+
+def check_sentence(sentence: dict, ledger, entities: dict) -> tuple[dict | None, str | None]:
+    """(통과한 문장 | None, 사유). `sentence`는 `text`(번호 자리표시의 틀), `claims`(실제 주장 번호),
+    `handles`(번호 → 실제 식별자), `by`를 가진다. 01의 규칙 1~4와 8을 순서대로 본다."""
+    text = sentence.get("text") or ""
+    mapping = dict(sentence.get("handles") or {})
+    refs = list(dict.fromkeys(sentence.get("claims") or []))
+    for h, _ in placeholders(text):
+        real = mapping.get(h)
+        if real is None:
+            return None, "bad_handle"
+        if real.startswith("c") and real not in refs:
+            refs.append(real)
+    if not refs:
+        return None, "no_claims"
+    # 규칙 1
+    claims = []
+    for cid in refs:
+        c = ledger.get(cid)
+        if c is None:
+            return None, "claim_missing"
+        if not ledger.is_current(cid):
+            return None, "not_current"
+        st = ledger.marks_of(cid)
+        if st.review_needed:
+            return None, "review_needed"
+        if st.rejected:
+            return None, "rejected"
+        if c.get("kind") == "proposal" and any(ledger.is_rejected(b) for b in c.get("based_on") or []):
+            return None, "rejected_basis"
+        claims.append(c)
+    # 규칙 2와 3(T06의 check_text)
+    pool: list[str] = []
+    for c in claims:
+        pool += [c.get("quote") or "", c.get("item") or ""]
+    for real in mapping.values():
+        if real.startswith("e") and real in entities:
+            pool.append(entities[real].get("name") or "")
+    for c in claims:
+        e = entities.get(c.get("subject") or "")
+        if e:
+            pool.append(e.get("name") or "")
+    why = check_text(text, _Map(mapping), pool)
+    if why is not None:
+        return None, why
+    # 규칙 4
+    if len({group_of(c) for c in claims}) > 1:
+        return None, "mixed_kinds"
+    tag = tag_of(claims)
+    filled = fill(text, mapping, ledger, entities)
+    # 규칙 8
+    if tag == "fact_stated":
+        facts = [c for c in claims if c.get("kind") == "fact"]
+        if any(c.get("nature") not in STATED for c in facts):
+            return None, "mixed_stated"
+        c0 = next(c for c in facts if c.get("nature") in STATED)
+        prefix = (f"{SPEAKER_KO.get(c0.get('speaker'), c0.get('speaker') or '말한 주체')}가 "
+                  f"{c0.get('published_date')}에 밝힌 {STATED[c0['nature']]}: ")
+        filled = prefix + filled
+    return {"text": filled, "template": text, "claims": refs, "tag": tag, "by": sentence.get("by") or "model",
+            "node_id": sentence.get("node_id"), "label": sentence_label(sentence, claims, mapping, entities)}, None
+
+
+def sentence_label(sentence: dict, claims: list[dict], mapping: dict[str, str], entities: dict) -> str:
+    """문장의 표시(02의 "표시의 전파"): 모델이 쓴 문장은 그 걸음 묶음의 표시(`label`, 없으면 internal), 가리킨
+    주장마다의 표시, `{E}` 자리표시로 채운 개체마다의 표시를 합친다. 모르는 표시는 internal이다."""
+    labs: list[str] = []
+    if (sentence.get("by") or "model") == "model" or sentence.get("label") is not None:
+        labs.append(sentence.get("label") or labels.INTERNAL)
+    labs += [c.get("label") or labels.INTERNAL for c in claims]
+    for real in mapping.values():
+        if isinstance(real, str) and real.startswith("e"):
+            labs.append((entities.get(real) or {}).get("label") or labels.INTERNAL)
+    return labels.merge(labs) if labs else labels.INTERNAL
+
+
+def template_for(claim: dict, entity_id: str | None) -> dict:
+    """마디를 닫은 주장 가운데 쓰이지 않은 것의 틀 문장(항목, 값, 주장 번호). 규칙 2, 3, 8을 거친다."""
+    mapping = {"C1": claim["claim_id"]}
+    head = ""
+    if entity_id:
+        mapping["E1"] = entity_id
+        head = "{E1} | "
+    body = "{C1.item}: {C1.value}" if claim.get("item") else "{C1.value}"
+    return {"text": head + body, "claims": [claim["claim_id"]], "handles": mapping, "by": "code",
+            "node_id": claim.get("node_id")}
+
+
+__all__ = ["allowed_from", "check_step_text", "FIELDS", "PLACEHOLDER_RE", "REAL_RE", "check_text", "placeholders",
+           "to_real", "check_sentence", "sentence_label", "claim_field", "fill", "group_of", "tag_of", "template_for"]

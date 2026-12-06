@@ -158,6 +158,12 @@ class RejectReason(StrEnum):
     MIN_SEARCH_UNMET = "min_search_unmet"
     AMBIGUOUS_MATCH = "ambiguous_match"
     BAD_EXPR = "bad_expr"
+    OUT_OF_HORIZON = "out_of_horizon"
+    # 걸음이 항목 단위로 뺀 것(T05의 dropped). T07이 `reject_item`으로 남긴다
+    SCHEMA = "schema"
+    OUT_OF_LIST = "out_of_list"
+    BAD_TEXT = "bad_text"
+    REPEAT = "repeat"
 
 
 class CallPurpose(StrEnum):
@@ -242,6 +248,31 @@ def period_within(value: str, start: str | None, end: str | None) -> bool:
     if end is not None and hi > period_bounds(end)[1]:
         return False
     return True
+
+
+FORWARD_QUARTERS = 8   # 02의 `[bounds].forward_quarters` 기본값
+
+
+def horizon_end(as_of: str, quarters: int = FORWARD_QUARTERS) -> str:
+    """앞쪽 시계의 끝: `as_of`에서 `quarters`분기 뒤의 날짜(01의 "시계")."""
+    import datetime as _dt
+    d = _dt.date.fromisoformat(as_of)
+    month = d.month - 1 + 3 * quarters
+    year = d.year + month // 12
+    month = month % 12 + 1
+    day = min(d.day, 28)
+    return _dt.date(year, month, day).isoformat()
+
+
+def beyond_horizon(period: str | None, as_of: str, quarters: int = FORWARD_QUARTERS) -> bool:
+    """기간의 첫날이 시계의 끝보다 뒤면 참. 과거 쪽은 제한하지 않는다. 형식이 아니면 거짓."""
+    if not period:
+        return False
+    try:
+        lo, _ = period_bounds(period)
+    except ValueError:
+        return False
+    return lo > horizon_end(as_of, quarters)
 
 
 def is_period(value: Any) -> bool:

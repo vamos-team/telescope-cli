@@ -1,4 +1,4 @@
-"""세션 조작: init, new, status. (switch는 T07에서 더한다.)
+"""세션 조작: init, new, status, switch, ask, run, stop, pending, approve, deny, level, report.
 
 함수는 출력하지 않고 결과를 dict로 돌려준다. 출력은 cli가 한다.
 """
@@ -107,7 +107,7 @@ def new(
     }
 
 
-def status(ws: Workspace) -> dict[str, Any]:
+def status(ws: Workspace, config: Config | None = None) -> dict[str, Any]:
     s = ws.settings
     nodes = jsonl.fold_last(jsonl.read(ws.agenda_file), "node_id").values()
     by_status = Counter(n.get("status") for n in nodes)
@@ -129,4 +129,211 @@ def status(ws: Workspace) -> dict[str, Any]:
         "rejected": len(jsonl.read(ws.rejected_file)),
         "pending": len(pending),
         "running": ws.run_flag.exists(),
+        **_run_state(ws, config),
     }
+
+
+# ---------------------------------------------------------------- T07: 실행과 승인
+
+
+def _run_state(ws: Workspace, config: Config | None) -> dict[str, Any]:
+    """마지막 실행의 단계, 멈춘 이유, 한도 사용량. `internal_model`이 없는데 internal 문서가 있으면 경고."""
+    from .. import runlog
+    from ..loop import machine
+    from ..loop.limits import Counters
+    rids = runlog.run_ids(ws)
+    out: dict[str, Any] = {"run_id": None, "stage": None, "stop_reason": None, "usage": None,
+                           "limits": ws.settings.limits.model_dump(), "warning": machine.internal_warning(ws)}
+    if rids:
+        rid = rids[-1]
+        ends = runlog.events(ws, rid, "run_end")
+        out.update(run_id=rid, stage=runlog.last_stage(ws, rid),
+                   stop_reason=ends[-1]["stop_reason"] if ends else None,
+                   usage=Counters.from_run(ws, rid, config).as_dict())
+    return out
+
+
+def _io(config: Config | None, make_llm: Any = None, echo: Any = None):
+    from ..loop.machine import LoopIO
+    return LoopIO(config=config if config is not None else load_config(), make_llm=make_llm, echo=echo)
+
+
+def _user_op(ws: Workspace, op: str, args: dict[str, Any], config: Config | None = None) -> None:
+    """실행 밖 조작의 기록. 마지막 실행 기록에 `user_op`를 붙인다(실행이 없으면 남기지 않는다)."""
+    from .. import runlog
+    rids = runlog.run_ids(ws)
+    if rids:
+        runlog.open_run(ws, rids[-1], config).user_op(op, args)
+
+
+def switch(ws: Workspace, mode: str | None = None, *, config: Config | None = None) -> dict[str, Any]:
+    """전송 모드를 보이거나 바꾼다. 바꿀 수 없으면 아무것도 바꾸지 않고 실패한다."""
+    from .. import labels
+    from ..loop import machine
+    config = config if config is not None else load_config()
+    s = ws.settings
+    out: dict[str, Any] = {"from": s.mode, "mode": s.mode, "changed": False}
+    if mode is not None and mode != s.mode:
+        if mode not in ("external", "local"):
+            raise WorkspaceError(f"전송 모드는 external 또는 local이다: {mode!r}")
+        if mode == "external" and not s.allow_external:
+            raise WorkspaceError("allow_external = false라 external로 바꿀 수 없다")
+        if mode == "local":
+            if not s.internal_model:
+                raise WorkspaceError("internal_model이 없어 local로 바꿀 수 없다")
+            if config.model(s.internal_model).external:
+                raise WorkspaceError(f"internal_model {s.internal_model}이 외부 전송 별칭이라 local로 바꿀 수 없다")
+        ws.save_settings(s.model_copy(update={"mode": mode}))
+        _user_op(ws, "switch", {"mode": mode}, config)
+        out.update(mode=mode, changed=True)
+    s = ws.settings
+    out["input_label"] = labels.for_input(s.mode)
+    out["routes"] = ({r: s.internal_model for r in ROLES} if s.mode == "local"
+                     else {r: s.model_for(r) for r in ROLES})
+    out["warning"] = machine.internal_warning(ws)
+    return out
+
+
+def _sigint(ws: Workspace):
+    """Ctrl-C 한 번은 걸음 경계에서 멈춘다(`.stop`). 두 번이면 걸음을 중단한다."""
+    import signal
+    hits = {"n": 0}
+
+    def handler(signum, frame):  # noqa: ARG001
+        hits["n"] += 1
+        if hits["n"] == 1:
+            ws.stop_flag.touch()
+            return
+        raise KeyboardInterrupt
+
+    try:
+        return signal.signal(signal.SIGINT, handler)
+    except ValueError:      # 주 스레드가 아니다(시험)
+        return None
+
+
+def _restore(old) -> None:
+    import signal
+    if old is not None:
+        try:
+            signal.signal(signal.SIGINT, old)
+        except ValueError:
+            pass
+
+
+def ask(ws: Workspace, text: str, *, file: Path | str | None = None, label: str | None = None, date: str | None = None,
+        url: str | None = None, kind: str = "locate", trigger: str | None = None, yes: bool = False,
+        steps: int | None = None, config: Config | None = None, make_llm: Any = None, echo: Any = None) -> dict[str, Any]:
+    """계기 하나로 실행을 연다. `--file`은 `--label`이 필수다. 입력 글의 표시는 지금 모드가 정한다."""
+    from .. import labels
+    from ..agenda.schema import NodeKind
+    from ..loop import machine
+    from . import material
+    if not text.strip():
+        raise ValueError("계기 글이 비었다")
+    if kind not in {k.value for k in NodeKind}:
+        raise ValueError(f"모르는 마디 종류다: {kind}")
+    if url is not None:
+        raise ValueError("--url은 웹 연결 장치(T11)가 필요하다. 지금은 tele add로 파일을 넣는다")
+    doc_id = None
+    if file is not None:
+        if label is None:
+            raise ValueError("--file에는 --label(public|internal)이 필요하다")
+        added = material.add(ws, file, date=date or ws.settings.as_of, label=label)
+        doc_id = added["docs"][0]["doc_id"] if added.get("docs") else None
+    if trigger is not None and trigger not in ("event", "entity", "question", "document"):
+        raise ValueError(f"--trigger는 event 또는 entity다: {trigger}")
+    ttype = trigger or ("document" if file is not None else "question")
+    mode = ws.settings.mode                     # 입력한 때의 모드를 한 번 읽는다
+    io = _io(config, make_llm, echo)
+    ws.settings.check_mode(io.config)
+    old = _sigint(ws)
+    try:
+        return machine.start(ws, io, text=text.strip(), kind=kind, trigger_type=ttype, doc_id=doc_id,
+                             label=labels.for_input(mode), yes=yes, max_steps=steps)
+    finally:
+        _restore(old)
+
+
+def run(ws: Workspace, *, node: str | None = None, steps: int | None = None, revisit: bool = False,
+        config: Config | None = None, make_llm: Any = None, echo: Any = None) -> dict[str, Any]:
+    from ..loop import machine
+    io = _io(config, make_llm, echo)
+    ws.settings.check_mode(io.config)
+    old = _sigint(ws)
+    try:
+        return machine.resume(ws, io, node=node, max_steps=steps, revisit=revisit)
+    finally:
+        _restore(old)
+
+
+def stop(ws: Workspace) -> dict[str, Any]:
+    """`.stop`을 만든다. 실행은 다음 걸음 경계에서 멈춘다."""
+    ws.stop_flag.touch()
+    return {"stop_requested": True, "running": ws.run_flag.exists()}
+
+
+def pending(ws: Workspace) -> dict[str, Any]:
+    from ..loop import permissions
+    return {"pending": sorted(permissions.waiting(ws), key=lambda r: r["req_id"])}
+
+
+def _approval_event(ws: Workspace, req_id: str, decision: str, config: Config | None) -> None:
+    from .. import runlog
+    rids = runlog.run_ids(ws)
+    if rids:
+        runlog.open_run(ws, rids[-1], config).approval(req_id, decision)
+
+
+def approve(ws: Workspace, req_id: str | None = None, *, all_: bool = False, pick: int | None = None,
+            config: Config | None = None) -> dict[str, Any]:
+    """승인한다. `--all`은 원문을 하나씩 봐야 하는 요청(`external_query`의 internal·local, 후보가 있는 `code`)과
+    아직 다루지 않는 종류(T08)를 건너뛰고 건너뛴 수를 알린다."""
+    from ..loop import permissions
+    if all_:
+        done, skipped = [], 0
+        for r in sorted(permissions.waiting(ws), key=lambda r: r["req_id"]):
+            if r["kind"] not in ("branch", "question"):
+                skipped += 1
+                continue
+            permissions.decide(ws, r["req_id"], True)
+            _approval_event(ws, r["req_id"], "approved", config)
+            done.append(r["req_id"])
+        return {"approved": done, "skipped": skipped}
+    if not req_id:
+        raise ValueError("승인할 요청 번호나 --all을 준다")
+    if pick is not None:
+        raise ValueError("--pick은 식별자 후보 고르기(code)에만 쓴다(T08)")
+    out = permissions.decide(ws, req_id, True)
+    _approval_event(ws, req_id, "approved", config)
+    return {"approved": [req_id], "skipped": 0, "nodes": out["nodes"]}
+
+
+def deny(ws: Workspace, req_id: str, *, config: Config | None = None) -> dict[str, Any]:
+    from ..loop import permissions
+    out = permissions.decide(ws, req_id, False)
+    _approval_event(ws, req_id, "denied", config)
+    return {"denied": req_id, "nodes": out["nodes"]}
+
+
+def level(ws: Workspace, value: str | None = None, *, config: Config | None = None) -> dict[str, Any]:
+    from ..loop import permissions
+    s = ws.settings
+    if value is None or value == s.permission:
+        return {"permission": s.permission, "changed": False}
+    if value not in permissions.LEVELS:
+        raise WorkspaceError(f"권한 수준은 {', '.join(permissions.LEVELS)} 가운데 하나다: {value!r}")
+    ws.save_settings(s.model_copy(update={"permission": value}))
+    _user_op(ws, "level", {"permission": value}, config)
+    return {"permission": value, "changed": True, "from": s.permission}
+
+
+def report(ws: Workspace, *, node: str | None = None, config: Config | None = None, make_llm: Any = None,
+           echo: Any = None) -> dict[str, Any]:
+    from ..loop import machine
+    io = _io(config, make_llm, echo)
+    machine.acquire(ws)
+    try:
+        return machine.report_now(ws, io, node=node)
+    finally:
+        machine.release(ws)

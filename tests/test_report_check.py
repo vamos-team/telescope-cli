@@ -35,3 +35,47 @@ def test_proper_noun_must_be_allowed() -> None:
     extra = {"claims": {"C1": {"quote": "주요 매출처는 B사다", "item": "매출처"}}, "names": []}
     assert check_step_text("B사와의 거래가 {C1.value} 수준이다", h, extra) is None
     assert check_step_text("Q사와의 거래가 {C1.value} 수준이다", h, extra) == "bad_text"
+
+
+# ---------------------------------------------------------------- T07: 보고 문장 규칙 1, 4, 8
+
+
+def _ledger_env(tmp_path):
+    from tests.t06env import add_fact, make_env, node
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 어디에 있나", target={"entities": [env.ent_a]})
+    actual = add_fact(env, n.node_id, f"{env.pub_doc}#s0002.u003", subject=env.ent_a)
+    outlook = add_fact(env, n.node_id, f"{env.pub_doc}#s0003.u002", subject=env.ent_a, nature="outlook")
+    return env, n, actual, outlook
+
+
+def _check(env, text, mapping, claims):
+    from telescope_cli.ledger import store as ledger_store
+    from telescope_cli.notes import store as notes_store
+    from telescope_cli.report.check import check_sentence
+    ents = {e["entity_id"]: e for e in notes_store.current_entities(env.ws)}
+    return check_sentence({"text": text, "handles": mapping, "claims": claims, "by": "model"},
+                          ledger_store.view(env.ws), ents)
+
+
+def test_sentence_rules_pass_fill_and_drop(tmp_path) -> None:
+    from telescope_cli.ledger import store as ledger_store
+    from telescope_cli.ops import claims as claim_ops
+    env, n, actual, outlook = _ledger_env(tmp_path)
+    ok, why = _check(env, "{E1}: {C1.value}", {"C1": actual, "E1": env.ent_a}, [actual])
+    assert why is None and ok["tag"] == "fact" and "1,200" in ok["text"] and ok["claims"] == [actual]
+    # 자리표시 밖의 숫자
+    assert _check(env, "매출은 1,200억원", {"C1": actual}, [actual]) == (None, "bad_text")
+    # 없는 주장
+    assert _check(env, "{C1.value}", {"C1": "c999999"}, ["c999999"])[1] == "claim_missing"
+    # outlook 사실은 머리말과 fact_stated
+    ok, _ = _check(env, "{C1.value}", {"C1": outlook}, [outlook])
+    assert ok["tag"] == "fact_stated" and "밝힌 전망" in ok["text"]
+    # actual과 섞으면 버린다
+    assert _check(env, "{C1.value} {C2.value}", {"C1": actual, "C2": outlook}, [actual, outlook])[1] == "mixed_stated"
+    # 사실과 전제를 섞으면 버린다(규칙 4)
+    prem = claim_ops.premise(env.ws, "매출이 줄어든다고 들었다")["claim"]["claim_id"]
+    assert _check(env, "{C1.value} {C2.value}", {"C1": actual, "C2": prem}, [actual, prem])[1] == "mixed_kinds"
+    # 재검토 표시
+    ledger_store.add_mark(env.ws, actual, "review_needed", by="code", reason="corpus_changed")
+    assert _check(env, "{C1.value}", {"C1": actual}, [actual])[1] == "review_needed"

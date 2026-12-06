@@ -17,7 +17,7 @@ STOP_REASONS = (
 )
 EVENTS = (
     "run_start", "stage", "step", "action", "claims", "node",
-    "user_op", "approval", "mode", "run_end",
+    "user_op", "approval", "mode", "revisit", "cut", "run_end",
 )
 #: 이 길이보다 짧은 환경 변수 값은 우연한 일치가 많아 검사하지 않는다.
 MIN_SECRET_LEN = 6
@@ -48,7 +48,7 @@ class Run:
         self._guard(record)
         return jsonl.append(self.path, record)
 
-    def event(self, name: str, **fields: Any) -> dict[str, Any]:
+    def event(self, name: str, /, **fields: Any) -> dict[str, Any]:
         if name not in EVENTS:
             raise ValueError(f"모르는 사건이다: {name!r}")
         if name == "stage":
@@ -62,10 +62,45 @@ class Run:
     def stage(self, from_: str | None, to: str, reason: str) -> dict[str, Any]:
         return self.event("stage", **{"from": from_, "to": to, "reason": reason})
 
-    def end(self, stop_reason: str, counts: dict[str, int], cost: Any = "0", seconds: float = 0.0) -> dict[str, Any]:
+    # ---- T07의 사건 쓰기. 모양은 02의 "실행 기록"이다
+
+    def action(self, step_id: str | None, name: str, call_id: str | None, skipped: str | None = None,
+               **extra: Any) -> dict[str, Any]:
+        return self.event("action", **{"step_id": step_id, "name": name, "call_id": call_id, "skipped": skipped,
+                                       **extra})
+
+    def claims(self, step_id: str | None, added: list[str], rejected: int) -> dict[str, Any]:
+        return self.event("claims", step_id=step_id, added=list(added), rejected=int(rejected))
+
+    def node(self, node_id: str, from_: str | None, to: str, reason: str | None, **extra: Any) -> dict[str, Any]:
+        return self.event("node", node_id=node_id, **{"from": from_}, to=to, reason=reason, **extra)
+
+    def user_op(self, op: str, args: dict[str, Any], interpreted_from: str | None = None) -> dict[str, Any]:
+        return self.event("user_op", op=op, args=dict(args), interpreted_from=interpreted_from)
+
+    def approval(self, req_id: str, decision: str) -> dict[str, Any]:
+        return self.event("approval", req_id=req_id, decision=decision)
+
+    def mode(self, from_: str | None, to: str) -> dict[str, Any]:
+        return self.event("mode", **{"from": from_}, to=to)
+
+    def revisit(self, node_ids: list[str], trigger: str, **extra: Any) -> dict[str, Any]:
+        return self.event("revisit", node_ids=list(node_ids), trigger=trigger, **extra)
+
+    def cut(self, rule: str, **extra: Any) -> dict[str, Any]:
+        """02의 `cut` 사건. `cut_id`(`<run_id>:cut<4자리>`)는 실행 안에서 순서대로 매긴다. `label`이 없으면 internal."""
+        n = len(events(self.ws, self.run_id, "cut")) + 1
+        fields = {"cut_id": f"{self.run_id}:cut{n:04d}", "step_id": None, "node_id": None, "proposed": None,
+                  "basis": [], "value": None, "threshold": None, **extra}
+        fields["label"] = extra.get("label") or "internal"
+        return self.event("cut", rule=rule, **fields)
+
+    def end(self, stop_reason: str, counts: dict[str, int], cost: Any = "0", seconds: float = 0.0,
+            **extra: Any) -> dict[str, Any]:
         return self.event(
             "run_end",
             stop_reason=stop_reason,
+            **extra,
             counts=dict(counts),
             cost=jsonl.num_str(cost) if not isinstance(cost, str) else jsonl.num_str(jsonl.to_decimal(cost)),
             seconds=float(seconds),
@@ -146,7 +181,7 @@ def start_run(
 #: 02의 `step` 사건이 가지는 필드.
 STEP_FIELDS = (
     "step_id", "type", "role", "node_id", "model", "external", "prompt_hash", "label", "mode", "masked",
-    "masked_count", "options_blocked", "handles", "messages", "output", "tokens_in", "tokens_out", "seconds",
+    "masked_count", "options_blocked", "options_cut", "handles", "messages", "output", "tokens_in", "tokens_out", "seconds",
     "retried", "outcome", "fail_reason",
 )
 STEP_OUTCOMES = ("ok", "partial", "failed", "aborted")
@@ -178,3 +213,49 @@ def write_step(ws: Workspace, run_id: str, record: dict[str, Any], config: Confi
 
 def ids_ok(run_id: str, step_id: Any) -> bool:
     return isinstance(step_id, str) and step_id.startswith(f"{run_id}:")
+
+
+# ---------------------------------------------------------------- 읽기(T07)
+
+
+def open_run(ws: Workspace, run_id: str, config: Config | None = None) -> Run:
+    """이미 있는 실행 기록에 이어 쓴다(같은 실행 안의 다음 프로세스, 또는 `tele report`)."""
+    config = config if config is not None else load_config()
+    if not ws.run_file(run_id).exists():
+        raise ValueError(f"없는 실행이다: {run_id}")
+    return Run(ws, run_id, config.key_env_names())
+
+
+def run_ids(ws: Workspace) -> list[str]:
+    """실행 번호를 앞에서부터."""
+    out = []
+    for p in ws.runs_dir.glob("r-*.jsonl") if ws.runs_dir.exists() else []:
+        try:
+            out.append((ids.id_number("run", p.stem), p.stem))
+        except ValueError:
+            continue
+    return [r for _, r in sorted(out)]
+
+
+def events(ws: Workspace, run_id: str, name: str | None = None) -> list[dict[str, Any]]:
+    if not ws.run_file(run_id).exists():
+        return []
+    recs = jsonl.read(ws.run_file(run_id))
+    return [r for r in recs if name is None or r.get("event") == name]
+
+
+def last_stage(ws: Workspace, run_id: str) -> str | None:
+    """실행 기록의 마지막 `stage` 사건이 가리키는 단계."""
+    st = events(ws, run_id, "stage")
+    return st[-1]["to"] if st else None
+
+
+def last_mode(ws: Workspace, run_id: str) -> str | None:
+    """그 실행에 마지막으로 적힌 전송 모드(`mode` 사건, 없으면 `run_start.mode`)."""
+    mode = None
+    for r in events(ws, run_id):
+        if r.get("event") == "run_start":
+            mode = r.get("mode")
+        elif r.get("event") == "mode":
+            mode = r.get("to")
+    return mode

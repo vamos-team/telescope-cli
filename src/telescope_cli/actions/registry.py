@@ -184,7 +184,8 @@ def _counts(call: dict[str, Any]) -> bool:
     if not call.get("ok"):
         return False
     if call.get("follow") == "failed":
-        return False
+        # 뒤따른 걸음이 표시 검사로 막힌 호출은 서명을 소진한 것으로 본다(01의 "멈춤 조건", T07)
+        return call.get("follow_reason") == "blocked_label"
     return not ((call.get("read") or {}).get("redo"))
 
 

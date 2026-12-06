@@ -15,6 +15,8 @@ from ..ingest.shape import LocError
 from ..workspace import Workspace
 from . import absence
 from .schema import (
+    beyond_horizon,
+    horizon_end,
     read_claims,
     read_marks,
     UNKNOWN,
@@ -98,6 +100,13 @@ def check(ws: Workspace, request: Any, ctx: Ctx | None = None, refs: Refs | None
         result = _premise(req, refs, ctx)
     elif kind == ClaimKind.ESTIMATE:
         result = _estimate(req, refs)
+        if isinstance(result, Passed):
+            # 시계(01): target_time이 as_of + forward_quarters분기를 넘으면 탈락. tele.toml로 직접 판정한다
+            st = ws.settings
+            q = st.bounds.forward_quarters
+            if beyond_horizon(req.target_time, st.as_of, q):
+                result = Failed(RejectReason.OUT_OF_HORIZON,
+                                f"target_time {req.target_time}이 시계의 끝 {horizon_end(st.as_of, q)}보다 뒤다")
     elif kind == ClaimKind.PROPOSAL:
         result = _proposal(req, refs)
     else:
