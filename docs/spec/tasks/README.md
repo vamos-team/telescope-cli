@@ -8,7 +8,7 @@
 | [T02](T02-ingest-units-tables.md) | 적재: 구역, 문장 단위, 표 | T01 | 완료 |
 | [T03](T03-ledger-verify.md) | 주장 장부와 대조 | T02 | 완료 |
 | [T04](T04-agenda.md) | 아젠다, 개체와 별칭 | T03 | 완료 |
-| [T05](T05-llm-gate-steps-base.md) | 모델 어댑터, 전송 관문, 걸음 실행기 | T01, T02 | 대기 |
+| [T05](T05-llm-gate-steps-base.md) | 모델 어댑터, 전송 관문, 걸음 실행기 | T01, T02 | 완료 |
 | [T06](T06-actions-steps.md) | 행동과 걸음 종류 | T03, T04, T05 | 대기 |
 | [T07](T07-loop.md) | 루프와 보고 | T06 | 대기 |
 | [T08](T08-connector-dart.md) | DART 연결 장치와 수집 권한 | T07 | 대기 |
