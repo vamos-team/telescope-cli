@@ -141,3 +141,40 @@ def start_run(
         }
     )
     return run
+
+
+#: 02의 `step` 사건이 가지는 필드.
+STEP_FIELDS = (
+    "step_id", "type", "role", "node_id", "model", "external", "prompt_hash", "label", "mode", "masked",
+    "masked_count", "options_blocked", "handles", "messages", "output", "tokens_in", "tokens_out", "seconds",
+    "retried", "outcome", "fail_reason",
+)
+STEP_OUTCOMES = ("ok", "partial", "failed", "aborted")
+
+
+def write_step(ws: Workspace, run_id: str, record: dict[str, Any], config: Config | None = None) -> dict[str, Any]:
+    """02의 `step` 사건 한 줄을 추가한다. `messages`, `output`, `handles`를 그대로 남긴다.
+
+    키는 어댑터 안에서만 다루므로 `record`에 들어갈 수 없다. 그래도 설정에 적힌 키 환경 변수의 값이 섞였으면 쓰지 않는다.
+    """
+    if record.get("event", "step") != "step":
+        raise ValueError("step 사건이 아니다")
+    missing = [k for k in STEP_FIELDS if k not in record]
+    if missing:
+        raise ValueError(f"step 사건에 필드가 없다: {', '.join(missing)}")
+    extra = sorted(set(record) - set(STEP_FIELDS) - {"event", "at"})
+    if extra:
+        raise ValueError(f"step 사건에 모르는 필드가 있다: {', '.join(extra)}")
+    if record["outcome"] not in STEP_OUTCOMES:
+        raise ValueError(f"모르는 outcome이다: {record['outcome']!r}")
+    if not ids_ok(run_id, record.get("step_id")):
+        raise ValueError(f"걸음 번호 {record.get('step_id')!r}가 실행 {run_id}의 것이 아니다")
+    config = config if config is not None else load_config()
+    run = Run(ws, run_id, config.key_env_names())
+    rec = {k: v for k, v in record.items() if k != "at"}
+    rec["event"] = "step"
+    return run._write(rec)
+
+
+def ids_ok(run_id: str, step_id: Any) -> bool:
+    return isinstance(step_id, str) and step_id.startswith(f"{run_id}:")

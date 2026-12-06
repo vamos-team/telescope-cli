@@ -157,3 +157,24 @@ def test_malformed_line_is_skipped(ws) -> None:
     with pytest.warns(UserWarning):
         t = store.load(ws)
     assert list(t.nodes) == ["a0001"]
+
+
+def test_malformed_last_line_falls_back_to_last_good_line(ws) -> None:
+    _limits(ws, max_nodes=3)
+    r = root(ws)
+    c = child(ws, r.node_id)
+    g = child(ws, c.node_id)
+    jsonl.append(ws.agenda_file, {**store.get(ws, c.node_id).to_record(), "status": "bogus"})
+    with pytest.warns(UserWarning):
+        t = store.load(ws)
+    assert set(t.nodes) == {r.node_id, c.node_id, g.node_id} and t.need(c.node_id).status == "open"
+    with pytest.warns(UserWarning), pytest.raises(store.LimitError):
+        child(ws, r.node_id, q="넷째")
+
+
+def test_unreadable_node_still_counts_for_max_nodes(ws) -> None:
+    _limits(ws, max_nodes=2)
+    root(ws)
+    jsonl.append(ws.agenda_file, {"node_id": "a0002", "kind": "nonsense"})
+    with pytest.warns(UserWarning), pytest.raises(store.LimitError):
+        root(ws, "셋째")

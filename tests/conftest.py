@@ -141,3 +141,38 @@ def raw_claim(ws):
         return rec["claim_id"]
 
     return _make
+
+
+# ---- 모델과 관문 테스트의 도움 ----
+
+PROMPTS = FIXTURES / "prompts"
+
+
+@pytest.fixture
+def gate_config() -> Config:
+    """내부 별칭 둘(local-a, local-b), 외부 전송 별칭 하나(api-a), 외부 전송인 내부 후보(api-b)."""
+    return parse_config({"models": {
+        "local-a": {"adapter": "openai", "base_url": "http://localhost:8000/v1", "model": "m", "prompts": "t",
+                    "max_input_tokens": 8000},
+        "local-b": {"adapter": "openai", "base_url": "http://localhost:8001/v1", "model": "m", "prompts": "t"},
+        "api-a": {"adapter": "openai", "base_url": "https://api.example.invalid/v1", "model": "big",
+                  "external": True, "prompts": "t"},
+        "api-b": {"adapter": "openai", "base_url": "https://api2.example.invalid/v1", "model": "big",
+                  "external": True, "prompts": "t"},
+    }})
+
+
+def make_settings(**kw):
+    from telescope_cli.workspace import parse_settings
+    data = {"as_of": "2026-12-05", "allow_external": True, "mode": "external", "model": "api-a",
+            "internal_model": "local-a", "roles": {}}
+    data.update(kw)
+    return parse_settings(data, source="시험 설정")
+
+
+@pytest.fixture
+def gate_ws(tmp_path: Path, gate_config):
+    """역할의 별칭이 외부 전송(api-a)이고 internal_model이 local-a인 워크스페이스."""
+    from telescope_cli.workspace import create_workspace
+    return create_workspace(tmp_path / "g", as_of="2026-12-05", model="api-a", internal_model="local-a",
+                            config=gate_config)

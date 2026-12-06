@@ -54,11 +54,21 @@ def _settle(ws: Workspace, node_id: str | None) -> tuple[list[str], list[str]]:
         return [], []
     tree = store.load(ws)
     node = tree.need(node_id)
-    if node.status == Status.OPEN:
+    reopened: list[str] = []
+    if close.needs_info(node) and not tree.children(node_id):
+        # 자식을 잃어 잎이 된 needs_info 마디는 열고, 아래의 열린 잎 규칙(읽지 않은 결과)으로 다시 본다
+        with store.agenda_lock(ws):
+            reopened = [store.set_status(ws, node_id, Status.OPEN, None).node_id,
+                        *(n.node_id for n in close.reopen_ancestors(ws, node_id))]
+        tree = store.load(ws)
+        node = tree.need(node_id)
+    if node.status == Status.OPEN or close.needs_info(node):
         # 닫는 시점의 규칙은 잎에만 쓴다. 자식이 있는 마디는 자식으로만 닫힌다(close.apply의 위로 오르기와 같다).
         if not tree.children(node_id) and unread_results(ws, node_id):
-            return [], []
-        return [n.node_id for n in close.apply(ws, node_id)], []
+            return [], reopened
+        changed = close.apply(ws, node_id)
+        return ([n.node_id for n in changed if n.status in close.CLOSED or close.needs_info(n)],
+                list(dict.fromkeys(reopened + [n.node_id for n in changed if n.status == Status.OPEN])))
     if node.status in close.CLOSED:
         return [], [n.node_id for n in close.recheck(ws, node_id)]
     return [], []
@@ -234,19 +244,98 @@ def _open(ws: Workspace, node_id: str) -> Node:
 
 
 def reopen(ws: Workspace, node_id: str) -> dict[str, Any]:
-    """`open`으로 돌리고 계수기를 0으로 한다. 사용자가 보류한 후손도 연다. 닫혀 있던 조상도 연다."""
+    """`open`으로 돌리고 계수기를 0으로 한다. 사용자가 보류한 후손도 연다. 닫혀 있던 조상도 연다.
+
+    그 마디나 후손이 `needs_info`이면 그 밑의 `limit` 잎도 열어 다시 찾게 한다(01의 "다시 찾기"의 사용자 요청).
+    승인이나 사용자 답을 기다리는 마디(`pending`, `ask_user`)는 열지 않는다.
+    """
     with store.agenda_lock(ws):
         tree = store.load(ws)
         tree.need(node_id)
         changed = [_open(ws, node_id)]
         ancestors = close.reopen_ancestors(ws, node_id)
         for d in tree.descendants(node_id):
-            if d.status == Status.HOLD and d.status_reason in USER_HOLD_REASONS:
+            if d.status == Status.HOLD and d.status_reason in USER_HOLD_REASONS and not _waiting_between(tree, node_id, d):
                 changed.append(_open(ws, d.node_id))
                 # 사이에 닫혀 있던 마디도 연다(열린 자식을 둔 닫힌 마디가 남지 않게)
                 ancestors += close.reopen_ancestors(ws, d.node_id)
+        for leaf in revisit_targets(tree, node_id, through_user_hold=True):
+            if leaf != node_id:
+                changed.append(_open(ws, leaf))
+            ancestors += close.reopen_ancestors(ws, leaf)
+        _settle_nonleaves(ws, [n.node_id for n in [*changed, *ancestors]])
         return {"node": changed[0].to_record(), "changed": [n.node_id for n in changed],
                 "reopened_ancestors": list(dict.fromkeys(n.node_id for n in ancestors))}
+
+
+def _waiting_between(tree: store.Tree, top: str, node: Node) -> bool:
+    """`top`과 `node` 사이(둘은 빼고)에 승인이나 답을 기다리는 마디가 있는가."""
+    for a in tree.ancestors(node.node_id):
+        if a.node_id == top:
+            return False
+        if a.status == Status.HOLD and a.status_reason in close.WAITING_REASONS:
+            return True
+    return False
+
+
+def _settle_nonleaves(ws: Workspace, node_ids: list[str]) -> None:
+    """연 마디 가운데 자식이 있는 것을 아래에서 위로 다시 판정한다(03의 U51).
+
+    자식이 모두 멈췄으면 `needs_info`, 답한 자식이 있고 열린 자식이 없으면 `answered`로 돌아간다.
+    열어도 조사할 것이 없는 열린 마디를 남기지 않기 위해서다.
+    """
+    tree = store.load(ws)
+    ids = [i for i in dict.fromkeys(node_ids) if i in tree.nodes]
+    for nid in sorted(ids, key=lambda i: (-tree.nodes[i].depth, i)):
+        now = store.load(ws)
+        if now.need(nid).status == Status.OPEN and now.children(nid):
+            close.apply(ws, nid)
+
+
+def revisit_targets(tree: store.Tree, node_id: str | None = None, *, through_user_hold: bool = False) -> list[str]:
+    """다시 찾기의 대상(01): `needs_info` 마디(`node_id`를 주면 그 마디와 그 밑만)의 후손 가운데 `limit`인 잎.
+
+    나무를 고치지 않는다. 사이에 사용자 보류나 사용자를 기다리는 마디가 있으면 그 밑은 대상이 아니다.
+    `through_user_hold`는 사용자 보류도 함께 여는 `reopen`이 쓴다.
+    """
+    roots = [tree.need(node_id)] if node_id is not None else [n for n in tree.nodes.values() if n.parent is None]
+    out: list[str] = []
+
+    def stops(n) -> bool:
+        return n.status == Status.HOLD and not close.needs_info(n) and not (
+            through_user_hold and n.status_reason in USER_HOLD_REASONS)
+
+    # 주어진 마디 위에 needs_info 조상이 있으면(사이에 멈추는 보류가 없을 때) 처음부터 그 밑이다
+    start = False
+    if node_id is not None:
+        for a in tree.ancestors(node_id):
+            if close.needs_info(a):
+                start = True
+                break
+            if stops(a):
+                break
+        # 사용자가 다시 여는 보류 마디는 그 밑의 멈춘 잎도 함께 다시 본다
+        top = roots[0]
+        if through_user_hold and top.status == Status.HOLD and top.status_reason in USER_HOLD_REASONS:
+            start = True
+
+    def walk(n, under: bool) -> None:
+        # 사용자가 다시 여는 보류 마디는 needs_info가 가려진 것으로 보고 그 밑의 멈춘 잎도 다시 본다
+        under = under or close.needs_info(n) or (
+            through_user_hold and n.status == Status.HOLD and n.status_reason in USER_HOLD_REASONS)
+        kids = tree.children(n.node_id)
+        if not kids:
+            if under and n.status == Status.LIMIT:
+                out.append(n.node_id)
+            return
+        if stops(n):
+            return
+        for k in kids:
+            walk(k, under)
+
+    for r in roots:
+        walk(r, start)
+    return sorted(dict.fromkeys(out))
 
 
 def move(ws: Workspace, node_id: str, *, parent: str, order: int | None = None) -> dict[str, Any]:
@@ -346,6 +435,7 @@ def scope(ws: Workspace, node_id: str, *, sources: list[str] | None = None, peri
             reopened.extend(x.node_id for x in close.recheck(ws, n.node_id))
         for nid in list(reopened):
             reopened.extend(n.node_id for n in close.reopen_ancestors(ws, nid))
+        _settle_nonleaves(ws, [*affected, *reopened])
         return {"affected": affected, "reopened": list(dict.fromkeys(reopened)), "scope": new_scopes[node_id]}
 
 

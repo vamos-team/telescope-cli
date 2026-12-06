@@ -5,7 +5,7 @@
 ## 공통 규칙
 
 - JSONL은 UTF-8, 한 줄에 객체 하나다. **추가만 한다.** 고칠 때는 새 줄을 추가한다.
-- 고치는 방식은 둘이다. 주장, 개체, 관계는 새 식별자의 줄이 `supersedes`로 이전 줄을 가리킨다. 마디, 승인 대기는 같은 식별자로 새 줄을 추가하고 마지막 줄이 현재다. 현재 상태는 항상 파일을 접어서 구한다.
+- 고치는 방식은 둘이다. 주장과 관계는 새 식별자의 줄이 `supersedes`로 이전 줄을 가리킨다. 개체, 마디, 승인 대기는 같은 식별자로 새 줄을 추가하고 마지막 줄이 현재다. 개체는 마디와 주장이 번호로 가리키므로 번호를 바꾸지 않는다. 현재 상태는 항상 파일을 접어서 구한다.
 - 주장의 **현재 판**은 어떤 줄의 `supersedes`에도 나오지 않는 줄이다.
 - 날짜는 `YYYY-MM-DD`, 시각은 UTC ISO 8601이다. 모든 줄은 `at`(쓴 시각)을 가진다. `at`은 마이크로초까지 적고(`2026-12-06T04:00:00.000000Z`) 한 프로세스 안에서 늘 앞의 줄보다 뒤다. 장부의 줄(주장, 탈락, 표시)은 장부 잠금 안에서 시각을 찍으므로 시각의 앞뒤가 쓴 순서다.
 - 기간은 `YYYY`, `YYYYHn`, `YYYYQn`, `YYYY-MM-DD`(시점), `YYYY-MM-DD/YYYY-MM-DD`(구간) 중 하나다.
@@ -292,7 +292,7 @@ api_key_env = "TELE_DART_KEY"
 | `kind` | `locate`(위치 찾기), `value`(값 구하기), `match`(대응 찾기), `criterion`(기준 적용), `compare`(비교), `estimate`(추정), `options`(선택지) |
 | `target` | 개체 하나면 `entities`에 하나. 집합이면 `set`에 `{"name": …, "members": [개체…]}` |
 | `status` | `open`(열림), `answered`(답함), `not_found`(이 범위에서 찾지 못함), `hold`(보류), `limit`(한도 도달) |
-| `status_reason` | `answered`: `claims`. `not_found`: `absence`. `hold`: `user_hold`, `user_drop`, `pending`, `ask_user`. `limit`: `node_steps`, `no_new_claims`, `step_failures`, `no_options`, `blocked_label`. 실행 한도로 멈췄을 때 열려 있던 마디는 `open`으로 남는다 |
+| `status_reason` | `answered`: `claims`. `not_found`: `absence`. `hold`: `user_hold`, `user_drop`, `pending`, `ask_user`, `needs_info`(추가 정보 필요. 자식이 모두 보류나 한도라 근거가 없다. 코드만 매긴다). `limit`: `node_steps`, `no_new_claims`, `step_failures`, `no_options`, `blocked_label`. 실행 한도로 멈췄을 때 열려 있던 마디는 `open`으로 남는다 |
 | `closed_by` | 마디를 닫은 주장의 번호 |
 | `stamped_from`, `stamp_slot` | 집합 마디가 찍어 낸 하위 마디면 그 집합 마디의 번호와 틀의 순번(1부터). 비교 표의 열은 `stamp_slot`이다 |
 | `templates` | 집합 마디만 가진다. 대상 자리(`{대상}`)를 둔 질문 틀의 목록 `[{"kind": …, "question": …}]`. 최대 `max_children`개 |
@@ -458,9 +458,9 @@ api_key_env = "TELE_DART_KEY"
 
 | 필드 | 값과 뜻 |
 |---|---|
-| `action` | 01의 행동 이름. 실행한 행동은 모두 한 줄씩 남는다 |
+| `action` | 01의 행동 이름. 실행한 행동은 모두 한 줄씩 남는다. 모델이 고르지 않는 코드의 조회는 `lookup`(식별자 찾기)이다 |
 | `purpose` | `find` 또는 `counter`(반증 탐색). 탐색이 아닌 행동은 `null` |
-| `signature` | (마디, 행동, 정규화한 인자) 해시의 앞 8자리. 반복 거르기에 쓴다 |
+| `signature` | (마디, 행동, 정규화한 인자) 해시의 앞 8자리. 반복 거르기에 쓴다. 다시 연 마디에서는 같은 서명의 `search`, `read`라도 이 줄의 `corpus_rev`가 지금과 다르면 다시 실행할 수 있다(01의 "다시 찾기") |
 | `hits`, `results` | 검색어별 결과 건수, 결과의 위치나 수집 후보(상한 50) |
 | `read` | `read` 행동만 가진다: `{"chunks": 3, "chunks_failed": 0, "chunks_skipped": 0, "redo": []}`. `redo`는 실패했거나 건너뛴 조각의 순번이다. 비어 있지 않으면 읽은 것으로 세지 않고 서명도 소진하지 않는다 |
 | `follow` | 뒤따른 걸음의 결과(`ok`, `partial`, `failed`) 또는 `null`. `failed`인 호출은 서명을 소진하지 않는다 |
@@ -474,7 +474,10 @@ api_key_env = "TELE_DART_KEY"
 `notes/entities.jsonl`
 ```json
 {"entity_id": "e000001", "type": "company", "name": "A사", "codes": {"corp_code": "00000001"},
- "attrs": {}, "label": "public", "first_claim": "c000003", "supersedes": null, "run_id": "r-0001", "at": "…"}
+ "code_labels": {"corp_code": "public"},
+ "code_candidates": [{"key": "corp_code", "value": "00000001", "name": "A사", "call_id": "k000002", "status": "confirmed"},
+                     {"key": "corp_code", "value": "00000009", "name": "A사홀딩스", "call_id": "k000002", "status": "rejected"}],
+ "attrs": {}, "label": "public", "first_claim": "c000003", "run_id": "r-0001", "at": "…"}
 ```
 
 `notes/relations.jsonl`
@@ -485,6 +488,16 @@ api_key_env = "TELE_DART_KEY"
 ```
 
 - 개체 종류: `company`, `business`, `org`, `person`, `market`, `other`. `first_claim`은 없으면 `null`이다. 개체 줄은 `tele add`의 `--entity`, 사용자가 준 대상, `plan`의 새 이름, `resolve` 걸음에서 코드가 규칙(`notes.resolve` → 없으면 추가)으로 만든다. 모델이 낸 이름으로 만든 개체의 `label`은 그 걸음 묶음의 표시다. 개체의 `label`은 이름 글자의 표시다. `internal`로 만들어진 개체는 뒤에 `public` 자료에서 같은 이름이 확인되어도 표시를 다시 매기지 않는다(03의 U44).
+- 개체를 고칠 때는 같은 `entity_id`로 새 줄을 쓰고 마지막 줄이 현재다(마디와 같다). 고칠 수 있는 것은 `codes`, `code_labels`, `code_candidates`, `attrs`, `first_claim`이다. `name`, `type`, `label`은 바꾸지 않는다. 두 개체를 합치는 길은 첫 버전에 없다.
+- `codes`는 확정된 외부 식별자다. 들어오는 길은 셋이다: 사용자가 준 것(`tele add --entity-code`, `tele notes code --set`), 사용자가 후보에서 고른 것(`--pick`, 승인 대기 `code`), 코드가 확정한 것(정규화한 이름이나 별칭이 같은 후보가 정확히 하나). 모델이 쓴 글에서 오는 길은 없다.
+- `code_labels`는 식별자마다 그 값을 준 쪽의 표시다. 없는 키는 개체의 `label`로 본다. 식별자가 외부 조회의 인자가 될 때 이 표시와 개체의 `label`을 합친다.
+  - 사용자가 친 식별자(`tele notes code --set`): 입력한 때의 전송 모드의 표시.
+  - `tele add --entity-code`: 문서의 표시와 입력한 때의 전송 모드의 표시를 합친 값. 같은 명령의 `--entity`로 만든 개체 이름의 표시도 같다.
+  - 조회에서 온 식별자(코드가 확정한 것): 조회 결과의 표시, 개체의 `label`, 맞춰 본 이름과 별칭의 표시를 합친 값. 내부 자료에서만 나온 이름으로 확정한 식별자는 `internal`이다.
+  - 사용자가 후보에서 고른 것(`--pick`): 위의 조회 규칙에 고른 때의 전송 모드의 표시를 합친 값.
+- 이름만으로 풀 때(`notes.resolve`의 ③) 정규화한 이름이 같은 개체가 여럿이면 번호가 앞선 개체다. 같은 이름의 다른 대상은 개체 번호나 식별자로 가리킨다. 이런 이름에는 식별자 찾기가 후보를 자동으로 확정하지 않는다.
+- `code_candidates`는 식별자 찾기(01의 "뿌리 마디와 집합 마디")의 결과다. `call_id`는 그 후보를 낸 `calls.jsonl`의 줄이다. `status`는 `candidate`, `confirmed`, `rejected`다. 같은 키에 확정된 값이 생기면 나머지 후보는 `rejected`가 된다.
+- `resolve.ensure`가 식별자와 함께 이름으로 기존 개체를 찾았을 때, 그 개체에 같은 키가 없으면 같은 번호로 식별자를 더한다. 같은 키에 다른 값이 있으면 이름만 같은 다른 대상으로 보고 새 개체를 만든다.
 - 관계 종류 기본값: `supplies`(공급자 → 고객), `owns`(보유자 → 대상), `affiliate`, `competes`(방향 없음, src < dst 순), `regulates`(기관 → 대상), `operates`(회사 → 사업), `in_market`(회사·사업 → 시장). 그 밖은 `other`로 두고 `type_label`에 이름을 적는다. `type_label`은 근거 사실의 인용에서 코드가 자른 글자다.
 - 관계는 인용을 따로 갖지 않는다. `claims`는 장부의 사실이나 확정된 대응을 1개 이상 가리켜야 한다. `attrs`의 값도 주장을 가리킨다. 가리키지 못하면 쓰지 않는다.
 - 같은 관계가 다른 문서에서 나오면 새 줄을 추가한다. 합치지 않는다.
@@ -497,9 +510,9 @@ api_key_env = "TELE_DART_KEY"
  "label": "public", "node_id": "a0006", "call_id": null, "status": "pending", "run_id": "r-0001", "at": "…"}
 ```
 
-- `kind`: `fetch`(자료 받기), `external_query`(외부로 나갈 검색어. `detail.query`에 원문. 표시가 `internal`이거나 전송 모드가 `local`이면 권한 수준과 관계없이 올린다), `branch`(가지 추가. `detail`에 마디 내용과 근거 주장), `question`(`ask_user`의 질문).
+- `kind`: `code`(식별자 후보 고르기. `detail`에 개체와 후보 목록. 후보 목록을 받기 전이면 `detail.need`가 `list`이고 후보가 없다. 승인하면 목록을 받아 기다리던 개체의 식별자 찾기를 다시 한다. 목록 받기는 문서가 아니므로 적재하지 않고 `max_fetch`에 세지 않으며, 마디를 `hold`로 두지 않는다), `fetch`(자료 받기), `external_query`(외부로 나갈 검색어. `detail.query`에 원문. 표시가 `internal`이거나 전송 모드가 `local`이면 권한 수준과 관계없이 올린다), `branch`(가지 추가. `detail`에 마디 내용과 근거 주장), `question`(`ask_user`의 질문).
 - `status`: `pending`, `approved`, `denied`, `done`, `failed`. 상태가 바뀌면 같은 `req_id`로 새 줄을 추가한다. 실행한 뒤에는 `call_id`를 채운다.
-- `tele approve --all`은 `label`이 `internal`인 `external_query`와, 전송 모드가 `local`일 때의 모든 `external_query`를 승인하지 않고 건너뛴다. 이런 요청은 원문을 보고 하나씩 승인한다.
+- `tele approve --all`은 `label`이 `internal`인 `external_query`와, 전송 모드가 `local`일 때의 모든 `external_query`를 승인하지 않고 건너뛴다. 이런 요청은 원문을 보고 하나씩 승인한다. 후보가 있는 `code`도 건너뛴다. 후보가 있는 `code`는 `tele approve <요청> --pick <순번>`으로만 승인하고, `--pick` 없이 승인하면 실패한다. `tele deny`는 그 개체의 후보를 모두 `rejected`로 적는다.
 
 ## 지식 묶음 (packs/<name>.yaml, 선택)
 
@@ -545,12 +558,14 @@ absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 �
 {"event": "user_op", "op": "premise", "args": {…}, "interpreted_from": null, "at": "…"}
 {"event": "approval", "req_id": "p000003", "decision": "approved", "at": "…"}
 {"event": "mode", "from": "external", "to": "local", "at": "…"}
+{"event": "revisit", "node_ids": ["a0007"], "trigger": "idle", "at": "…"}
 {"event": "run_end", "stop_reason": "all_closed", "counts": {"steps": 41, "steps_failed": 2, "claims": 23, "rejected": 5, "nodes_open": 0}, "cost": "0", "seconds": 0.0, "at": "…"}
 ```
 
 | 필드 | 값 |
 |---|---|
 | `run_start.mode` | 실행을 시작할 때의 전송 모드 |
+| `revisit` 사건 | 루프가 다시 찾기로 연 마디(`node_ids`)와 계기(`trigger`: `idle`은 유휴 시간, `user`는 `tele run --revisit`). 실행 밖의 `tele agenda reopen`은 이 사건을 쓰지 않는다 |
 | `mode` 사건 | 전송 모드가 바뀐 것. `from`, `to`, `at`. 실행 중에 바뀌면 루프가 다음 걸음 경계에서 쓴다. 실행 밖에서 바뀐 것은 다음 실행이 `run_start` 바로 뒤에 쓴다(이전 실행에 마지막으로 적힌 모드와 다를 때) |
 | `step.mode`, `step.masked`, `step.masked_count` | 그 호출 때의 전송 모드, 가림 보기로 불렀는가, 가리거나 뺀 항목의 수. `masked`가 `true`인 줄의 `label`은 `public`이고 `messages`에는 가림 카드만 남는다. `mode`는 그 주기를 시작할 때 읽은 모드다 |
 | `step.options_blocked` | `choose`의 줄만 가진다. 뒤따를 걸음이 표시 검사로 막혀 선택지 목록에서 뺀 수. 그 밖의 걸음은 `null` |
@@ -577,7 +592,7 @@ absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 �
  "counts": {"steps": 41, "steps_failed": 2, "rejected": 5, "sentences_dropped": 1, "nodes_limit": 1}}
 ```
 
-- `nodes`에는 아젠다의 모든 마디가 상태와 함께 들어간다. `unanswered`는 `answered`가 아닌 마디다.
+- `nodes`에는 아젠다의 모든 마디가 상태와 함께 들어간다. `unanswered`는 `answered`가 아닌 마디다. `needs_info`인 마디는 "추가 정보 필요"로 보인다.
 - `sentences.tag`: `fact`, `fact_stated`(성격이 `plan`·`outlook`·`report`인 사실. 코드가 말한 주체와 발행일의 머리말을 붙인다), `match`, `absence`, `calc`, `calc_assumed`, `estimate`, `proposal`, `premise`. `by`는 `model` 또는 `code`(틀 문장, 부재 문장)다.
 - `text`는 자리표시를 채운 문장, `template`은 채우기 전의 문장이다.
 - `evidence`는 문장이 가리킨 주장과 그 주장이 기댄 주장을 모두 담는다. 계산은 `expr`, `inputs`, `result`를, 추정은 `premises`, `falsifier`, `counter.scope_text`를, 부재는 `scope_text`를 함께 담는다.

@@ -110,3 +110,18 @@ def test_collect(ws, members) -> None:
     done, still = t.rows[0]["cells"]
     assert done["status"] == "answered" and done["closed_by"] == ["c000001"]
     assert still["status"] == "open" and "closed_by" not in still
+
+
+def test_stamp_again_with_fewer_templates_keeps_columns(ws, members) -> None:
+    s = set_node(ws, members)
+    expand.stamp(ws, s.node_id, T2, "public")
+    r = expand.stamp(ws, s.node_id, T2[:1], "public")
+    assert r.created == [] and len(r.templates) == 2
+    t = expand.collect(ws, s.node_id)
+    assert [c["slot"] for c in t.columns] == [1, 2] and all(None not in row["cells"] for row in t.rows)
+    with pytest.raises(ValueError):
+        expand.stamp(ws, s.node_id, [{"kind": "value", "question": "{대상}의 이익"}], "public")
+    before = ws.agenda_file.read_bytes()
+    r = expand.stamp(ws, s.node_id, [*T2, {"kind": "value", "question": "{대상}의 이익"}], "public")
+    assert len(r.created) == 3 and len(r.templates) == 3
+    assert ws.agenda_file.read_bytes().startswith(before)

@@ -14,19 +14,40 @@ from ..ledger import store as ledger_store
 from ..ledger.schema import UNKNOWN, ClaimKind, LedgerView, period_within
 from ..workspace import Workspace
 from . import store
-from .schema import Node, NodeKind, Status
+from .schema import NEEDS_INFO, Node, NodeKind, Status
 
 #: 부재로 `not_found`를 낼 수 있는 종류
 NOT_FOUND_KINDS = frozenset({NodeKind.LOCATE, NodeKind.VALUE, NodeKind.MATCH, NodeKind.CRITERION})
 CLOSED = frozenset({Status.ANSWERED, Status.NOT_FOUND})
+#: 사용자를 기다리는 보류. 이런 자식이 있으면 부모를 `needs_info`로 두지 않는다.
+WAITING_REASONS = frozenset({"pending", "ask_user"})
 _NUM_ATTRS = ("unit", "scale", "currency", "basis", "period")
 
 
 @dataclass(frozen=True)
 class Decision:
+    """`check`의 결정. 닫는 결정(`answered`, `not_found`)이거나 추가 정보 필요(`hold`, `needs_info`)다."""
+
     status: str
     status_reason: str
     closed_by: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def closes(self) -> bool:
+        return self.status in CLOSED
+
+
+#: 추가 정보 필요의 결정. 장부의 주장 없이 닫지 않는다(01).
+NEEDS_INFO_DECISION = Decision(Status.HOLD.value, NEEDS_INFO)
+
+
+def needs_info(node: Node) -> bool:
+    return node.status == Status.HOLD and node.status_reason == NEEDS_INFO
+
+
+def _judged(node: Node) -> bool:
+    """코드가 다시 판정하는 마디: 열린 마디와 추가 정보 필요 마디. 사용자 보류, 승인 대기, 한도는 건드리지 않는다."""
+    return node.status == Status.OPEN or needs_info(node)
 
 
 # ---------------------------------------------------------------- 닫는 주장
@@ -153,9 +174,12 @@ def _not_found(node: Node, claims: list[dict[str, Any]], view: LedgerView, need:
 
 def check(ws: Workspace, node: Node, *, tree: store.Tree | None = None, view: LedgerView | None = None,
           extra: int = 0) -> tuple[Decision | None, list[str]]:
-    """(닫는 결정, 모자란 것). 조건 미달이면 결정은 None이다.
+    """(결정, 모자란 것). 조건 미달이면 결정은 None이다.
 
-    자식이 있는 마디는 종류와 관계없이 자식이 모두 `open`이 아닐 때 `answered`다(`closed_by`는 자식들의 것을 모은다).
+    자식이 있는 마디는 종류와 관계없이 자식이 모두 `open`이 아니고 하나 이상이 `answered`나 `not_found`일 때
+    `answered`다(`closed_by`는 자식들의 것을 모은다). 자식이 모두 보류나 한도이면 닫지 않고
+    `hold`(`needs_info`)를 낸다(01의 "추가 정보 필요"). 다만 승인이나 사용자 답을 기다리는 자식(`pending`,
+    `ask_user`)이 있으면 판정하지 않는다(None). 결정이 닫는 것인지는 `Decision.closes`로 본다.
     `extra`는 닫는 데 더 필요한 주장 수다(지식 묶음의 `min_count`, T12).
     """
     if extra < 0:
@@ -166,7 +190,13 @@ def check(ws: Workspace, node: Node, *, tree: store.Tree | None = None, view: Le
         still_open = [k.node_id for k in kids if k.status == Status.OPEN]
         if still_open:
             return None, [f"열린 하위 마디: {', '.join(still_open)}"]
-        closed = [c for k in kids for c in k.closed_by]
+        if not any(k.status in CLOSED for k in kids):
+            waiting = [k.node_id for k in kids if k.status == Status.HOLD and k.status_reason in WAITING_REASONS]
+            if waiting:
+                # 승인이나 사용자 답을 기다리는 자식은 멈춘 것이 아니다. 답이 오기 전에는 판정하지 않는다
+                return None, [f"사용자를 기다리는 하위 마디: {', '.join(waiting)}"]
+            return NEEDS_INFO_DECISION, ["답한 하위 마디가 없다(모두 보류나 한도)"]
+        closed = [c for k in kids if k.status in CLOSED for c in k.closed_by]
         return Decision(Status.ANSWERED.value, "claims", tuple(dict.fromkeys(closed))), []
     view = view or ledger_store.view(ws)
     claims = node_claims(view, node)
@@ -187,25 +217,34 @@ def _close(ws: Workspace, node: Node, decision: Decision) -> Node:
 
 
 def apply(ws: Workspace, node_id: str, *, extra: int = 0) -> list[Node]:
-    """`open`이고 `approved`인 마디에 `check`를 돌려 닫고, 닫히면 부모를 따라 올라가며 다시 본다.
+    """`open`이거나 `needs_info`이고 `approved`인 마디에 `check`를 돌려 닫고, 바뀌면 부모를 따라 올라가며 다시 본다.
 
-    닫힌 마디의 목록을 돌려준다(아래에서 위로). 닫는 시점의 규칙은 부르는 쪽이 본다(01).
+    상태가 바뀐 마디의 목록을 돌려준다(아래에서 위로). 닫힌 마디와 `needs_info`가 된 마디가 든다.
+    `needs_info` 마디의 자식이 다시 열렸으면 그 마디와 위의 `needs_info`, 닫힌 조상을 연다.
+    닫는 시점의 규칙은 부르는 쪽이 본다(01).
     """
-    closed: list[Node] = []
+    changed: list[Node] = []
     with store.agenda_lock(ws):
         view = ledger_store.view(ws)
         cur: str | None = node_id
         while cur is not None:
             tree = store.load(ws)
             node = tree.need(cur)
-            if node.status != Status.OPEN or not node.approved:
+            if not _judged(node) or not node.approved:
                 break
-            decision, _ = check(ws, node, tree=tree, view=view, extra=extra if cur == node_id else 0)
+            if needs_info(node) and not tree.children(cur):
+                decision = None     # 자식을 잃은 needs_info 마디는 잎이다. 열어서 잎의 규칙으로 다시 본다
+            else:
+                decision, _ = check(ws, node, tree=tree, view=view, extra=extra if cur == node_id else 0)
             if decision is None:
+                if needs_info(node):
+                    changed += [store.set_status(ws, node.node_id, Status.OPEN, None), *_reopen_ancestors(ws, cur)]
                 break
-            closed.append(_close(ws, node, decision))
+            if decision.status == node.status and decision.status_reason == node.status_reason:
+                break   # 이미 needs_info다. 위는 바뀔 이유가 없다
+            changed.append(_close(ws, node, decision))
             cur = node.parent
-    return closed
+    return changed
 
 
 def _affected_claims(ws: Workspace, claim_ids: Iterable[str], view: LedgerView) -> set[str]:
@@ -236,17 +275,19 @@ def reopen_affected(ws: Workspace, claim_ids: Iterable[str]) -> list[Node]:
 
 
 def _recheck(ws: Workspace, node_id: str, view: LedgerView) -> list[Node]:
-    """닫힌 마디 하나를 지금의 나무와 장부로 다시 본다. 깨졌으면 열고 닫혀 있던 조상도 연다.
+    """닫힌 마디나 `needs_info` 마디 하나를 지금의 나무와 장부로 다시 본다. 깨졌으면 열고 닫혀 있던 조상도 연다.
 
-    여전히 닫히면 닫힌 채로 두고 상태와 `closed_by`만 고친다. 열린 마디나 보류, 한도 마디는 건드리지 않는다.
+    여전히 닫히면 닫힌 채로 두고 상태와 `closed_by`만 고친다. 자식이 모두 보류나 한도가 되었으면 `needs_info`로 둔다.
+    열린 마디, 사용자 보류, 승인 대기, 한도 마디는 건드리지 않는다.
     """
     tree = store.load(ws)
     node = tree.need(node_id)
-    if node.status not in CLOSED:
+    if node.status not in CLOSED and not needs_info(node):
         return []
     decision, _ = check(ws, node, tree=tree, view=view)
     if decision is not None:
-        if list(decision.closed_by) != node.closed_by or decision.status != node.status:
+        if (list(decision.closed_by) != node.closed_by or decision.status != node.status
+                or decision.status_reason != node.status_reason):
             _close(ws, node, decision)
         return []
     return [store.set_status(ws, node.node_id, Status.OPEN, None), *_reopen_ancestors(ws, node.node_id)]
@@ -267,10 +308,10 @@ def recheck(ws: Workspace, node_id: str) -> list[Node]:
 
 
 def _reopen_ancestors(ws: Workspace, node_id: str) -> list[Node]:
-    """하위 마디가 다시 열렸으니 닫혀 있던 조상을 연다."""
+    """하위 마디가 다시 열렸으니 닫혀 있던 조상과 `needs_info`인 조상을 연다."""
     out = []
     for a in store.load(ws).ancestors(node_id):
-        if a.status in CLOSED:
+        if a.status in CLOSED or needs_info(a):
             out.append(store.set_status(ws, a.node_id, Status.OPEN, None))
         elif a.status != Status.OPEN:
             # 보류나 한도 마디는 그 밑이 어떻든 부모에게 "열림이 아님"이다. 그 위는 다시 열 이유가 없다.
@@ -290,4 +331,7 @@ def _unique(nodes: list[Node]) -> list[Node]:
     return list(last.values())
 
 
-__all__ = ["CLOSED", "Decision", "apply", "check", "counts", "node_claims", "recheck", "reopen_affected", "reopen_ancestors"]
+__all__ = [
+    "CLOSED", "NEEDS_INFO_DECISION", "Decision", "apply", "check", "counts", "needs_info", "node_claims", "recheck",
+    "reopen_affected", "reopen_ancestors",
+]

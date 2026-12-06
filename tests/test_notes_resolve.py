@@ -38,6 +38,49 @@ def test_ensure_creates_once(ws) -> None:
     assert store.get_entity(ws, c)["label"] == "public"
 
 
+def test_ensure_adds_code_to_name_only_entity(ws) -> None:
+    a = resolve.ensure(ws, "마바사", "company", None, "public")
+    # 이름만으로 만든 개체에 나중에 식별자를 주면 같은 번호로 붙는다
+    assert resolve.ensure(ws, "마바사", "company", {"entity_code": "9"}, "internal") == a
+    e = store.get_entity(ws, a)
+    assert e["codes"] == {"entity_code": "9"} and e["code_labels"] == {"entity_code": "internal"}
+    assert e["label"] == "public"                                         # 이름의 표시는 그대로
+    assert resolve.resolve(ws, None, codes={"entity_code": "9"}) == a
+    # 별칭으로 찾아도 같다
+    store.set_alias(ws, "엠비에스", a, "public")
+    assert resolve.ensure(ws, "엠비에스", "company", {"corp_code": "77"}, "public") == a
+    assert store.get_entity(ws, a)["codes"] == {"entity_code": "9", "corp_code": "77"}
+    assert len(store.current_entities(ws)) == 1
+
+
+def test_ensure_conflicting_code_makes_new_entity(ws) -> None:
+    a = resolve.ensure(ws, "마바사", "company", {"entity_code": "9"}, "public")
+    b = resolve.ensure(ws, "마바사", "company", {"entity_code": "8"}, "public")
+    assert b != a and store.get_entity(ws, b)["codes"] == {"entity_code": "8"}
+    assert store.get_entity(ws, a)["codes"] == {"entity_code": "9"}       # 앞 개체는 바뀌지 않는다
+    # 식별자로는 각자에게, 이름만으로는 번호가 앞선 개체로 풀린다
+    assert resolve.ensure(ws, "마바사", "company", {"entity_code": "8"}, "public") == b
+    assert resolve.resolve(ws, "마바사") == a
+
+
 def test_ensure_label_is_given_label(ws) -> None:
     e = resolve.ensure(ws, "내부 이름", "other", None, "internal")
     assert store.get_entity(ws, e)["label"] == "internal"
+
+
+def test_malformed_alias_entries_are_skipped(ws) -> None:
+    import json
+
+    import pytest
+    a = store.add_entity(ws, type="company", name="가나", label="public")
+    ws.notes_dir.mkdir(parents=True, exist_ok=True)
+    ws.aliases_file.write_text(json.dumps({"갑": "e000001", "을": ["e000001"], "병": {"label": "public"},
+                                           "정": {"entity_id": a, "label": "public"}}), encoding="utf-8")
+    with pytest.warns(UserWarning):
+        assert resolve.resolve(ws, "갑") is None and resolve.resolve(ws, "정") == a
+    with pytest.warns(UserWarning):
+        store.set_alias(ws, "무", a, "public")
+    raw = json.loads(ws.aliases_file.read_text(encoding="utf-8"))
+    assert raw["갑"] == "e000001" and raw["무"]["entity_id"] == a              # 틀린 줄도 지우지 않는다
+    with pytest.warns(UserWarning), pytest.raises(ValueError):
+        store.set_alias(ws, "갑", a, "public")
