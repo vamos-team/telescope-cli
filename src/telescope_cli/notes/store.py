@@ -1,7 +1,8 @@
 """개체와 별칭의 저장(02의 "관계 노트"). 관계(`relations.jsonl`)는 T12다.
 
-개체 줄은 추가만 한다. 별칭은 `aliases.json` 하나를 임시 파일에 쓴 뒤 이름을 바꿔 넣는다.
-개체 줄을 새로 만드는 길은 `notes.resolve.ensure` 하나다(이 모듈의 `add_entity`는 그 안에서만 부른다).
+개체 줄은 추가만 한다. 개체를 고칠 때는 같은 `entity_id`로 새 줄을 쓰고 마지막 줄이 현재다(03의 D21).
+마디와 주장이 개체 번호를 가리키므로 번호를 바꾸지 않는다. 별칭은 `aliases.json` 하나를 임시 파일에 쓴 뒤 이름을 바꿔 넣는다.
+개체 번호를 새로 만드는 길은 `notes.resolve.ensure` 하나다(이 모듈의 `add_entity`는 그 안에서만 부른다).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any, Iterator
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .. import jsonl, labels
-from ..ledger.schema import CLAIM_ID_RE, ENTITY_ID_RE, RUN_ID_RE, _id
+from ..ledger.schema import CALL_ID_RE, CLAIM_ID_RE, ENTITY_ID_RE, RUN_ID_RE, _id
 from ..workspace import Workspace
 
 
@@ -30,6 +31,35 @@ class EntityType(StrEnum):
     OTHER = "other"
 
 
+class CandidateStatus(StrEnum):
+    CANDIDATE = "candidate"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+
+
+class CodeCandidate(BaseModel):
+    """식별자 찾기(01)가 낸 후보 하나. `call_id`는 그 후보를 낸 `calls.jsonl`의 줄이다."""
+
+    model_config = ConfigDict(extra="forbid", use_enum_values=True)
+
+    key: str
+    value: str
+    name: str | None = None
+    call_id: str | None = None
+    status: CandidateStatus = CandidateStatus.CANDIDATE
+
+    @model_validator(mode="after")
+    def _shape(self) -> "CodeCandidate":
+        if not self.key.strip() or not self.value.strip():
+            raise ValueError(f"식별자 후보는 비지 않은 이름과 값이다: {self.key!r}={self.value!r}")
+        _id(self.call_id, CALL_ID_RE, "조회 번호")
+        return self
+
+
+#: `update_entity`로 고칠 수 있는 필드(02). 이름, 종류, 표시는 바꾸지 않는다.
+EDITABLE = frozenset({"codes", "code_labels", "code_candidates", "attrs", "first_claim"})
+
+
 class Entity(BaseModel):
     model_config = ConfigDict(extra="forbid", use_enum_values=True)
 
@@ -37,17 +67,17 @@ class Entity(BaseModel):
     type: EntityType
     name: str
     codes: dict[str, str] = Field(default_factory=dict)
+    code_labels: dict[str, str] = Field(default_factory=dict)
+    code_candidates: list[CodeCandidate] = Field(default_factory=list)
     attrs: dict[str, Any] = Field(default_factory=dict)
     label: str
     first_claim: str | None = None
-    supersedes: str | None = None
     run_id: str | None = None
     at: str | None = None
 
     @model_validator(mode="after")
     def _shape(self) -> "Entity":
         _id(self.entity_id, ENTITY_ID_RE, "개체 번호")
-        _id(self.supersedes, ENTITY_ID_RE, "대체 대상")
         _id(self.first_claim, CLAIM_ID_RE, "첫 주장")
         _id(self.run_id, RUN_ID_RE, "실행 번호")
         if not self.name.strip():
@@ -56,6 +86,17 @@ class Entity(BaseModel):
         for k, v in self.codes.items():
             if not k.strip() or not isinstance(v, str) or not v.strip():
                 raise ValueError(f"외부 식별자는 비지 않은 이름과 값이다: {k!r}={v!r}")
+        for k, v in self.code_labels.items():
+            if k not in self.codes:
+                raise ValueError(f"code_labels의 키 {k!r}가 codes에 없다")
+            labels.check(v)
+        seen = set()
+        for c in self.code_candidates:
+            if (c.key, c.value) in seen:
+                raise ValueError(f"같은 식별자 후보가 두 번 있다: {c.key}={c.value}")
+            seen.add((c.key, c.value))
+            if c.status == CandidateStatus.CONFIRMED and self.codes.get(c.key) != c.value:
+                raise ValueError(f"확정된 후보 {c.key}={c.value}가 codes와 다르다")
         return self
 
 
@@ -96,27 +137,86 @@ def _valid(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def all_entities(ws: Workspace) -> list[dict[str, Any]]:
-    """모든 개체 줄(대체된 줄 포함). 모양이 틀린 줄은 건너뛴다."""
+    """모든 개체 줄(고치기 전의 줄 포함). 모양이 틀린 줄은 건너뛴다."""
     return _valid(jsonl.read(ws.entities_file))
 
 
 def current_entities(ws: Workspace) -> list[dict[str, Any]]:
-    return jsonl.current(all_entities(ws), "entity_id")
+    """개체마다 같은 `entity_id`의 마지막 줄. 번호 순."""
+    return sorted(jsonl.fold_last(all_entities(ws), "entity_id").values(), key=lambda e: e["entity_id"])
 
 
 def get_entity(ws: Workspace, entity_id: str) -> dict[str, Any] | None:
-    """현재 판의 개체. 대체되었으면 대체한 줄을 따라간다. 없으면 None."""
-    rows = all_entities(ws)
-    by_id = {r["entity_id"]: r for r in rows}
-    if entity_id not in by_id:
-        return None
-    replaced_by = {r["supersedes"]: r["entity_id"] for r in rows if r.get("supersedes")}
-    seen = set()
-    cur = entity_id
-    while cur in replaced_by and cur not in seen:
-        seen.add(cur)
-        cur = replaced_by[cur]
-    return by_id.get(cur)
+    """현재 판의 개체(같은 번호의 마지막 줄). 없으면 None."""
+    found = None
+    for r in all_entities(ws):
+        if r["entity_id"] == entity_id:
+            found = r
+    return found
+
+
+def code_label(entity: dict[str, Any], key: str) -> str:
+    """식별자 하나의 표시. `code_labels`에 없는 키는 개체의 표시로 본다(02)."""
+    return (entity.get("code_labels") or {}).get(key) or entity["label"]
+
+
+def update_entity(ws: Workspace, entity_id: str, *, run_id: str | None = None, **changes: Any) -> dict[str, Any]:
+    """바뀐 값을 넣은 개체 전체를 같은 번호의 새 줄로 추가하고 새 줄을 돌려준다.
+
+    고칠 수 있는 필드는 `EDITABLE`뿐이다. 이름, 종류, 표시나 모르는 필드를 바꾸려 하면 ValueError다.
+    """
+    bad = sorted(set(changes) - EDITABLE)
+    if bad:
+        raise ValueError(f"개체에서 고칠 수 없는 필드다: {', '.join(bad)}")
+    with notes_lock(ws):
+        cur = get_entity(ws, entity_id)
+        if cur is None:
+            raise ValueError(f"없는 개체다: {entity_id}")
+        return _write_update(ws, cur, changes, run_id)
+
+
+def _write_update(ws: Workspace, cur: dict[str, Any], changes: dict[str, Any], run_id: str | None) -> dict[str, Any]:
+    rec = {k: v for k, v in cur.items() if k != "at"}
+    rec.update(changes)
+    if run_id is not None:
+        rec["run_id"] = run_id
+    rec = Entity.model_validate(rec).model_dump(mode="json", exclude={"at"})
+    return jsonl.append(ws.entities_file, rec)
+
+
+def add_code(ws: Workspace, entity_id: str, key: str, value: str, label: str | None, *,
+             run_id: str | None = None) -> dict[str, Any]:
+    """확정된 외부 식별자 하나를 같은 번호로 더한다. 같은 키의 다른 후보는 `rejected`가 된다.
+
+    `label`은 그 값을 준 쪽의 표시다(`code_labels`). 같은 키에 다른 값이 이미 있거나, 같은 식별자가
+    다른 개체에 확정되어 있으면 ValueError다. 같은 값을 다시 더하면 표시만 합친다.
+    """
+    if label is None:
+        raise ValueError("식별자의 표시(label)가 없다. 식별자를 준 쪽의 표시를 적는다")
+    labels.check(label)
+    key = key.strip() if isinstance(key, str) else key
+    value = value.strip() if isinstance(value, str) else value
+    if not key or not value or not isinstance(key, str) or not isinstance(value, str):
+        raise ValueError(f"식별자는 비지 않은 이름과 값이다: {key!r}={value!r}")
+    with notes_lock(ws):
+        cur = get_entity(ws, entity_id)
+        if cur is None:
+            raise ValueError(f"없는 개체다: {entity_id}")
+        old = cur["codes"].get(key)
+        if old is not None and old != value:
+            raise ValueError(f"{entity_id}의 {key}는 이미 {old}다")
+        for e in current_entities(ws):
+            if e["entity_id"] != entity_id and e["codes"].get(key) == value:
+                raise ValueError(f"{key}={value}는 이미 {e['entity_id']}의 식별자다")
+        codes = {**cur["codes"], key: value}
+        code_labels = {**cur.get("code_labels", {}), key: labels.merge([label, code_label(cur, key)]) if old else label}
+        cands = []
+        for c in cur.get("code_candidates", []):
+            if c["key"] == key:
+                c = {**c, "status": CandidateStatus.CONFIRMED.value if c["value"] == value
+                     else CandidateStatus.REJECTED.value}
+            cands.append(c)
+        return _write_update(ws, cur, {"codes": codes, "code_labels": code_labels, "code_candidates": cands}, run_id)
 
 
 # ---------------------------------------------------------------- 별칭
@@ -194,6 +294,7 @@ def aliases_of(ws: Workspace, entity_id: str) -> list[tuple[str, str]]:
 
 
 __all__ = [
-    "Entity", "EntityType", "add_entity", "aliases_of", "all_entities", "current_entities", "get_entity",
-    "load_aliases", "notes_lock", "set_alias",
+    "EDITABLE", "CandidateStatus", "CodeCandidate", "Entity", "EntityType", "add_code", "add_entity", "aliases_of",
+    "all_entities", "code_label", "current_entities", "get_entity", "load_aliases", "notes_lock", "set_alias",
+    "update_entity",
 ]

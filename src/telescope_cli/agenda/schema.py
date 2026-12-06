@@ -58,12 +58,14 @@ REASONS: dict[str, frozenset[str]] = {
     Status.OPEN: frozenset(),
     Status.ANSWERED: frozenset({"claims"}),
     Status.NOT_FOUND: frozenset({"absence"}),
-    Status.HOLD: frozenset({"user_hold", "user_drop", "pending", "ask_user"}),
+    Status.HOLD: frozenset({"user_hold", "user_drop", "pending", "ask_user", "needs_info"}),
     Status.LIMIT: frozenset({"node_steps", "no_new_claims", "step_failures", "no_options", "blocked_label"}),
 }
 
 #: 사용자가 손으로 둔 보류. `reopen`이 함께 연다.
 USER_HOLD_REASONS = frozenset({"user_hold", "user_drop"})
+#: 추가 정보 필요(03의 D22). 자식이 모두 보류나 한도라 근거가 없는 마디. 코드만 매기고 코드만 푼다.
+NEEDS_INFO = "needs_info"
 
 
 def check_status(status: str, reason: str | None) -> tuple[str, str | None]:
@@ -255,5 +257,5 @@ def parse_node(data: dict[str, Any]) -> Node:
 
 __all__ = [
     "Counters", "Node", "NodeKind", "Origin", "REASONS", "SLOT", "Scope", "SetTarget", "Size", "Status",
-    "Target", "Template", "Trigger", "TriggerType", "USER_HOLD_REASONS", "check_status", "parse_node",
+    "Target", "Template", "Trigger", "TriggerType", "NEEDS_INFO", "USER_HOLD_REASONS", "check_status", "parse_node",
 ]

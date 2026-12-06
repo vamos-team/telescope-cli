@@ -9,6 +9,7 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
+from .. import labels
 from ..connectors import ConnectorError, registered
 from ..ids import format_loc, parse_loc
 from ..ingest import IngestError, shape, store
@@ -65,9 +66,11 @@ def add(
         docs.append(dataclasses.asdict(r))
     entity_id = None
     if entity or entity_code:
-        # 개체 줄. 이름과 식별자는 문서에서 온 글이므로 표시는 문서의 표시다.
+        # 개체 줄. 이름과 식별자는 사용자가 이 문서와 함께 친 글이므로 표시는 문서의 표시와 입력한 때의 모드의 표시를
+        # 합친 값이다(02의 `code_labels`). 어느 한쪽이라도 internal이면 internal이다.
         codes = {"entity_code": entity_code} if entity_code else None
-        entity_id = resolve.ensure(ws, entity or entity_code, "company", codes, label)
+        given = labels.merge([label, labels.for_input(ws.settings.mode)])
+        entity_id = resolve.ensure(ws, entity or entity_code, "company", codes, given)
     return {"docs": docs, "entity_id": entity_id, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
 
 

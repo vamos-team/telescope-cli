@@ -34,14 +34,20 @@ def resolve(ws: Workspace, name: str | None, type: str | None = None,  # noqa: A
 
     같은 단계에서 여럿이 걸리면 번호가 앞선 개체다.
     """
-    entities = sorted(store.current_entities(ws), key=lambda e: e["entity_id"])
+    return _resolve(ws, name, type, codes)[0]
+
+
+def _resolve(ws: Workspace, name: str | None, type: str | None,  # noqa: A002
+             codes: dict[str, str] | None) -> tuple[str | None, str | None]:
+    """(개체 번호, 찾은 단계 `code`|`alias`|`name`). 못 찾으면 (None, None)."""
+    entities = store.current_entities(ws)
     values = {v for v in (codes or {}).values() if isinstance(v, str) and v.strip()}
     if values:
         for e in entities:
             if values & set(e.get("codes", {}).values()):
-                return e["entity_id"]
+                return e["entity_id"], "code"
     if not name or not name.strip():
-        return None
+        return None, None
     aliases = store.load_aliases(ws)
     hit = aliases.get(name.strip())
     if hit is None:
@@ -53,14 +59,14 @@ def resolve(ws: Workspace, name: str | None, type: str | None = None,  # noqa: A
     if hit is not None:
         ent = store.get_entity(ws, hit["entity_id"])
         if ent is not None:
-            return ent["entity_id"]
+            return ent["entity_id"], "alias"
     key = normalize_name(name)
     if not key:
-        return None
+        return None, None
     for e in entities:
         if normalize_name(e["name"]) == key and (type is None or e["type"] == type):
-            return e["entity_id"]
-    return None
+            return e["entity_id"], "name"
+    return None, None
 
 
 def check_name(name: str | None, codes: dict[str, str] | None = None) -> None:
@@ -76,13 +82,27 @@ def check_name(name: str | None, codes: dict[str, str] | None = None) -> None:
 
 def ensure(ws: Workspace, name: str, type: str, codes: dict[str, str] | None,  # noqa: A002
            label: str, *, run_id: str | None = None) -> str:
-    """풀리면 그 개체, 아니면 새 개체 줄. 개체 줄을 만드는 길은 이 함수 하나다."""
+    """풀리면 그 개체, 아니면 새 개체 줄. 개체 번호를 만드는 길은 이 함수 하나다.
+
+    식별자와 함께 별칭이나 이름으로 기존 개체를 찾았으면(03의 D21): 그 개체에 없는 키는 같은 번호로 더하고
+    (`code_labels`는 `label`), 같은 키에 다른 값이 있으면 이름만 같은 다른 대상으로 보고 새 개체를 만든다.
+    """
     check_name(name, codes)
+    given = {k.strip(): v.strip() for k, v in (codes or {}).items()
+             if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()}
     with store.notes_lock(ws):
-        found = resolve(ws, name, type, codes)
-        if found is not None:
+        found, how = _resolve(ws, name, type, given)
+        if found is None:
+            return store.add_entity(ws, type=type, name=name, codes=given or None, label=label, run_id=run_id)
+        if how == "code" or not given:
             return found
-        return store.add_entity(ws, type=type, name=name, codes=codes, label=label, run_id=run_id)
+        cur = store.get_entity(ws, found)
+        if any(k in cur["codes"] and cur["codes"][k] != v for k, v in given.items()):
+            return store.add_entity(ws, type=type, name=name, codes=given, label=label, run_id=run_id)
+        for k, v in given.items():
+            if k not in cur["codes"]:
+                store.add_code(ws, found, k, v, label, run_id=run_id)
+        return found
 
 
 __all__ = ["check_name", "ensure", "normalize_name", "resolve"]

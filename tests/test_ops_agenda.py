@@ -439,7 +439,7 @@ def test_reopen_also_reopens_closed_middle_node(ws) -> None:
     m = nid(agenda.add(ws, "가운데", kind="locate", parent=r))
     a = nid(agenda.add(ws, "잎", kind="locate", parent=m))
     agenda.drop(ws, a)
-    assert status(ws, m)[0] == "answered"
+    assert status(ws, m) == ("hold", "needs_info") and status(ws, r) == ("hold", "needs_info")
     out = agenda.reopen(ws, r)
     assert status(ws, a) == ("open", None) and status(ws, m) == ("open", None) and m in out["reopened_ancestors"]
 
@@ -448,9 +448,9 @@ def test_add_under_held_node_keeps_grandparent_closed(ws, basic_doc) -> None:
     r = nid(agenda.add(ws, "뿌리", kind="locate"))
     a = nid(agenda.add(ws, "가", kind="locate", parent=r))
     agenda.hold(ws, a)
-    assert status(ws, r) == ("answered", "claims")
+    assert status(ws, r) == ("hold", "needs_info")         # 답한 자식이 없으면 닫지 않는다
     agenda.add(ws, "보류 밑의 새 마디", kind="locate", parent=a)
-    assert status(ws, r) == ("answered", "claims")        # 보류 마디 위로는 다시 열지 않는다
+    assert status(ws, r) == ("hold", "needs_info")         # 보류 마디 위로는 다시 열지 않는다
 
 
 def test_set_add_validates_every_member_before_writing(ws) -> None:
@@ -491,3 +491,147 @@ def test_public_child_under_internal_parent_stays_public(ws) -> None:
     _mode(ws, "external")
     c = nid(agenda.add(ws, "공개 하위 질문", kind="locate", parent=p))
     assert store.get(ws, p).label == "internal" and store.get(ws, c).label == "public"   # 부모 표시는 합치지 않는다
+
+
+# ---------------------------------------------------------------- 추가 정보 필요(03의 D22)
+
+
+def test_needs_info_and_reopen_limit_leaves(ws, basic_doc) -> None:
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    m = nid(agenda.add(ws, "가운데", kind="locate", parent=r))
+    a = nid(agenda.add(ws, "잎 가", kind="locate", parent=m))
+    b = nid(agenda.add(ws, "잎 나", kind="locate", parent=m))
+    c = nid(agenda.add(ws, "잎 다", kind="locate", parent=r))
+    store.set_status(ws, a, "limit", "node_steps")
+    store.set_status(ws, b, "limit", "no_options")
+    agenda.hold(ws, c)
+    # 사용자 보류는 마지막 열린 가지를 닫으며 부모를 다시 본다. m은 아직 open이라 r은 판정하지 않는다
+    assert status(ws, r) == ("open", None)
+    from telescope_cli.agenda import close
+    close.apply(ws, m)
+    assert status(ws, m) == ("hold", "needs_info") and status(ws, r) == ("hold", "needs_info")
+    assert store.get(ws, m).closed_by == [] and store.get(ws, r).closed_by == []
+    assert agenda.revisit_targets(store.load(ws)) == [a, b]
+    assert agenda.revisit_targets(store.load(ws), m) == [a, b]
+    # 사용자가 다시 열면 needs_info 밑의 limit 잎과 그 위가 열린다. 사용자 보류 c는 reopen(m)과 관계없다
+    out = agenda.reopen(ws, m)
+    assert {a, b, m} <= set(out["changed"]) and status(ws, a) == ("open", None) and status(ws, b) == ("open", None)
+    assert status(ws, m) == ("open", None) and status(ws, r) == ("open", None) and r in out["reopened_ancestors"]
+    assert store.get(ws, a).to_record()["counters"] == {"steps": 0, "idle": 0, "failures": 0}
+    assert status(ws, c) == ("hold", "user_hold")
+    # 잎 하나가 답하면 위가 answered로 닫힌다(c는 보류, b는 다시 한도)
+    store.set_status(ws, b, "limit", "node_steps")
+    tele(ws, "claim", "add", "--loc", f"{basic_doc}#s0002.u004", "--speaker", "party", "--nature", "actual",
+         "--node", a)
+    assert status(ws, a)[0] == "answered" and status(ws, m)[0] == "answered" and status(ws, r)[0] == "answered"
+
+
+def test_child_reopened_turns_needs_info_parent_open(ws) -> None:
+    from telescope_cli.agenda import close
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    a = nid(agenda.add(ws, "가", kind="locate", parent=r))
+    store.set_status(ws, a, "limit", "node_steps")
+    close.apply(ws, r)
+    assert status(ws, r) == ("hold", "needs_info")
+    store.set_status(ws, a, "open", None)
+    changed = close.apply(ws, r)
+    assert [n.node_id for n in changed] == [r] and status(ws, r) == ("open", None)
+    # 사용자가 손으로 보류한 마디는 코드가 풀지 않는다
+    store.set_status(ws, a, "limit", "node_steps")
+    agenda.hold(ws, r)
+    assert close.apply(ws, r) == [] and status(ws, r) == ("hold", "user_hold")
+
+
+def test_waiting_child_does_not_make_needs_info(ws) -> None:
+    from telescope_cli.agenda import close
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    a = nid(agenda.add(ws, "가", kind="locate", parent=r))
+    b = nid(agenda.add(ws, "나", kind="locate", parent=r))
+    store.set_status(ws, a, "limit", "node_steps")
+    store.set_status(ws, b, "hold", "pending")
+    assert close.apply(ws, r) == [] and status(ws, r) == ("open", None)
+    d, missing = close.check(ws, store.get(ws, r))
+    assert d is None and b in missing[0]
+    store.set_status(ws, b, "hold", "user_drop")
+    close.apply(ws, r)
+    assert status(ws, r) == ("hold", "needs_info")
+    # needs_info 마디의 자식이 승인 대기가 되면 다시 판정하지 않고 열어 둔다
+    store.set_status(ws, b, "hold", "ask_user")
+    close.apply(ws, r)
+    assert status(ws, r) == ("open", None)
+    # 사이에 승인 대기가 있으면 그 밑은 다시 찾기 대상이 아니다
+    assert agenda.revisit_targets(store.load(ws)) == []
+
+
+def test_entity_code_added_later_keeps_entity_number(ws, basic_doc) -> None:
+    out = agenda.add(ws, "매출처", kind="locate", target="가사", target_type="company")
+    e = out["node"]["target"]["entities"][0]
+    tele(ws, "claim", "add", "--loc", f"{basic_doc}#s0002.u004", "--speaker", "party", "--nature", "actual",
+         "--node", out["node"]["node_id"], "--subject", e)
+    res = tele(ws, "add", str(FIXTURES / "generic_table.xml"), "--date", "2026-11-28", "--label", "public",
+               "--entity", "가사", "--entity-code", "00000001")
+    assert res.exit_code == 0, res.output
+    ent = notes.get_entity(ws, e)
+    assert ent["codes"] == {"entity_code": "00000001"} and len(notes.current_entities(ws)) == 1
+    assert status(ws, out["node"]["node_id"])[0] == "answered"           # 마디와 주장의 대상이 그대로 맞는다
+
+
+def test_reopen_user_held_node_over_limit_leaves(ws) -> None:
+    from telescope_cli.agenda import close
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    x = nid(agenda.add(ws, "가운데", kind="locate", parent=r))
+    a = nid(agenda.add(ws, "잎", kind="locate", parent=x))
+    store.set_status(ws, a, "limit", "node_steps")
+    close.apply(ws, x)
+    agenda.hold(ws, x)
+    assert status(ws, x) == ("hold", "user_hold") and status(ws, r) == ("hold", "needs_info")
+    agenda.reopen(ws, x)
+    # 사용자가 다시 연 보류 마디 밑의 멈춘 잎도 다시 연다
+    assert status(ws, a) == ("open", None) and status(ws, x) == ("open", None) and status(ws, r) == ("open", None)
+
+
+def test_reopen_root_held_without_limit_leaves_goes_back_to_needs_info(ws) -> None:
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    a = nid(agenda.add(ws, "잎", kind="locate", parent=r))
+    store.set_status(ws, a, "hold", "user_drop")
+    from telescope_cli.agenda import close
+    close.apply(ws, r)
+    assert status(ws, r) == ("hold", "needs_info")
+    # drop한 잎은 reopen(r)이 연다. 열 것이 있으면 open이다
+    agenda.reopen(ws, r)
+    assert status(ws, a) == ("open", None) and status(ws, r) == ("open", None)
+
+
+def test_revisit_targets_from_node_below_needs_info(ws) -> None:
+    from telescope_cli.agenda import close
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    m = nid(agenda.add(ws, "가운데", kind="locate", parent=r))
+    a = nid(agenda.add(ws, "가", kind="locate", parent=m))
+    b = nid(agenda.add(ws, "나", kind="locate", parent=m))
+    store.set_status(ws, a, "limit", "node_steps")
+    store.set_status(ws, b, "limit", "node_steps")
+    close.apply(ws, m)
+    tree = store.load(ws)
+    assert agenda.revisit_targets(tree, a) == [a] and agenda.revisit_targets(tree, m) == [a, b]
+    # 사이에 사용자 보류가 있으면 위의 needs_info에서 내려오지 않는다(reopen은 그 보류를 함께 연다)
+    agenda.hold(ws, m)
+    close.apply(ws, r)
+    tree = store.load(ws)
+    assert agenda.revisit_targets(tree) == [] and agenda.revisit_targets(tree, a) == []
+    assert agenda.revisit_targets(tree, m, through_user_hold=True) == [a, b]
+    agenda.reopen(ws, m)
+    assert status(ws, a) == ("open", None) and status(ws, b) == ("open", None)
+
+
+def test_needs_info_node_that_lost_children_becomes_open_leaf(ws, basic_doc) -> None:
+    from telescope_cli.agenda import close
+    r = nid(agenda.add(ws, "뿌리", kind="locate"))
+    p = nid(agenda.add(ws, "가", kind="locate", parent=r))
+    q = nid(agenda.add(ws, "나", kind="locate", parent=r))
+    c = nid(agenda.add(ws, "다", kind="locate", parent=p))
+    store.set_status(ws, c, "limit", "node_steps")
+    close.apply(ws, p)
+    assert status(ws, p) == ("hold", "needs_info")
+    out = agenda.move(ws, c, parent=q)
+    assert status(ws, p) == ("open", None) and p in out["reopened"]
+    assert status(ws, q) == ("hold", "needs_info")
