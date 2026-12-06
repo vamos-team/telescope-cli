@@ -1,0 +1,143 @@
+"""실행 기록(runs/<run_id>.jsonl). 02의 "실행 기록"."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from . import ids, jsonl
+from .config import Config, load_config, read_key
+from .workspace import Workspace
+
+STAGES = ("intake", "recall", "agenda", "review", "investigate", "synthesize", "paused", "done")
+STOP_REASONS = (
+    "all_closed", "limit_calls", "limit_fetch", "limit_cost",
+    "no_new_claims", "waiting_user", "user_stop",
+)
+EVENTS = (
+    "run_start", "stage", "step", "action", "claims", "node",
+    "user_op", "approval", "mode", "run_end",
+)
+#: 이 길이보다 짧은 환경 변수 값은 우연한 일치가 많아 검사하지 않는다.
+MIN_SECRET_LEN = 6
+
+
+class SecretLeakError(ValueError):
+    """기록하려는 값에 키가 들어 있다. 오류 글에는 키 값을 넣지 않는다."""
+
+
+class Run:
+    def __init__(self, ws: Workspace, run_id: str, key_envs: list[str]):
+        self.ws = ws
+        self.run_id = run_id
+        self.path = ws.run_file(run_id)
+        self._key_envs = list(key_envs)
+
+    def __repr__(self) -> str:
+        return f"Run({self.run_id!r})"
+
+    def _guard(self, record: dict[str, Any]) -> None:
+        text = json.dumps(record, ensure_ascii=False, default=str)
+        for env in self._key_envs:
+            value = read_key(env)
+            if value and len(value) >= MIN_SECRET_LEN and value in text:
+                raise SecretLeakError(f"기록하려는 값에 환경 변수 {env}의 값이 들어 있어 쓰지 않았다")
+
+    def _write(self, record: dict[str, Any]) -> dict[str, Any]:
+        self._guard(record)
+        return jsonl.append(self.path, record)
+
+    def event(self, name: str, **fields: Any) -> dict[str, Any]:
+        if name not in EVENTS:
+            raise ValueError(f"모르는 사건이다: {name!r}")
+        if name == "stage":
+            _check_stage(fields)
+        if name == "run_end":
+            _check_end(fields)
+        if name == "run_start":
+            raise ValueError("run_start는 start_run만 쓴다")
+        return self._write({"event": name, **fields})
+
+    def stage(self, from_: str | None, to: str, reason: str) -> dict[str, Any]:
+        return self.event("stage", **{"from": from_, "to": to, "reason": reason})
+
+    def end(self, stop_reason: str, counts: dict[str, int], cost: Any = "0", seconds: float = 0.0) -> dict[str, Any]:
+        return self.event(
+            "run_end",
+            stop_reason=stop_reason,
+            counts=dict(counts),
+            cost=jsonl.num_str(cost) if not isinstance(cost, str) else jsonl.num_str(jsonl.to_decimal(cost)),
+            seconds=float(seconds),
+        )
+
+
+def _check_stage(fields: dict[str, Any]) -> None:
+    for key in ("from", "to", "reason"):
+        if key not in fields:
+            raise ValueError(f"stage 사건에 {key}가 없다")
+    src, dst = fields["from"], fields["to"]
+    if src is not None and src not in STAGES:
+        raise ValueError(f"모르는 단계다: {src!r}")
+    if dst not in STAGES:
+        raise ValueError(f"모르는 단계다: {dst!r}")
+    if not isinstance(fields["reason"], str) or not fields["reason"]:
+        raise ValueError("stage 사건의 reason이 비었다")
+
+
+def _check_end(fields: dict[str, Any]) -> None:
+    reason = fields.get("stop_reason")
+    if reason not in STOP_REASONS:
+        raise ValueError(f"목록에 없는 stop_reason이다: {reason!r}. 목록: {', '.join(STOP_REASONS)}")
+    if not isinstance(fields.get("counts"), dict):
+        raise ValueError("run_end 사건의 counts는 객체여야 한다")
+
+
+def _allocate_run_id(ws: Workspace) -> str:
+    ws.runs_dir.mkdir(parents=True, exist_ok=True)
+    while True:
+        best = None
+        best_n = 0
+        for p in ws.runs_dir.glob("r-*.jsonl"):
+            try:
+                n = ids.id_number("run", p.stem)
+            except ValueError:
+                continue
+            if n > best_n:
+                best_n, best = n, p.stem
+        run_id = ids.next_id("run", best)
+        try:
+            fd = os.open(ws.run_file(run_id), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue  # 다른 프로세스가 먼저 잡았다
+        os.close(fd)
+        return run_id
+
+
+def start_run(
+    ws: Workspace,
+    *,
+    root: str | None,
+    roles: dict[str, str],
+    prompt_hashes: dict[str, str],
+    resumed_from: str | None = None,
+    config: Config | None = None,
+) -> Run:
+    settings = ws.settings
+    config = config if config is not None else load_config()
+    run = Run(ws, _allocate_run_id(ws), config.key_env_names())
+    run._write(
+        {
+            "event": "run_start",
+            "run_id": run.run_id,
+            "root": root,
+            "as_of": settings.as_of,
+            "permission": settings.permission,
+            "mode": settings.mode,
+            "limits": settings.limits.model_dump(),
+            "roles": dict(roles),
+            "prompt_hashes": dict(prompt_hashes),
+            "resumed_from": resumed_from,
+        }
+    )
+    return run
