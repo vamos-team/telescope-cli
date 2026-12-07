@@ -77,6 +77,7 @@ def build(ws: Workspace, node: Any, *, wv: WsView | None = None) -> Bundle:
         subj = c.get("subject")
         if subj and subj not in targets and subj in wv.entities:
             add_entity(b, wv.entities[subj], aliases=wv.aliases, claims=wv.claims)
+    _pack_slots(ws, b, node, wv)
     room = max(0, lim.max_children - len(wv.tree.children(node.node_id)))
     depth_left = max(0, lim.max_depth - node.depth - 1)
     is_set = node.target.set is not None
@@ -87,6 +88,25 @@ def build(ws: Workspace, node: Any, *, wv: WsView | None = None) -> Bundle:
     b.add(f"남은 깊이 {depth_left}, 이 마디에 더할 수 있는 가지 {room}개. 마디 종류: {', '.join(KINDS)}", labels.PUBLIC)
     b.meta.update(plan_set=is_set, room=room, sources=sources, node_id=node.node_id)
     return b
+
+
+def _pack_slots(ws: Workspace, b: Bundle, node: Any, wv: WsView) -> None:
+    """지식 묶음의 자리(T12): 대상 개체의 종류에 맞는 자리의 질문과 볼 속성. 묶음의 표시를 가진 항목이고, 가림 카드가
+    없어 가림 보기에서는 빠진다. 자리의 질문을 그대로 쓴 하위 질문은 코드가 `origin: pack`으로 적는다."""
+    from .. import packs
+    pk = packs.try_load(ws)
+    if not pk:
+        return
+    types = {wv.entities[e]["type"] for e in node.target.entities if e in wv.entities} or {None}
+    seen = set()
+    for t in types:
+        for si in packs.slots_for(pk, t):
+            if si.slot.id in seen:
+                continue
+            seen.add(si.slot.id)
+            attrs = f" (볼 속성: {', '.join(si.slot.attrs)})" if si.slot.attrs else ""
+            b.add(f"자리: {si.slot.kind.value if hasattr(si.slot.kind, 'value') else si.slot.kind} | "
+                  f"{si.slot.question}{attrs}", si.label)
 
 
 @dataclass

@@ -1,4 +1,4 @@
-"""관계 노트 조작: `tele notes code`(대상의 외부 식별자). 경로와 별칭 조회는 T12에서 더한다.
+"""관계 노트 조작: `tele notes [개체]`, `notes path`, `notes alias`, `notes code`(대상의 외부 식별자).
 
 함수는 출력하지 않고 결과를 dict로 돌려준다. 연결 장치의 이름과 식별자 형식으로 가르지 않는다.
 """
@@ -58,4 +58,59 @@ def code(ws: Workspace, entity_id: str, *, lookup: bool = False, pick: int | Non
     return out
 
 
-__all__ = ["code"]
+def _find(ws: Workspace, ref: str) -> str:
+    """개체 번호 또는 이름(규칙으로 푼다)."""
+    from ..notes import resolve
+    if notes_store.get_entity(ws, ref) is not None:
+        return ref
+    eid = resolve.resolve(ws, ref)
+    if eid is None:
+        raise ValueError(f"개체를 찾지 못했다: {ref}")
+    return eid
+
+
+def _name(ws: Workspace, eid: str) -> str:
+    e = notes_store.get_entity(ws, eid)
+    return e["name"] if e else eid
+
+
+def listing(ws: Workspace, entity: str | None = None) -> dict[str, Any]:
+    """개체 목록, 또는 개체 하나의 이웃(관계, 방향, 근거 주장, `stale`)."""
+    from ..notes import query
+    if entity is None:
+        rels = notes_store.current_relations(ws)
+        return {"entities": [{"entity_id": e["entity_id"], "name": e["name"], "type": e["type"], "label": e["label"],
+                              "relations": sum(e["entity_id"] in (r["src"], r["dst"]) for r in rels)}
+                             for e in notes_store.current_entities(ws)]}
+    eid = _find(ws, entity)
+    g = query.load(ws)
+    nb = query.neighbors(g, eid)
+    for n in nb:
+        n["name"] = _name(ws, n["entity"])
+    return {"entity": eid, "name": _name(ws, eid), "neighbors": nb}
+
+
+def path(ws: Workspace, a: str, b: str, max_hops: int = 3) -> dict[str, Any]:
+    """두 개체 사이의 경로. 홉마다 관계의 원래 방향과 근거 주장(인용)을 함께 보인다."""
+    from ..notes import query
+    ea, eb = _find(ws, a), _find(ws, b)
+    g = query.load(ws)
+    out = []
+    for p in query.paths(g, ea, eb, max_hops=max_hops):
+        hops = []
+        for h in p:
+            hops.append({**h, "src_name": _name(ws, h["src"]), "dst_name": _name(ws, h["dst"]),
+                         "evidence": query.evidence(ws, h["rel_id"])})
+        out.append(hops)
+    return {"from": ea, "to": eb, "paths": out}
+
+
+def alias(ws: Workspace, name: str | None = None, entity: str | None = None) -> dict[str, Any]:
+    """별칭을 보이거나(인자 없음) 사용자가 확정한다. 표시는 확정한 때의 전송 모드가 정한다."""
+    if name is not None and entity is not None:
+        eid = _find(ws, entity)
+        notes_store.set_alias(ws, name, eid, labels.for_input(ws.settings.mode))
+    return {"aliases": notes_store.load_aliases(ws)}
+
+
+__all__ = ["alias", "code", "listing", "path"]

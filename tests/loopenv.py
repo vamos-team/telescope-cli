@@ -39,6 +39,7 @@ class Brain(FakeLLM):
         self.synth = synth
         self.fail = fail or set()
         self.titles: list[str] = []
+        self.rel_type = "supplies"
 
     @property
     def text(self) -> str:
@@ -69,6 +70,14 @@ class Brain(FakeLLM):
                 if self.pick_word in line:
                     return {"picks": [{"units": [h], "speaker": "party", "nature": "actual"}]}
             return {"picks": [], "none": True}
+        if title == "RelateOut":
+            es = re.findall(r"\[(E\d+)\]", user)
+            if len(es) < 2:
+                return {"type": "none"}
+            return {"type": self.rel_type, "src": es[0], "dst": es[1], "attrs": []}
+        if title == "ResolveOut":
+            es = re.findall(r"\[(E\d+)\]", user)
+            return {"pick": es[0] if es else "new", "type": "company"}
         if title == "SynthOut":
             cs = _CLAIM.findall(user)
             if not self.synth or not cs:

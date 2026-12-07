@@ -292,5 +292,36 @@ def compare_new_doc(ws: Workspace, doc_id: str) -> list[dict[str, Any]]:
     return notices
 
 
-__all__ = ["RELATIONS", "classify", "compare_new_doc", "diff", "difference", "find_amended", "is_numeric_fact",
+# ---------------------------------------------------------------- 충돌의 표시 순서(T12)
+
+_RANK = {
+    "assurance": {"audited": 0, "reviewed": 1, "none": 2, "unknown": 3},
+    "primary": {True: 0, False: 1, "unknown": 2},
+    "author_role": {"regulator": 0, "auditor": 1, "party": 2, "third_party": 3, "unknown": 4},
+}
+
+
+def display_order(ws: Workspace, claims: list[dict[str, Any]], order: list[str] | None = None) -> list[dict[str, Any]]:
+    """충돌한 주장들을 보일 순서. `order`는 출처 속성의 우선순위(`packs.priority_order`)이고 없으면 발행일 순이다.
+    순서만 바꾸고 어느 쪽도 빼지 않는다. 발행일은 늦은 것이 앞이다."""
+    order = list(order or ["published_date"])
+    cache: dict[str, dict] = {}
+
+    def key(c: dict[str, Any]) -> tuple:
+        meta = _meta(ws, _doc(c), cache) if c.get("loc") else {}
+        attrs = (meta or {}).get("attrs") or {}
+        out: list[Any] = []
+        for a in order:
+            if a == "published_date":
+                d = c.get("published_date") or ""
+                out.append(tuple(-ord(ch) for ch in d))
+            else:
+                out.append(_RANK.get(a, {}).get(attrs.get(a, "unknown"), 9))
+        out.append(c.get("claim_id") or "")
+        return tuple(out)
+
+    return sorted(claims, key=key)
+
+
+__all__ = ["display_order", "RELATIONS", "classify", "compare_new_doc", "diff", "difference", "find_amended", "is_numeric_fact",
            "link_premise", "normalize_item", "on_new_absence", "on_new_fact", "same_item", "scaled"]

@@ -13,7 +13,7 @@ from .workspace import Workspace
 STAGES = ("intake", "recall", "agenda", "review", "investigate", "synthesize", "paused", "done")
 STOP_REASONS = (
     "all_closed", "limit_calls", "limit_fetch", "limit_cost",
-    "no_new_claims", "waiting_user", "user_stop",
+    "no_new_claims", "waiting_user", "user_stop", "materiality_bounded",
 )
 EVENTS = (
     "run_start", "stage", "step", "action", "claims", "node",

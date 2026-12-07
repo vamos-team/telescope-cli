@@ -74,6 +74,10 @@ class Bounds(BaseModel):
     pass1_share: str = "0.3"
     budget_floor: str = "0.25"
     branch_growth: str = "0.5"
+    # T12: 파급 감쇠와 페이드아웃(01의 "파급 감쇠와 페이드아웃"). 03의 A30의 설계값이다
+    round_theta: str = "0.05"
+    max_unknown_hops: int = Field(default=1, ge=0)
+    cum_share: str = "0.8"
 
 
 class Sufficiency(BaseModel):

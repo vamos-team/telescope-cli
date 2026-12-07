@@ -309,6 +309,11 @@ def signals(ws: Workspace, node: Any) -> list[str]:
         out.append("watched")
     if node.size is not None:
         out.append("size")
+    if node.root and node.root != node.node_id:
+        from ..agenda import store as _ast
+        rt = _ast.get(ws, node.root)
+        if rt is not None and direct_link(ws, node, rt.target.entities):
+            out.append("direct_link")
     return out
 
 
@@ -444,14 +449,47 @@ HELD_OUT_RULES = frozenset({"no_signal", "below_trivial", "below_materiality", "
 
 
 def rounds_table(tree: Any, nodes: Iterable[str]) -> list[dict[str, Any]]:
-    """라운드별 마디 수. 노출 합은 T09 전이라 null이다."""
+    """라운드별 마디 수와 파급 마디의 노출 합(`bound.ripple.x`. 재지 못한 마디가 있으면 null)."""
     counts: dict[int, int] = {}
+    sums: dict[int, Any] = {}
     for i in nodes:
         n = tree.get(i)
         if n is not None:
             r = int(getattr(n, "round", 0) or 0)
             counts[r] = counts.get(r, 0) + 1
-    return [{"round": r, "nodes": counts[r], "exposure_sum": None} for r in sorted(counts)]
+            x = ((n.bound or {}).get("ripple") or {}).get("x")
+            if r >= 1:
+                v = _dec(x) if x is not None else None
+                sums[r] = None if (v is None or sums.get(r, 0) is None) else sums.get(r, _D(0)) + v
+    return [{"round": r, "nodes": counts[r],
+             "exposure_sum": None if sums.get(r) is None else format(sums[r], "f")} for r in sorted(counts)]
+
+
+def _graph_block(ws: Workspace, nodes: list[Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """보고의 관계 그래프(개체와 관계, 관계마다 전달 비율과 근거)와 누출 몫(마디 범위 밖 개체로 나간 비율의 합)."""
+    from ..notes import store as notes_store
+    ents = {e for n in nodes for e in n.target.entities}
+    rounds = {e: int(getattr(n, "round", 0) or 0) for n in nodes for e in n.target.entities}
+    rels = [r for r in notes_store.current_relations(ws) if r["src"] in ents or r["dst"] in ents]
+    out_rels = []
+    leak = _D(0)
+    leak_claims: list[str] = []
+    for r in rels:
+        ratio = transfer_ratio(ws, r, r["src"])
+        out_rels.append({"rel_id": r["rel_id"], "type": r["type"], "src": r["src"], "dst": r["dst"],
+                         "ratio": None if ratio is None else format(ratio, "f"), "claims": r.get("claims") or [],
+                         "stale": r.get("stale", False), "label": r.get("label") or "internal"})
+        if r["src"] in ents and r["dst"] not in ents and ratio is not None:
+            leak += ratio
+            leak_claims.extend(r.get("claims") or [])
+    all_e = sorted(ents | {x for r in rels for x in (r["src"], r["dst"])})
+    entities = []
+    for eid in all_e:
+        e = notes_store.get_entity(ws, eid)
+        if e is not None:
+            entities.append({"entity_id": eid, "name": e["name"], "round": rounds.get(eid), "label": e["label"]})
+    leakage = {"out_of_scope_share": format(leak, "f"), "claims": leak_claims} if leak_claims else None
+    return {"entities": entities, "relations": out_rels}, leakage
 
 
 def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[dict[str, Any]],
@@ -464,10 +502,16 @@ def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[di
     base_blk = {"status": "not_applicable", "decision_entity": None, "base": None, "M": None, "PM": None,
                 "CT": None, "fallback": False, "sources": {}, "calibrated": False, "label": "public"}
     unmeasured: list[str] = []
+    resid = None
+    graph = None
+    leakage = None
     if ws is not None:
         from . import baseline as _bl
         b = _bl.baseline(ws, rt)
         base_blk = b.block()
+        if b.status == "set":
+            resid = residual(ws, tree, root, b, cuts)
+        graph, leakage = _graph_block(ws, node_objs)
         if b.status == "set":
             unmeasured = [n.node_id for n in size_nodes if (n.bound or {}).get("exposure", "unknown") == "unknown"]
     is_set = base_blk["status"] == "set"
@@ -476,12 +520,15 @@ def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[di
     return {
         "stop_kind": stop_kind(stop_reason, rt.status if rt else None, judged_reasons(tree, root, stop_reason)),
         "baseline": base_blk,
-        "residual": {"R": None, "undetermined_because": "not_computed" if is_set else "no_baseline", "may_change": True},
+        "residual": ({k: v for k, v in resid.items() if k != "boundary"} | {"may_change": resid["R"] is None
+                                                                             or _D(resid["R"]) >= 1})
+        if resid is not None else {"R": None, "undetermined_because": "no_baseline", "may_change": True},
+        "graph": graph,
         "size_scope": {"size_nodes": len(size_nodes) if is_set else 0, "all_nodes": len(nodes)},
         "defaults_only": defaults_only,
         "boundary": boundary(tree, cuts, nodes),
         "rounds": rounds_table(tree, nodes),
-        "leakage": None,
+        "leakage": leakage,
         "unmeasured": unmeasured,
         "held_candidates": [c for c in cuts if c.get("rule") in CUT_RULES],
         "held_out": [c.get("cut_id") for c in cuts if c.get("rule") in HELD_OUT_RULES and c.get("cut_id")],
@@ -493,7 +540,308 @@ def bounds_block(*, stop_reason: str | None, tree: Any, root: str, cuts: list[di
     }
 
 
-__all__ = ["CUT_RULES", "cut_sufficient", "may_collect", "signals", "strong_single", "sufficiency_off_docs",
+# ---------------------------------------------------------------- 파급(T12): 감쇠, 너비, 잔여, 중요성 경계
+
+from decimal import Decimal as _D, InvalidOperation as _Inv
+
+RIPPLE_KINDS = ("value", "estimate")
+
+
+def _dec(v: Any) -> "_D | None":
+    try:
+        return _D(str(v))
+    except (_Inv, ValueError, TypeError):
+        return None
+
+
+#: 비율로 받는 단위. `%`는 값/100, 나머지는 값 그대로(0..1일 때만).  # 미정: U56 — 비율 단위의 목록
+RATIO_UNITS = ("%", "배", None)
+_NUM_ATTRS = ("unit", "scale", "currency", "basis", "period")
+
+
+def _ratio_of(c: dict[str, Any], parent: str) -> "_D | None":
+    """사실 하나가 `parent`에서 나가는 전달 비율이면 그 값(0..1), 아니면 None. 대상이 `parent`인 가정 없는 수치 사실이고,
+    수치 속성에 `unknown`이 없으며, 금액이 아닌(통화 null) 비율 단위일 때만 받는다."""
+    if c.get("kind") != "fact" or c.get("assumed") or c.get("subject") != parent:
+        return None
+    num = c.get("num")
+    if not isinstance(num, dict) or any(num.get(k) == "unknown" for k in _NUM_ATTRS):
+        return None
+    if num.get("currency") is not None or num.get("unit") not in RATIO_UNITS:
+        return None
+    v, scale = _dec(num.get("value")), _dec(num.get("scale") if num.get("scale") is not None else "1")
+    if v is None or scale is None:
+        return None
+    v = v * scale
+    r = v / 100 if num.get("unit") == "%" else v
+    return r if 0 <= r <= 1 else None
+
+
+def transfer_ratio(ws: Workspace, rel: dict[str, Any], parent: str, view: Any = None) -> "_D | None":
+    """관계 하나의 전달 비율 r(0..1). 관계의 근거와 속성 주장 가운데 `_ratio_of`를 채운 것만 받고 여럿이면 최대값이다.
+    방향이 있는 관계는 `parent`가 src일 때만. 재지 못하면 None(재지 못한 홉).  # 미정: U56"""
+    from ..ledger import store as ledger_store
+    from ..notes.store import UNDIRECTED
+    if rel.get("type") not in UNDIRECTED and rel.get("src") != parent:
+        return None
+    view = view or ledger_store.view(ws)
+    ids_ = [*(rel.get("claims") or []), *(a.get("claim_id") for a in (rel.get("attrs") or {}).values())]
+    best = None
+    for cid in dict.fromkeys(i for i in ids_ if i):
+        c = view.get(cid)
+        if c is None or not view.is_current(cid):
+            continue
+        r = _ratio_of(c, parent)
+        if r is not None and (best is None or r > best):
+            best = r
+    return best
+
+
+def ripple_x(ws: Workspace, node: Any, bl: Any) -> "_D | None":
+    """마디의 노출 X_k. 파급으로 찍은 마디는 `bound.ripple.x`, 아니면 대상의 정렬된 노출(`baseline.exposure`)."""
+    rp = (node.bound or {}).get("ripple") or {}
+    if rp:
+        return _dec(rp.get("x"))
+    from . import baseline as _bl
+    return _bl.exposure(ws, node, bl).value if bl is not None and bl.status == "set" else None
+
+
+def ripple_plan(ws: Workspace, node: Any, bl: Any, neighbors: list[dict[str, Any]], *,
+                room: int, closed_round: tuple[str, str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """이웃에서 다음 라운드의 마디 요청과 잘라낸 것(`cut`)을 만든다. 모델을 부르지 않는다.
+
+    - 밖으로 나가는 관계(그리고 방향 없는 관계)만 따른다.  # 미정: T12 — 들어오는 관계는 파급으로 보지 않는다
+    - X_child = X_k × r. r을 재지 못하면 r=1로 두고 재지 못한 홉을 센다. 그 수가 `max_unknown_hops`를 넘으면 `ratio_unknown`.
+    - 기준치가 있으면 X_child < CT이면 `faded_out`(값과 기준을 남긴다).
+    - `closed_round`(라운드 합, 문턱)가 주어지면 다음 라운드가 열리지 않은 것이라 남은 후보를 모두 `faded_out`으로 자른다.
+    - 남은 후보는 r이 큰 순으로 누적 비율이 `cum_share`에 닿거나 `room`이 찰 때까지 두고 나머지는 `tail_share`.
+    """
+    from ..notes.store import UNDIRECTED
+    b = ws.settings.bounds
+    rp = (node.bound or {}).get("ripple") or {}
+    x_k = ripple_x(ws, node, bl)
+    x0 = _dec(rp.get("x0")) if rp else x_k
+    hops0 = int(rp.get("unknown_hops") or 0)
+    ent = node.target.entity
+    ct = bl.CT if bl is not None and bl.status == "set" else None
+    cands: list[dict[str, Any]] = []
+    cuts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for nb in neighbors:
+        if nb.get("reverse") and nb.get("type") not in UNDIRECTED:
+            continue
+        other = nb["entity"]
+        if other == ent or other in seen:
+            continue
+        seen.add(other)
+        rel = {"type": nb["type"], "src": nb["src"], "dst": nb["dst"], "claims": nb.get("claims") or [],
+               "attrs": nb.get("attrs") or {}}
+        from ..notes import store as notes_store
+        full = next((r for r in notes_store.current_relations(ws) if r["rel_id"] == nb["rel_id"]), None)
+        if full is not None:
+            rel["attrs"] = full.get("attrs") or {}
+        r = transfer_ratio(ws, rel, ent)
+        hops = hops0 + (1 if r is None else 0)
+        x = None if x_k is None else x_k * (r if r is not None else _D(1))
+        c = {"entity": other, "rel_id": nb["rel_id"], "ratio": r, "x": x, "unknown_hops": hops,
+             "round": int(getattr(node, "round", 0) or 0) + 1,
+             "claims": rel["claims"], "label": nb.get("label") or "internal"}
+        if hops > b.max_unknown_hops:
+            cuts.append({**c, "rule": "ratio_unknown", "value": None, "threshold": str(b.max_unknown_hops)})
+            continue
+        if closed_round is not None:
+            cuts.append({**c, "rule": "faded_out", "value": closed_round[0], "threshold": closed_round[1]})
+            continue
+        if x is not None and ct is not None and x < ct:
+            cuts.append({**c, "rule": "faded_out", "value": format(x, "f"), "threshold": format(ct, "f")})
+            continue
+        cands.append(c)
+    cands.sort(key=lambda c: (-(c["ratio"] if c["ratio"] is not None else _D(1)), c["entity"]))
+    total = sum((c["ratio"] if c["ratio"] is not None else _D(1)) for c in cands) or _D(1)
+    share_cap = _dec(b.cum_share) or _D(1)
+    kept: list[dict[str, Any]] = []
+    cum = _D(0)
+    for c in cands:
+        if len(kept) >= room or (kept and cum >= share_cap):
+            cuts.append({**c, "rule": "tail_share", "value": format(cum, "f"), "threshold": format(share_cap, "f")})
+            continue
+        kept.append(c)
+        cum += (c["ratio"] if c["ratio"] is not None else _D(1)) / total
+    reqs = [{"entity": c["entity"], "rel_id": c["rel_id"], "claims": c["claims"], "label": c["label"],
+             "ripple": {"from": node.node_id, "rel": c["rel_id"],
+                        "ratio": None if c["ratio"] is None else format(c["ratio"], "f"),
+                        "x": None if c["x"] is None else format(c["x"], "f"),
+                        "x0": None if x0 is None else format(x0, "f"), "unknown_hops": c["unknown_hops"]}}
+            for c in kept]
+    return reqs, cuts
+
+
+def rho(ws: Workspace, entity: str) -> "_D | None":
+    """ρ_e: 개체에서 나가는 관계 가운데 잰 전달 비율의 합. 하나도 재지 못하면 None."""
+    vals = [v for v, _ in _out_ratios(ws, entity) if v is not None]
+    return sum(vals, _D(0)) if vals else None
+
+
+def _out_ratios(ws: Workspace, entity: str) -> list[tuple["_D | None", str]]:
+    """개체에서 나가는 관계(방향 없는 관계 포함)마다 (전달 비율 또는 None, 관계 번호)."""
+    from ..notes import store as notes_store
+    from ..notes.store import UNDIRECTED
+    out = []
+    for r in notes_store.current_relations(ws):
+        if r["src"] == entity or (r.get("type") in UNDIRECTED and r["dst"] == entity):
+            out.append((transfer_ratio(ws, r, entity), r["rel_id"]))
+    return out
+
+
+def hop_bound_reason(ws: Workspace, entities: Iterable[str]) -> str | None:
+    """구조 상한을 보장할 수 있는가(요구 14). 홉 개체마다 나가는 관계가 모두 재졌고 ρ_e ≤ 1이어야 한다.
+    아니면 이유(`unmeasured_bound`, `rho_over_1`)."""
+    for e in dict.fromkeys(x for x in entities if x):
+        outs = _out_ratios(ws, e)
+        if any(v is None for v, _ in outs):
+            return "unmeasured_bound"
+        if sum((v for v, _ in outs), _D(0)) > 1:
+            return "rho_over_1"
+    return None
+
+
+def path_entities(tree: Any, node: Any) -> list[str]:
+    """파급 사슬(`bound.ripple.from`)을 따라 올라간 홉 개체. 마디 자신의 대상부터."""
+    out: list[str] = []
+    seen: set[str] = set()
+    cur = node
+    while cur is not None and cur.node_id not in seen:
+        seen.add(cur.node_id)
+        if cur.target.entity:
+            out.append(cur.target.entity)
+        rp = (cur.bound or {}).get("ripple") or {}
+        cur = tree.get(rp["from"]) if rp.get("from") else None
+    return out
+
+
+def round_sums(ws: Workspace, tree: Any, root: str, bl: Any) -> dict[int, "_D | None"]:
+    """라운드별 관측 노출 합(크기 마디만). 그 라운드에 아는 노출이 하나도 없으면 None."""
+    rt = tree.get(root)
+    out: dict[int, Any] = {}
+    for n in ([rt, *tree.descendants(root)] if rt else []):
+        if n.kind not in RIPPLE_KINDS or n.origin == "code":
+            continue
+        k = int(getattr(n, "round", 0) or 0)
+        x = ripple_x(ws, n, bl)
+        out.setdefault(k, None)
+        if x is not None:
+            out[k] = (out[k] or _D(0)) + x
+    return out
+
+
+def round_opens(ws: Workspace, tree: Any, root: str, k: int, bl: Any) -> tuple[bool, str | None, str | None]:
+    """라운드 k+1을 열 수 있는가(요구 11). k ≥ 1이면 라운드 k의 관측 노출 합이 라운드 0..k 누적의 `round_theta` 이상일
+    때만 연다. 노출을 하나도 모르면 `max_rounds`만 본다. (열림, 라운드 합, 문턱)."""
+    if k < 1:
+        return True, None, None
+    sums = round_sums(ws, tree, root, bl)
+    known = [v for r, v in sums.items() if r <= k and v is not None]
+    if not known:
+        return True, None, None
+    cum = sum(known, _D(0))
+    cur = sums.get(k) or _D(0)
+    thr = (_dec(ws.settings.bounds.round_theta) or _D(0)) * cum
+    return cur >= thr, format(cur, "f"), format(thr, "f")
+
+
+def residual(ws: Workspace, tree: Any, root: str, bl: Any, cuts: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """잔여 R(01): 경계 마디(답하지 못한 최상위 크기 마디)와 감쇠·꼬리로 자른 후보마다 X + E_bound를 더해 ÷ M.
+    E_bound = X × (max_rounds − k)는 경로의 모든 홉이 재졌고 홉 개체마다 ρ_e ≤ 1일 때만 쓴다(요구 14). 그렇지 않거나,
+    `ratio_unknown`으로 자른 가지가 있으면 R은 판정 불가(`R: null`과 이유)다(요구 19)."""
+    if bl is None or bl.status != "set" or not bl.M:
+        return {"R": None, "undetermined_because": "no_baseline", "may_change": True, "boundary": []}
+    rt = tree.get(root)
+    nodes = [rt, *tree.descendants(root)] if rt else []
+    size_nodes = [n for n in nodes if n.kind in RIPPLE_KINDS and n.origin != "code"]
+    if not size_nodes:
+        return {"R": None, "undetermined_because": "no_size_nodes", "may_change": True, "boundary": []}
+    b = ws.settings.bounds
+    total = _D(0)
+    rows: list[dict[str, Any]] = []
+
+    def undetermined(why: str) -> dict[str, Any]:
+        return {"R": None, "undetermined_because": why, "may_change": True, "boundary": rows}
+
+    for n in size_nodes:
+        if n.status in ("answered", "not_found"):
+            continue
+        if any(a.status not in ("answered", "not_found") and a.kind in RIPPLE_KINDS for a in tree.ancestors(n.node_id)
+               if a.node_id != root and a.origin != "code"):
+            continue      # 위 마디가 경계에 있으면 그 마디가 센다
+        x = ripple_x(ws, n, bl)
+        if x is None:
+            return undetermined("unaligned")
+        rp = (n.bound or {}).get("ripple") or {}
+        k = int(getattr(n, "round", 0) or 0)
+        if rp and int(rp.get("unknown_hops") or 0) > 0:
+            return undetermined("unmeasured_bound")
+        why = hop_bound_reason(ws, path_entities(tree, n))
+        if why is not None:
+            return undetermined(why)
+        e_bound = x * max(0, b.max_rounds - k)
+        total += x + e_bound
+        rows.append({"node_id": n.node_id, "x": format(x, "f"), "e_bound": format(e_bound, "f")})
+    for c in cuts:
+        rule = c.get("rule")
+        if rule == "ratio_unknown":
+            return undetermined("ratio_unknown")
+        if rule not in ("faded_out", "tail_share"):
+            continue
+        v = _dec(c.get("x")) if c.get("x") is not None else None
+        if v is None:
+            return undetermined("unaligned")
+        if c.get("ratio") is None or int(c.get("unknown_hops") or 0) > 0:
+            return undetermined("unmeasured_bound")
+        parent = tree.get(c.get("node_id")) if c.get("node_id") else None
+        ents = [*(((c.get("proposed") or {}).get("target") or {}).get("entities") or []),
+                *(path_entities(tree, parent) if parent is not None else [])]
+        why = hop_bound_reason(ws, ents)
+        if why is not None:
+            return undetermined(why)
+        k = int(c.get("round") or ((int(getattr(parent, "round", 0) or 0) + 1) if parent is not None else 1))
+        e_bound = v * max(0, b.max_rounds - k)
+        total += v + e_bound
+        rows.append({"cut": c.get("cut_id"), "x": format(v, "f"), "e_bound": format(e_bound, "f")})
+    # 미정: T12 — 해소 안 된 불일치의 |차이|는 아직 더하지 않는다
+    r = total / bl.M
+    return {"R": format(r.quantize(_D("0.0001")), "f"), "undetermined_because": None, "may_change": True,
+            "boundary": rows}
+
+
+def materiality_bounded(ws: Workspace, tree: Any, root: str, bl: Any, cuts: Iterable[dict[str, Any]] = ()) -> bool:
+    """멈춤 `materiality_bounded`: 기준치가 있고, 경계가 비지 않았고, R < 1이며, 약화 표시 2개 이상인 열린 마디가 없다."""
+    res = residual(ws, tree, root, bl, cuts)
+    if res["R"] is None or not res["boundary"]:
+        return False
+    from . import baseline as _bl
+    from ..ledger import store as ledger_store
+    view = ledger_store.view(ws)
+    for row in res["boundary"]:
+        n = tree.get(row.get("node_id")) if row.get("node_id") else None
+        if n is not None and n.status == "open" and len(set(_bl.flags(ws, n, bl, view))) >= 2:
+            return False
+    return _D(res["R"]) < 1
+
+
+def direct_link(ws: Workspace, node: Any, root_entities: Iterable[str]) -> bool:
+    """확장 신호 `direct_link`: 마디 대상이 뿌리의 대상(또는 판단 주체)과 관계 노트로 바로 이어진다."""
+    from ..notes import store as notes_store
+    ent = node.target.entity
+    roots = set(root_entities) - {ent}
+    if ent is None or not roots:
+        return False
+    return any({r["src"], r["dst"]} & {ent} and {r["src"], r["dst"]} & roots
+               for r in notes_store.current_relations(ws))
+
+
+__all__ = ["RIPPLE_KINDS", "direct_link", "hop_bound_reason", "materiality_bounded", "path_entities", "residual", "rho",
+           "round_opens", "round_sums", "ripple_plan", "ripple_x",
+           "transfer_ratio", "CUT_RULES", "cut_sufficient", "may_collect", "signals", "strong_single", "sufficiency_off_docs",
            "sufficient", "usable_for_sufficiency", "FORWARD_QUARTERS", "beyond_horizon", "boundary", "bounds_block", "branch_cut", "cut_option",
            "found_sources", "horizon_end", "info_key", "input_hash", "judged_reasons", "new_keys", "propagated", "question_periods",
            "revisited_with",

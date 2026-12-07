@@ -1,5 +1,5 @@
 """장부, 아젠다, 승인 대기에 닿는 행동: draft_estimate, draft_proposal, propose_branch, propose_close, ask_user,
-try_match, record_absence(T10).
+try_match, record_absence(T10), note_relation(T12).
 
 행동은 파일에 쓰지 않는다. 마디 요청, 승인 요청, 뒤따를 걸음만 돌려준다. 쓰는 것은 호출자(T07)다.
 """
@@ -421,6 +421,107 @@ def run_record_absence(ws: Workspace, node: Any, args: dict[str, Any], ctx: Acti
     return ActionResult(claim_requests=[req], note=Note(f"부재 기록: 호출 {len(calls)}건", labels.merge([node.label, *ql])))
 
 
+# ---------------------------------------------------------------- note_relation(T12)
+
+#: 마디마다 관계 노트로 올릴 사실 선택지의 상한(선택지 16개를 넘치지 않게).
+RELATION_OPTIONS_MAX = 3
+
+
+class RelationArgs(_Args):
+    refs: list[str]
+
+    @field_validator("refs")
+    @classmethod
+    def _refs(cls, v: list[str]) -> list[str]:
+        v = [claim_id(x) for x in v]
+        if len(v) != 1:
+            raise ValueError("refs는 사실 또는 대응 1개다")
+        return v
+
+
+def related_claims(ws: Workspace) -> set[str]:
+    from ..notes import store as notes_store
+    return {c for r in notes_store.current_relations(ws) for c in r.get("claims") or []}
+
+
+def relation_candidates(ws: Workspace, node: Any) -> list[str]:
+    """관계 노트에 아직 오르지 않은, 마디의 현재 판 문장 사실(표 칸은 관계를 말하지 않는다)."""
+    done = related_claims(ws)
+    out = []
+    for cid in node_facts(ws, node):
+        c = ledger_store.view(ws).get(cid)
+        if cid in done or c.get("num") is not None and ".r" in (c.get("loc") or ""):
+            continue
+        out.append(cid)
+    return out[:RELATION_OPTIONS_MAX]
+
+
+def _fact_of(view: Any, cid: str) -> dict[str, Any] | None:
+    c = view.get(cid)
+    if c is None or not view.is_current(cid):
+        return None
+    if c.get("kind") == ClaimKind.MATCH:
+        if c.get("decision") != "confirmed":
+            return None
+        return view.get(c.get("left"))
+    return c if c.get("kind") == ClaimKind.FACT else None
+
+
+def _pre_relation(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    if args is None:
+        return None if relation_candidates(ws, node) else "관계 노트로 올릴 사실이 없다"
+    if _fact_of(ledger_store.view(ws), args["refs"][0]) is None:
+        return f"{args['refs'][0]}는 현재 판의 사실이나 확정된 대응이 아니다"
+    return None
+
+
+def name_plan(ws: Workspace, fact: dict[str, Any]) -> tuple[dict[str, str], dict[str, list[str]], str | None]:
+    """인용의 명사와 사실의 대상에서 개체 이름을 푼다. (이름 → 풀린 개체, 이름 → 후보, 문서 주체).
+
+    규칙으로 풀리지 않고 후보가 있는 이름만 `resolve` 걸음에 넘긴다. 후보도 없는 명사는 개체 이름으로 보지 않는다.
+    """
+    from ..ids import parse_loc
+    from ..notes import resolve as nres
+    from ..search.tokenize import tokens
+    doc_id = parse_loc(fact["loc"]).doc_id if fact.get("loc") else None
+    subject = nres.doc_subject(ws, doc_id)
+    resolved: dict[str, str] = {}
+    ask: dict[str, list[str]] = {}
+    for t in tokens(fact.get("quote") or ""):
+        name = t.form
+        if name in resolved or name in ask:
+            continue
+        eid = nres.resolve_in_doc(ws, name, doc_id)
+        if eid:
+            resolved[name] = eid
+            continue
+        # 미정: T12 — 후보가 없는 명사는 새 개체로 만들지 않는다(명사마다 개체가 생기는 것을 막는다)
+        cands = nres.candidates(ws, name)
+        if cands:
+            ask[name] = cands
+    return resolved, ask, subject
+
+
+def run_note_relation(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    view = ledger_store.view(ws)
+    cid = args["refs"][0]
+    fact = _fact_of(view, cid)
+    resolved, ask, subject = name_plan(ws, fact)
+    ents = set(resolved.values())
+    if fact.get("subject"):
+        ents.add(fact["subject"])
+    if subject:
+        ents.add(subject)
+    lab = labels.merge([view.get(cid)["label"], fact["label"]])
+    if len(ents) + len(ask) < 2:
+        return ActionResult(note=Note("관계 노트: 인용에서 개체를 둘 이상 풀지 못했다", lab, reason="few_entities"))
+    return ActionResult(follow=Follow("relate", {"claim": fact["claim_id"], "evidence": cid, "entities": sorted(ents),
+                                                 "ask": ask, "doc_subject": subject}),
+                        note=Note(f"관계 노트: 개체 {len(ents)}개, 풀 이름 {len(ask)}개", lab))
+
+
+register(ActionSpec(name="note_relation", args=RelationArgs, run=run_note_relation, blanks=("refs",),
+                    precondition=_pre_relation, follows="relate"))
 register(ActionSpec(name="try_match", args=MatchArgs, run=run_try_match, blanks=("refs",), precondition=_pre_match,
                     follows="match"))
 register(ActionSpec(name="record_absence", args=AbsenceArgs, run=run_record_absence, blanks=("kind", "refs"),
@@ -438,4 +539,4 @@ register(ActionSpec(name="propose_close", args=CloseArgs, run=run_propose_close,
 register(ActionSpec(name="ask_user", args=AskArgs, run=run_ask_user, blanks=("text",), precondition=_pre_ask,
                     sig_exclude=("text",)))
 
-__all__ = ["AbsenceArgs", "MatchArgs", "absence_calls", "counter_unmet", "node_facts", "AskArgs", "BranchArgs", "CloseArgs", "ComputeArgs", "NoArgs", "compute_inputs", "basis_claims", "counter_calls", "live_estimates"]
+__all__ = ["RELATION_OPTIONS_MAX", "RelationArgs", "name_plan", "relation_candidates", "related_claims", "AbsenceArgs", "MatchArgs", "absence_calls", "counter_unmet", "node_facts", "AskArgs", "BranchArgs", "CloseArgs", "ComputeArgs", "NoArgs", "compute_inputs", "basis_claims", "counter_calls", "live_estimates"]

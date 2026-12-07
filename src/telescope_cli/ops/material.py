@@ -198,3 +198,49 @@ def search(
     out = result.as_dict()
     out["corpus_rev"] = catalog.corpus_rev(ws)
     return out
+
+
+# ---------------------------------------------------------------- 지식 묶음(T12)
+
+
+def pack_list(ws: Workspace) -> dict[str, Any]:
+    from .. import packs
+    used = list(ws.settings.packs)
+    files = sorted(p.stem for p in ws.packs_dir.glob("*.yaml")) if ws.packs_dir.exists() else []
+    out = []
+    for name in files:
+        try:
+            p = packs.read_pack(ws.pack_file(name))
+            out.append({"name": name, "label": p.label, "slots": len(p.slots), "used": name in used, "error": None})
+        except packs.PackError as e:
+            out.append({"name": name, "label": None, "slots": 0, "used": name in used, "error": str(e)})
+    return {"packs": out, "used": used}
+
+
+def pack_show(ws: Workspace, name: str) -> dict[str, Any]:
+    from .. import packs
+    p = packs.read_pack(ws.pack_file(name))
+    return {"pack": p.model_dump(mode="json")}
+
+
+def pack_add(ws: Workspace, path: Any, *, use: bool = False) -> dict[str, Any]:
+    """묶음 파일을 검사한 뒤 워크스페이스의 `packs/`로 복사한다. 틀리면 복사하지 않는다."""
+    import shutil
+    from pathlib import Path
+    from .. import packs
+    p = packs.read_pack(Path(path))
+    ws.packs_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(Path(path), ws.pack_file(p.name))
+    if use:
+        pack_use(ws, p.name)
+    return {"name": p.name, "label": p.label, "used": p.name in ws.settings.packs}
+
+
+def pack_use(ws: Workspace, name: str, *, on: bool = True) -> dict[str, Any]:
+    from .. import packs
+    if on:
+        packs.read_pack(ws.pack_file(name))
+    s = ws.settings
+    cur = [x for x in s.packs if x != name] + ([name] if on else [])
+    ws.save_settings(s.model_copy(update={"packs": cur}))
+    return {"used": cur}

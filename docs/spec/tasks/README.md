@@ -15,7 +15,7 @@
 | [T09](T09-numbers-calc.md) | 수치와 계산 | T08 | 완료 |
 | [T10](T10-match-absence-conflict.md) | 대응, 부재, 충돌 | T09 | 완료 |
 | [T11](T11-connector-web-pdf.md) | 웹과 PDF 연결 장치 | T08 | 완료 |
-| [T12](T12-notes-packs.md) | 관계, 경로 조회, 지식 묶음 | T10 | 대기 |
+| [T12](T12-notes-packs.md) | 관계, 경로 조회, 지식 묶음 | T10 | 완료 |
 | [T13](T13-export-tui.md) | 보고서 내보내기와 터미널 화면 | T11, T12 | 대기 |
 | [T14](T14-brew.md) | brew 배포 | T13 | 대기 |
 

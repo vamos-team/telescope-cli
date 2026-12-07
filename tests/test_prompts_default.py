@@ -4,7 +4,7 @@ import pytest
 
 from telescope_cli.config import parse_config
 from telescope_cli.steps import (base, calc, choose, estimate, extract, match, pick_cells, plan, propose, read_attrs,
-                                 synthesize)
+                                 relate, resolve, synthesize)
 from telescope_cli.steps.bundle import budget
 
 FIELDS = {
@@ -19,6 +19,8 @@ FIELDS = {
     read_attrs: ["unit", "basis", "period", "value", "at"],
     calc: ["expr", "inputs", "test", "op", "threshold"],
     match: ["pick", "rejected", "cand", "reason"],
+    resolve: ["pick", "type"],
+    relate: ["type", "type_label", "src", "dst", "attrs", "name", "claim"],
 }
 
 

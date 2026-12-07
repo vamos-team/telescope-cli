@@ -105,4 +105,51 @@ def ensure(ws: Workspace, name: str, type: str, codes: dict[str, str] | None,  #
         return found
 
 
-__all__ = ["check_name", "ensure", "normalize_name", "resolve"]
+# ---------------------------------------------------------------- 후보와 문서 주체(T12)
+
+CANDIDATES_MAX = 8
+#: 문서의 주체를 가리키는 말. 그 문서의 `meta.entity_code`를 가진 개체로 푼다.
+SELF_WORDS = frozenset({"당사", "동사", "회사"})
+
+
+def candidates(ws: Workspace, name: str | None, type: str | None = None) -> list[str]:  # noqa: A002
+    """정규화한 이름이 서로 포함 관계인 개체(최대 8, 번호 순). 자동으로 합치지 않는다. 같은 이름도 든다."""
+    key = normalize_name(name or "")
+    if not key:
+        return []
+    out = []
+    for e in store.current_entities(ws):
+        n = normalize_name(e["name"])
+        if n and (key in n or n in key) and (type is None or e["type"] == type):
+            out.append(e["entity_id"])
+    return out[:CANDIDATES_MAX]
+
+
+def doc_subject(ws: Workspace, doc_id: str | None) -> str | None:
+    """문서의 주체 개체: `meta.entity_code`를 식별자로 가진 개체. 없으면 None."""
+    if not doc_id:
+        return None
+    from ..ingest import shape
+    try:
+        meta = shape.load_meta(ws, doc_id)
+    except Exception:  # noqa: BLE001 - 없는 문서는 주체가 없다
+        return None
+    code = meta.get("entity_code")
+    if code:
+        for e in store.current_entities(ws):
+            if code in (e.get("codes") or {}).values():
+                return e["entity_id"]
+        return None
+    # 미정: 식별자가 없는 문서(사용자가 넣은 자료)는 문서 정보의 대상 이름을 규칙으로 푼다
+    return resolve(ws, meta.get("entity")) if meta.get("entity") else None
+
+
+def resolve_in_doc(ws: Workspace, name: str | None, doc_id: str | None) -> str | None:
+    """문서 안의 이름 풀기: 주체를 가리키는 말이면 문서 주체, 아니면 `resolve`의 규칙."""
+    if (name or "").strip() in SELF_WORDS:
+        return doc_subject(ws, doc_id)
+    return resolve(ws, name)
+
+
+__all__ = ["CANDIDATES_MAX", "SELF_WORDS", "candidates", "check_name", "doc_subject", "ensure", "normalize_name",
+           "resolve", "resolve_in_doc"]

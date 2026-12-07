@@ -24,11 +24,24 @@ def is_watched(node: Node, watched: set[str]) -> bool:
     return node.node_id in watched or any(e in watched for e in node.target.entities)
 
 
-def _key(node: Node, watched: set[str]) -> tuple:
+def _key(node: Node, watched: set[str], common: set[str] = frozenset()) -> tuple:
     size = (0, Decimal(0)) if node.size is None else (1, -Decimal(node.size.ratio))
-    # 지켜보기 → 중요 사건(T10, 재료가 아직 없어 건너뛴다) → 기준치 마디(`origin: code`) → 크기 → 깊이 → order
+    # 지켜보기 → 공통 노출(T12) → 기준치 마디(`origin: code`) → 크기 → 깊이 → order
     code = 0 if getattr(node, "origin", None) == "code" else 1
-    return (0 if is_watched(node, watched) else 1, code, size, node.depth, node.order, node.node_id)
+    shared = 0 if (node.target.entity or "") in common else 1
+    return (0 if is_watched(node, watched) else 1, shared, code, size, node.depth, node.order, node.node_id)
+
+
+def common_exposure(ws: Workspace, tree: store.Tree) -> set[str]:
+    """이미 다룬 개체(열림이 아니거나 하위 질문으로 풀린 마디의 대상) 2개 이상과 관계 노트로 이어진 개체(01의 "공통 노출 우선")."""
+    if not ws.relations_file.exists():
+        return set()
+    from ..notes import query
+    handled = {e for n in tree.nodes.values() if n.status != Status.OPEN or tree.children(n.node_id)
+               for e in n.target.entities}
+    if len(handled) < 2:
+        return set()
+    return set(query.common_neighbors(query.load(ws), handled))
 
 
 def candidates(tree: store.Tree) -> list[Node]:
@@ -40,7 +53,9 @@ def candidates(tree: store.Tree) -> list[Node]:
 def ranked(ws: Workspace) -> list[Node]:
     """후보 전체를 순서대로. 크기가 작은 마디도 빠지지 않는다."""
     watched = watched_ids(ws)
-    return sorted(candidates(store.load(ws)), key=lambda n: _key(n, watched))
+    tree = store.load(ws)
+    common = common_exposure(ws, tree)
+    return sorted(candidates(tree), key=lambda n: _key(n, watched, common))
 
 
 def next_node(ws: Workspace, exclude: Iterable[str] = (), *, back: Iterable[str] = (),
@@ -61,4 +76,4 @@ def next_node(ws: Workspace, exclude: Iterable[str] = (), *, back: Iterable[str]
     return pool[0] if pool else None
 
 
-__all__ = ["candidates", "is_watched", "next_node", "ranked", "watched_ids"]
+__all__ = ["common_exposure", "candidates", "is_watched", "next_node", "ranked", "watched_ids"]

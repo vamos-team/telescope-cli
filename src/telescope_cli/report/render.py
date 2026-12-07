@@ -7,6 +7,7 @@ from typing import Any
 
 TAG_KO = {"fact": "사실", "fact_stated": "사실(밝힌 것)", "match": "대응", "absence": "부재", "calc": "계산",
           "calc_assumed": "계산(가정 포함)", "estimate": "추정", "proposal": "제안", "premise": "사용자 전제"}
+BOUNDED_HEADER = "측정된 노출과 구조 상한 기준으로, 남은 가지가 판단 주체의 중요성 미만이다"
 STOP_KIND_KO = {"answered": "답함", "bounded": "중요성 경계", "frontier": "코드 경계", "budget": "예산·한도",
                 "waiting": "사용자 대기", "user": "사용자 멈춤"}
 
@@ -20,10 +21,15 @@ def to_terminal(report: dict[str, Any]) -> str:
     b = report.get("bounds") or {}
     kind = b.get("stop_kind")
     lines.append(f"멈춤: {STOP_KIND_KO.get(kind, kind or '-')} (stop_reason {report.get('stop_reason') or '-'})")
+    if kind == "bounded":
+        lines.append("  " + BOUNDED_HEADER)
     for note in b.get("notes") or []:
         lines.append(f"  {note}")
-    if (b.get("residual") or {}).get("may_change"):
-        lines.append("  남은 영향 R: 판정 불가. 남은 조사로 결론이 바뀔 수 있다")
+    res = b.get("residual") or {}
+    if res.get("R") is not None:
+        lines.append(f"  남은 영향 R: {res['R']}" + (". 남은 조사로 결론이 바뀔 수 있다" if res.get("may_change") else ""))
+    elif res.get("may_change"):
+        lines.append(f"  남은 영향 R: 판정 불가({res.get('undetermined_because') or '-'}). 남은 조사로 결론이 바뀔 수 있다")
     ev = {e["claim_id"]: e for e in report.get("evidence") or []}
     by_node: dict[str, list[dict[str, Any]]] = {}
     for s in report.get("sentences") or []:

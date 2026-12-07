@@ -196,6 +196,9 @@ class _Pending:
     drops: list[tuple[dict[str, Any], str, Ctx]] = field(default_factory=list)
     action: dict[str, Any] | None = None
     cuts: list[dict[str, Any]] = field(default_factory=list)
+    relations: list[tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=list)   # (요청, 새 이름의 개체 요청)
+    ripples: list[dict[str, Any]] = field(default_factory=list)
+    fixed_point: bool = False
 
 
 class Machine:
@@ -210,6 +213,7 @@ class Machine:
         self.mode = ws.settings.mode
         self.steps_written = 0
         self.run_idle = 0
+        self.relations_rejected = 0
         self.last_note: dict[str, Any] = {}
         self.revisited: set[str] = set()
         for r in runlog.events(ws, run.run_id, "revisit"):
@@ -287,6 +291,11 @@ class Machine:
                             "fresh": report_build.freshness(self.ws, self.run_id, c, calls),
                             "note": None if c.get("run_id") == self.run_id else report_build.stale_note(c)})
         return out[:50]
+
+    def recall_neighbors(self, text: str) -> list[dict[str, Any]]:
+        """`recall` 단계의 관계 노트 이웃(T12 요구 9): 계기 글에 이름이 든 개체의 이웃. 모델을 부르지 않는다."""
+        from ..notes import query
+        return query.recall_neighbors(self.ws, query.entities_in_text(self.ws, text))[:50]
 
     # ---- agenda
 
@@ -431,9 +440,12 @@ class Machine:
                                      "basis": [], "label": labels.merge([req["label"], res.record.get("label")
                                                                          or labels.INTERNAL])})
                         continue
+                from .. import packs as packs_mod
+                si = packs_mod.slot_of(packs_mod.try_load(self.ws), req["question"])
+                origin, nlab = ("pack", labels.merge([req["label"], si.label])) if si else ("model", req["label"])
                 try:
                     n = agenda_store.add_node(self.ws, parent=node.node_id, kind=req["kind"], question=req["question"],
-                                              target=target, origin="model", label=req["label"], approved=False,
+                                              target=target, origin=origin, label=nlab, approved=False,
                                               run_id=self.run_id, round=rnd)
                 except (agenda_store.LimitError, ValueError):
                     break
@@ -484,6 +496,8 @@ class Machine:
             if why:
                 return why
             self.check_bound()
+            if self.bounded():
+                return "materiality_bounded"
             self.run_approved()
             if self.pass_no() == 1:
                 node = priority.next_node(self.ws, exclude=self.pass1_done_nodes(), back=self.revisited,
@@ -871,6 +885,8 @@ class Machine:
                 rej = mo.reject
             if rej:
                 out.drops.append(({"kind": picked.action, **dict(picked.args or {})}, rej[0], cctx, rej[1]))
+        if picked.action == "neighbors":
+            self.ripple(node, ar, out)
         if ar.follow is None or ar.skipped:
             return ar, False
         f = ar.follow
@@ -884,7 +900,65 @@ class Machine:
             follow_failed = self._calc(node, ar, out)
         elif f.step in ("estimate", "propose"):
             follow_failed = self._draft(node, ar, out)
+        elif f.step == "relate":
+            follow_failed = self._relate(node, ar, out)
         return ar, follow_failed
+
+    def _relate(self, node: Any, ar: Any, out: _Pending) -> bool:
+        """`note_relation`(T12): 풀리지 않은 이름마다 `resolve`, 이어서 `relate`. 관계 요청은 `finish`가 검사해 쓴다.
+        이름 하나라도 `unsure`나 걸음 실패로 남으면 관계를 쓰지 않는다."""
+        from .. import packs as packs_mod
+        from ..notes import store as notes_store
+        from ..steps import relate as relate_step, resolve as resolve_step
+        ws, lim = self.ws, self.ws.settings.limits
+        inp = ar.follow.inputs
+        view = ledger_store.view(ws)
+        claim = view.get(inp["claim"])
+        ents: list[dict[str, Any]] = []
+        for eid in inp["entities"]:
+            e = notes_store.get_entity(ws, eid)
+            if e is not None:
+                ents.append(e)
+        new_names: dict[str, dict[str, Any]] = {}
+        for name, cands in (inp.get("ask") or {}).items():
+            if self.counters_with(out).exceeded(lim) is not None:
+                return False
+            b = resolve_step.build(ws, name, claim["label"], claim.get("quote") or "", claim["label"], cands)
+            r = run_step(resolve_step.SPEC, b, self.step_ctx(node.node_id, self.next_step_id()))
+            out.steps.append(r.record)
+            res = resolve_step.to_request(r, b)
+            if res["status"] == "entity":
+                e = notes_store.get_entity(ws, res["entity_id"])
+                if e is not None and all(x["entity_id"] != e["entity_id"] for x in ents):
+                    ents.append(e)
+            elif res["status"] == "new":
+                new_names[relate_step.NEW_PREFIX + name] = res
+                ents.append({"entity_id": relate_step.NEW_PREFIX + name, "name": name, "type": res["type"],
+                             "label": res["label"]})
+            else:
+                self.last_note[node.node_id] = registry.Note("관계 노트: 이름을 풀지 못했다", claim["label"], reason="unsure")
+                return res["status"] == "failed" and r.fail_reason != "blocked_label"
+        if len(ents) < 2 or self.counters_with(out).exceeded(lim) is not None:
+            return False
+        pk = packs_mod.try_load(ws)
+        tgt = notes_store.get_entity(ws, node.target.entity) if node.target.entity else None
+        attrs = packs_mod.slot_attrs(pk, tgt["type"] if tgt else None)
+        types = (*notes_store.RELATION_TYPES, *pk.relation_types)
+        b = relate_step.build(ws, claim, ents, rel_types=tuple(dict.fromkeys(types)), attrs=attrs,
+                              doc_subject=inp.get("doc_subject"))
+        r = run_step(relate_step.spec(tuple(dict.fromkeys(types))), b, self.step_ctx(node.node_id, self.next_step_id()))
+        out.steps.append(r.record)
+        if ar.call is not None:
+            ar.call = dict(ar.call, follow=r.outcome)
+        req = relate_step.to_request(r, b)
+        if req is None:
+            return r.outcome == "failed" and r.fail_reason != "blocked_label"
+        if inp.get("evidence") and inp["evidence"] != claim["claim_id"]:
+            req["claims"] = [inp["evidence"]]
+        news = {k: v for k, v in new_names.items() if k in (req["src"], req["dst"])}
+        req["_label"] = r.record.get("label") or labels.INTERNAL
+        out.relations.append((req, news))
+        return False
 
     def chunk_chars(self) -> int:
         s = self.ws.settings
@@ -1152,6 +1226,11 @@ class Machine:
                                      detail=str(d[3])[:200] if len(d) > 3 else "")
             rejected += 1
         nk = bounds.new_keys(known, added_claims)
+        before_rej = self.relations_rejected
+        added_rels = self._write_relations(out)
+        rejected += self.relations_rejected - before_rej
+        if added_rels:
+            nk = set(nk) | {f"rel:{x}" for x in added_rels}
         self.run_idle = 0 if nk else self.run_idle + 1
         # 3. 아젠다(행동의 마디 요청, 계수기, 닫기, 멈춤)
         pend_reqs: list[dict[str, Any]] = []
@@ -1198,6 +1277,9 @@ class Machine:
                 cut = self.discrepancy_node(node, *x["discrepancy"])
                 if cut is not None:
                     out.cuts.append(cut)
+        self._write_ripples(node, out)
+        if out.ripples:
+            nk = set(nk) | {f"ripple:{r['entity']}" for r in out.ripples}
         cur = agenda_store.get(ws, node.node_id)
         c = cur.counters
         steps = c.steps + 1
@@ -1206,13 +1288,15 @@ class Machine:
         cur = agenda_store.update(ws, node.node_id, counters={"steps": steps, "idle": idle, "failures": fails})
         reasons: dict[str, str] = {}
         if cur.status == Status.OPEN:
-            decision, _ = close.check(ws, cur)
+            from .. import packs as packs_mod
+            extra_n = packs_mod.close_extra(packs_mod.try_load(ws), cur)
+            decision, _ = close.check(ws, cur, extra=extra_n)
             if decision is not None and decision.closes:
                 proposed = picked is not None and picked.action == "propose_close" and ar is not None \
                     and (ar.data or {}).get("decision") is not None
                 enough = bounds.sufficient(ws, cur)
                 if proposed or enough or not self._unread(cur):
-                    close.apply(ws, cur.node_id)
+                    close.apply(ws, cur.node_id, extra=extra_n)
                     if enough:
                         reasons[cur.node_id] = "sufficient"   # 상태 사유는 claims 그대로, node 사건의 reason만
         cur = agenda_store.get(ws, node.node_id)
@@ -1246,10 +1330,34 @@ class Machine:
         for cut in out.cuts:
             cut = dict(cut)
             self.run.cut(cut.pop("rule"), step_id=step_id, **cut)
+        if out.fixed_point:
+            reasons.setdefault(node.node_id, f"fixed_point:{int(getattr(node, 'round', 0) or 0) + 1}")
         self.node_event(before, reasons=reasons)
         masked = self._masked(out.steps[0]) if out.steps else ""
         self.io.say(f"[{self.mode}] {node.node_id} {picked.action if picked else '-'}: 주장 +{len(added_claims)}, "
                     f"탈락 {rejected}{masked}")
+
+    def _write_relations(self, out: _Pending) -> list[str]:
+        """관계 요청을 검사해 쓴다. 새 이름의 개체는 관계가 검사를 통과할 때만 만든다(표시: 걸음 묶음과 이름의 표시)."""
+        from .. import packs as packs_mod
+        from ..notes import resolve as nres, store as notes_store
+        ws = self.ws
+        pk = packs_mod.try_load(ws)
+        extra = tuple(pk.relation_types)
+        written: list[str] = []
+        for req, news in out.relations:
+            req = dict(req)
+            step_label = req.pop("_label", labels.INTERNAL)
+            try:
+                for side in ("src", "dst"):
+                    if req[side] in news:
+                        n = news[req[side]]
+                        req[side] = nres.ensure(ws, n["name"], n["type"], None,
+                                                labels.merge([step_label, n["label"]]), run_id=self.run_id)
+                written.append(notes_store.add_relation(ws, {**req, "run_id": self.run_id}, extra_types=extra))
+            except (notes_store.NoteRejected, ValueError):
+                self.relations_rejected += 1     # 미정: T12 — 관계 탈락은 장부의 rejected가 아니라 수만 센다
+        return written
 
     def _after_append(self, node: Any, r: Any, later: list[dict[str, Any]]) -> None:
         """장부에 들어간 주장 뒤의 일(T10). 아젠다와 대기열에 쓸 것은 `later`에 모아 정해진 순서에 쓴다.
@@ -1422,6 +1530,62 @@ class Machine:
         self.stage("done", "report_written")
         return report
 
+    def bounded(self) -> bool:
+        """남은 영향이 중요성 미만인가(01의 `materiality_bounded`). 기준치가 있고 크기 마디가 있을 때만 본다."""
+        bl = baseline_mod.baseline(self.ws, agenda_store.get(self.ws, self.root))
+        if bl.status != "set":
+            return False
+        tree = agenda_store.load(self.ws)
+        return bounds.materiality_bounded(self.ws, tree, self.root, bl, runlog.events(self.ws, self.run_id, "cut"))
+
+    def ripple(self, node: Any, ar: Any, out: _Pending) -> None:
+        """`neighbors` 뒤의 파급(T12): 크기 마디에서 밖으로 나가는 관계를 따라 다음 라운드의 마디를 코드가 만든다.
+        감쇠, 미측정 홉, 너비로 자른 것은 `cut`으로 남긴다. 모델을 부르지 않는다."""
+        if node.kind not in bounds.RIPPLE_KINDS or ar.skipped or not (ar.data or {}).get("neighbors"):
+            return
+        b = self.ws.settings.bounds
+        if int(getattr(node, "round", 0) or 0) >= b.max_rounds:
+            return
+        bl = baseline_mod.baseline(self.ws, agenda_store.get(self.ws, self.root))
+        tree = agenda_store.load(self.ws)
+        room = max(0, self.ws.settings.limits.max_children - len(tree.children(node.node_id)))
+        opens, rsum, rthr = bounds.round_opens(self.ws, tree, self.root, int(getattr(node, "round", 0) or 0), bl)
+        reqs, cuts = bounds.ripple_plan(self.ws, node, bl, ar.data["neighbors"], room=room,
+                                        closed_round=None if opens else (rsum, rthr))
+        out.ripples = reqs
+        for c in cuts:
+            out.cuts.append({"rule": c["rule"], "node_id": node.node_id, "value": c.get("value"),
+                             "threshold": c.get("threshold"), "x": None if c.get("x") is None else format(c["x"], "f"),
+                             "ratio": None if c.get("ratio") is None else format(c["ratio"], "f"),
+                             "unknown_hops": c.get("unknown_hops"), "round": c.get("round"),
+                             "proposed": {"kind": node.kind.value if hasattr(node.kind, "value") else node.kind,
+                                          "question": None, "target": {"entities": [c["entity"]]}},
+                             "basis": list(c.get("claims") or []), "label": labels.merge([node.label, c["label"]])})
+        if not reqs and cuts:
+            out.fixed_point = True
+
+    def _write_ripples(self, node: Any, out: _Pending) -> None:
+        from ..notes import store as notes_store
+        for r in out.ripples:
+            e = notes_store.get_entity(self.ws, r["entity"])
+            if e is None:
+                continue
+            q = f"{e['name']}: {node.question}"
+            tgt = {"entities": [r["entity"]]}
+            rnd = agenda_store.default_round(self.ws, agenda_store.load(self.ws), node.node_id, tgt, None)
+            if rnd > self.ws.settings.bounds.max_rounds:
+                continue
+            try:
+                # 미정: T12 — 파급 마디는 코드가 관계에서 만들지만 사용자에게 보이는 질문이라 origin을 model로 둔다
+                child = agenda_store.add_node(self.ws, parent=node.node_id,
+                                              kind=node.kind.value if hasattr(node.kind, "value") else node.kind,
+                                              question=q, target=tgt, origin="model",
+                                              label=labels.merge([node.label, e["label"], r["label"]]),
+                                              basis_claims=r["claims"], approved=True, run_id=self.run_id, round=rnd)
+            except (agenda_store.LimitError, ValueError):
+                continue
+            agenda_store.update(self.ws, child.node_id, bound={**(child.bound or {}), "ripple": r["ripple"]})
+
     def bounds_for(self, stop_reason: str | None, top: str | None = None) -> dict[str, Any] | None:
         """`loop.bounds`가 계산한 보고의 `bounds` 블록. `run_end.bounds`와 보고에 같은 값을 쓴다."""
         tree = agenda_store.load(self.ws)
@@ -1473,6 +1637,7 @@ def start(ws: Workspace, io: LoopIO, *, text: str, kind: str = "locate", trigger
         m.stage("intake", "ask")
         m.stage("recall", "new_trigger")
         known = m.recall(text)
+        known_rels = m.recall_neighbors(text)
         m.stage("agenda", "recall_insufficient")
         m.make_root(text, kind, trigger_type, doc_id, label)
         m.agenda()
@@ -1480,7 +1645,8 @@ def start(ws: Workspace, io: LoopIO, *, text: str, kind: str = "locate", trigger
         draft = [n.node_id for n in [tree.need(m.root), *tree.descendants(m.root)]]
         if not yes:
             m.end("waiting_user", started)
-            return {"run_id": m.run_id, "root": m.root, "recall": known, "agenda": draft, "stop_reason": "waiting_user",
+            return {"run_id": m.run_id, "root": m.root, "recall": known, "recall_neighbors": known_rels,
+                    "agenda": draft, "stop_reason": "waiting_user",
                     "report": None, "stage": "review"}
         m.confirm()
         m.stage("investigate", "confirmed")
@@ -1489,7 +1655,7 @@ def start(ws: Workspace, io: LoopIO, *, text: str, kind: str = "locate", trigger
         except KeyboardInterrupt:
             why = "user_stop"
         out = finish_run(m, why, started)
-        out.update(recall=known, agenda=draft)
+        out.update(recall=known, recall_neighbors=known_rels, agenda=draft)
         return out
     finally:
         release(ws)

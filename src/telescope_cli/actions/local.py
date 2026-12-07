@@ -1,4 +1,4 @@
-"""워크스페이스 안의 행동: search, outline, read, recall. 모델과 네트워크를 쓰지 않는다."""
+"""워크스페이스 안의 행동: search, outline, read, recall, neighbors. 모델과 네트워크를 쓰지 않는다."""
 
 from __future__ import annotations
 
@@ -234,17 +234,58 @@ def run_recall(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -
             found.append({"claim_id": c["claim_id"], "published_date": c.get("published_date"),
                           "review_needed": st.review_needed, "rejected": st.rejected, "label": c["label"]})
     found = found[:RESULTS_MAX]
-    parts = [f["label"] for f in found]
+    # 요구 9(T12): 개체를 주면(또는 마디의 대상이 있으면) 관계 노트의 이웃도 함께 낸다
+    from ..notes import query
+    ent = args.get("entity") or getattr(getattr(node, "target", None), "entity", None)
+    nbs = query.recall_neighbors(ws, [ent])[:RESULTS_MAX] if ent else []
+    parts = [f["label"] for f in found] + [n["label"] for n in nbs]
     ql = query_label(node, ctx) if qs else labels.PUBLIC
-    call = {"results": [f["claim_id"] for f in found], "query_label": ql,
+    call = {"results": [f["claim_id"] for f in found] + [n["rel_id"] for n in nbs], "query_label": ql,
             "hits": [{"query": q, "count": sum(1 for f in found)} for q in qs]}
-    note = Note(f"장부 찾기: 주장 {len(found)}개", labels.merge([ql, *parts]))
-    return ActionResult(call=call, note=note, data={"claims": found})
+    note = Note(f"장부 찾기: 주장 {len(found)}개, 관계 {len(nbs)}개", labels.merge([ql, *parts]))
+    return ActionResult(call=call, note=note, data={"claims": found, "neighbors": nbs})
+
+
+# ---------------------------------------------------------------- neighbors
+
+
+class NeighborsArgs(_Args):
+    entity: str
+
+    @field_validator("entity")
+    @classmethod
+    def _ent(cls, v: str) -> str:
+        if not v.startswith("e"):
+            raise ValueError("개체 번호가 아니다")
+        return v
+
+
+def _pre_neighbors(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    from ..notes import store as notes_store
+    ent = (args or {}).get("entity") if args else node.target.entity
+    if not ent:
+        return "no_entity"
+    if not any(ent in (r["src"], r["dst"]) for r in notes_store.current_relations(ws)):
+        return "no_relations"
+    return None
+
+
+def run_neighbors(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    """관계 노트의 이웃. 결과는 관계 번호이고, 한 줄에는 이웃 개체의 이름 대신 수만 적는다(이름은 개체 카드로 따로 간다)."""
+    from ..notes import query
+    g = query.load(ws)
+    nb = query.neighbors(g, args["entity"])
+    rels = [n["rel_id"] for n in nb][:RESULTS_MAX]
+    lab = labels.merge([n.get("label") or labels.INTERNAL for n in nb] or [labels.PUBLIC])
+    call = {"results": rels, "query_label": labels.PUBLIC}
+    note = Note(f"관계 노트: 이웃 {len({n['entity'] for n in nb})}개, 관계 {len(rels)}개", lab)
+    return ActionResult(call=call, note=note, data={"neighbors": nb})
 
 
 register(ActionSpec(name="search", args=SearchArgs, run=run_search, blanks=("queries",)))
 register(ActionSpec(name="outline", args=OutlineArgs, run=run_outline, precondition=_pre_outline))
 register(ActionSpec(name="read", args=ReadArgs, run=run_read, precondition=_pre_read, follows="extract"))
 register(ActionSpec(name="recall", args=RecallArgs, run=run_recall, blanks=("queries",)))
+register(ActionSpec(name="neighbors", args=NeighborsArgs, run=run_neighbors, precondition=_pre_neighbors))
 
-__all__ = ["OutlineArgs", "ReadArgs", "RecallArgs", "SearchArgs", "chunk_plan", "query_label"]
+__all__ = ["NeighborsArgs", "OutlineArgs", "ReadArgs", "RecallArgs", "SearchArgs", "chunk_plan", "query_label"]

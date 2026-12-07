@@ -153,6 +153,9 @@ def baseline_queries(ws: Workspace, node: Any, hints: Iterable[str] = (), hints_
             continue
         out.append((e["name"], e["label"]))
         out.extend((a, v["label"]) for a, v in aliases if v.get("entity_id") == eid)
+    hints = list(hints)
+    if not hints:
+        hints, hints_label = _pack_hints(ws, info["question"])
     out.extend((h, hints_label) for h in hints)
     seen: dict[str, str] = {}
     for q, lab in out:
@@ -160,6 +163,28 @@ def baseline_queries(ws: Workspace, node: Any, hints: Iterable[str] = (), hints_
         if q and q not in seen:
             seen[q] = lab
     return list(seen.items())[:limit]
+
+
+def _pack_hints(ws: Workspace, question: str | None) -> tuple[list[str], str]:
+    """지식 묶음 자리의 `section_hints`(마디 질문이 자리의 질문과 같을 때, T12). 묶음이 없으면 빈 목록."""
+    from .. import packs
+    pk = packs.try_load(ws)
+    if not pk:
+        return [], "public"
+    return packs.hints_for(pk, type("N", (), {"question": question})())
+
+
+def _pack_absence(ws: Workspace) -> tuple[int, int]:
+    """`[absence]`와 지식 묶음 값 가운데 큰 쪽(묶음은 조건을 엄격하게만 바꾼다, T12)."""
+    import warnings
+    from .. import packs
+    pk = packs.try_load(ws)
+    if not pk:
+        return ws.settings.absence.min_queries, ws.settings.absence.min_read_hits
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a, _ = packs.absence_conditions(ws, pk)
+    return a.min_queries, a.min_read_hits
 
 
 def _queries(call: dict[str, Any]) -> list[str]:
@@ -183,8 +208,9 @@ def check(ws: Workspace, node: Any, calls: list[dict[str, Any]], *, min_queries:
           min_read_hits: int | None = None, hints: Iterable[str] = ()) -> list[str]:
     """02의 최소 탐색 조건 넷을 `purpose: find`인 탐색으로만 본다. 모자란 것의 목록(비면 통과)."""
     info = node_info(ws, node)
-    mq = min_queries if min_queries is not None else ws.settings.absence.min_queries
-    mr = min_read_hits if min_read_hits is not None else ws.settings.absence.min_read_hits
+    pmq, pmr = _pack_absence(ws)
+    mq = min_queries if min_queries is not None else pmq
+    mr = min_read_hits if min_read_hits is not None else pmr
     finds = find_calls(calls, info["node_id"])
     missing: list[str] = []
     keys = {query_key(q) for c in finds for q in _queries(c)}

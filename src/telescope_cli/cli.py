@@ -687,6 +687,9 @@ def _run_lines(out: dict[str, Any]) -> list[str]:
     for c in out.get("recall") or []:
         lines.append(f"이미 아는 것: {c['claim_id']} {c['kind']} 발행일 {c.get('published_date') or '-'}"
                      + (f" ({c['note']})" if c.get("note") else ""))
+    for r in out.get("recall_neighbors") or []:
+        lines.append(f"관계 노트: {r['rel_id']} {r['src']} -{r['type']}-> {r['dst']} 근거 {', '.join(r['claims'])}"
+                     + (" (stale)" if r.get("stale") else ""))
     if out.get("stage") == "review":
         lines.append(f"아젠다 초안({out['run_id']}): {', '.join(out.get('agenda') or [])}")
         lines.append("tele agenda show로 보고 고친 뒤 tele run으로 확정하고 조사한다")
@@ -774,8 +777,106 @@ def pending_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json"
     _emit(out, as_json, lines or ["승인 대기가 없다"])
 
 
-notes_app = typer.Typer(help="관계 노트: 개체의 식별자", no_args_is_help=True)
+notes_app = typer.Typer(help="관계 노트: 개체, 이웃, 경로, 별칭, 식별자", invoke_without_command=True)
 app.add_typer(notes_app, name="notes")
+
+
+@notes_app.callback()
+def notes_main(ctx: typer.Context, entity: Optional[str] = typer.Option(None, "--entity", "-e", help="개체 번호나 이름"),
+               as_json: bool = typer.Option(False, "--json")) -> None:
+    """개체 목록, 또는 개체 하나의 이웃."""
+    if ctx.invoked_subcommand is not None:
+        return
+    try:
+        out = notes_ops.listing(_ws(ctx), entity)
+    except ValueError as e:
+        _fail(e)
+    if entity is None:
+        lines = [f"{e['entity_id']} {e['name']} ({e['type']}, {e['label']}) 관계 {e['relations']}"
+                 for e in out["entities"]] or ["개체가 없다"]
+    else:
+        lines = [f"{out['entity']} {out['name']}"]
+        for n in out["neighbors"]:
+            arrow = "<-" if n["reverse"] else "->"
+            lines.append(f"  {arrow} {n['entity']} {n['name']} [{n['type']}{' ' + n['type_label'] if n.get('type_label') else ''}]"
+                         f" {n['rel_id']} 근거 {', '.join(n['claims'])}{' (재검토)' if n['stale'] else ''}")
+    _emit(out, as_json, lines)
+
+
+@notes_app.command("path")
+def notes_path(ctx: typer.Context, a: str = typer.Argument(...), b: str = typer.Argument(...),
+               hops: int = typer.Option(3, "--hops"), as_json: bool = typer.Option(False, "--json")) -> None:
+    """두 개체 사이의 경로와 홉마다의 근거 주장."""
+    try:
+        out = notes_ops.path(_ws(ctx), a, b, max_hops=hops)
+    except ValueError as e:
+        _fail(e)
+    lines = []
+    for i, p in enumerate(out["paths"], 1):
+        lines.append(f"경로 {i}: " + " / ".join(f"{h['src_name']} -{h['type']}-> {h['dst_name']}" for h in p))
+        for h in p:
+            for ev in h["evidence"]:
+                lines.append(f"    {h['rel_id']} {ev.get('claim_id')}: \"{ev.get('quote') or ''}\" ({ev.get('loc') or '-'})")
+    _emit(out, as_json, lines or ["경로를 찾지 못했다"])
+
+
+@notes_app.command("alias")
+def notes_alias(ctx: typer.Context, name: Optional[str] = typer.Argument(None), entity: Optional[str] = typer.Argument(None),
+                as_json: bool = typer.Option(False, "--json")) -> None:
+    """별칭을 보이거나 확정한다(`tele notes alias <별칭> <개체>`)."""
+    try:
+        out = notes_ops.alias(_ws(ctx), name, entity)
+    except ValueError as e:
+        _fail(e)
+    _emit(out, as_json, [f"{k} -> {v['entity_id']} ({v['label']})" for k, v in out["aliases"].items()] or ["별칭이 없다"])
+
+
+pack_app = typer.Typer(help="지식 묶음(선택 자료)", invoke_without_command=True)
+app.add_typer(pack_app, name="pack")
+
+
+@pack_app.callback()
+def pack_main(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) -> None:
+    """묶음 목록."""
+    if ctx.invoked_subcommand is not None:
+        return
+    out = material.pack_list(_ws(ctx))
+    _emit(out, as_json, [f"{p['name']} ({p['label'] or '오류'}) 자리 {p['slots']}{' 사용 중' if p['used'] else ''}"
+                         + (f"  {p['error']}" if p["error"] else "") for p in out["packs"]] or ["묶음이 없다"])
+
+
+@pack_app.command("show")
+def pack_show(ctx: typer.Context, name: str = typer.Argument(...), as_json: bool = typer.Option(False, "--json")) -> None:
+    from . import packs as packs_mod
+    try:
+        out = material.pack_show(_ws(ctx), name)
+    except packs_mod.PackError as e:
+        _fail(e)
+    _emit(out, as_json, [json.dumps(out["pack"], ensure_ascii=False, indent=1)])
+
+
+@pack_app.command("add")
+def pack_add(ctx: typer.Context, path: Path = typer.Argument(...), use: bool = typer.Option(False, "--use"),
+             as_json: bool = typer.Option(False, "--json")) -> None:
+    """묶음 파일을 검사해 워크스페이스에 넣는다."""
+    from . import packs as packs_mod
+    try:
+        out = material.pack_add(_ws(ctx), path, use=use)
+    except packs_mod.PackError as e:
+        _fail(e)
+    _emit(out, as_json, [f"묶음 {out['name']} ({out['label']})" + (" 사용" if out["used"] else "")])
+
+
+@pack_app.command("use")
+def pack_use(ctx: typer.Context, name: str = typer.Argument(...), off: bool = typer.Option(False, "--off"),
+             as_json: bool = typer.Option(False, "--json")) -> None:
+    """묶음을 쓰거나(`--off`면 끈다)."""
+    from . import packs as packs_mod
+    try:
+        out = material.pack_use(_ws(ctx), name, on=not off)
+    except packs_mod.PackError as e:
+        _fail(e)
+    _emit(out, as_json, [f"쓰는 묶음: {', '.join(out['used']) or '-'}"])
 
 
 @notes_app.command("code")

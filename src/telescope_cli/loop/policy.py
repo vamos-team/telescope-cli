@@ -27,7 +27,7 @@ MAX_OPTIONS = 16
 QUERIES_MAX = 5
 #: 뒤따를 걸음과 그 역할(표시 검사로 막힐 선택지를 미리 뺄 때 쓴다).
 FOLLOW_ROLE = {"extract": "extract", "pick_cells": "extract", "calc": "investigate", "estimate": "synthesize",
-               "propose": "synthesize", "match": "investigate"}
+               "propose": "synthesize", "match": "investigate", "relate": "extract", "resolve": "extract"}
 CLOSE_KINDS = ("answered", "not_found")
 NODE_KINDS = tuple(k.value for k in NodeKind)
 
@@ -213,6 +213,19 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
                         label=node.label, target_label=node.label, follow="match"))
         push(Option("try_match", {}, blanks=("refs",), desc="대응: 왼쪽 사실 하나와 후보를 고른다(refs 첫째가 왼쪽)",
                     label=node.label, target_label=node.label, follow="match"))
+    # 6-4. 관계 노트(T12). 관계로 아직 오르지 않은 사실, 대상 개체의 이웃
+    if pre("note_relation"):
+        from ..actions.record import relation_candidates
+        from ..ledger import store as ledger_store
+        view = ledger_store.view(ws)
+        for cid in relation_candidates(ws, node):
+            lab = view.get(cid)["label"]
+            push(Option("note_relation", {"refs": [cid]}, desc="사실에서 관계를 관계 노트에 적는다", label=lab,
+                        target=("claim", cid), target_label=lab, follow="relate"))
+    if ent is not None and notes_store.get_entity(ws, ent) is not None and pre("neighbors", {"entity": ent}):
+        elab = notes_store.get_entity(ws, ent)["label"]
+        push(Option("neighbors", {"entity": ent}, desc="관계 노트의 이웃(파급 경로)", label=elab,
+                    target=("entity", ent), target_label=elab))
     # 7~8. 초안
     if pre("draft_estimate"):
         push(Option("draft_estimate", {}, desc="추정 초안", label=node.label, target_label=node.label,

@@ -1,4 +1,4 @@
-"""개체와 별칭의 저장(02의 "관계 노트"). 관계(`relations.jsonl`)는 T12다.
+"""개체, 별칭, 관계의 저장(02의 "관계 노트"). 관계(`relations.jsonl`)는 T12에서 더했다.
 
 개체 줄은 추가만 한다. 개체를 고칠 때는 같은 `entity_id`로 새 줄을 쓰고 마지막 줄이 현재다(03의 D21).
 마디와 주장이 개체 번호를 가리키므로 번호를 바꾸지 않는다. 별칭은 `aliases.json` 하나를 임시 파일에 쓴 뒤 이름을 바꿔 넣는다.
@@ -293,7 +293,110 @@ def aliases_of(ws: Workspace, entity_id: str) -> list[tuple[str, str]]:
     return sorted((a, v["label"]) for a, v in load_aliases(ws).items() if v.get("entity_id") == entity_id)
 
 
+# ---------------------------------------------------------------- 관계(T12)
+
+#: 기본 관계 종류(02). 방향 없는 관계는 `src < dst`로 정렬해 저장한다.
+RELATION_TYPES = ("supplies", "owns", "affiliate", "competes", "regulates", "operates", "in_market")
+UNDIRECTED = frozenset({"affiliate", "competes"})
+
+
+class NoteRejected(ValueError):
+    """관계 요청이 근거 검사를 통과하지 못했다. `reason`은 `ref_missing` 또는 `ref_not_current` 등이다."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+def _evidence_ok(view: Any, cid: Any) -> None:
+    """관계의 근거가 될 수 있는 주장인가: 장부에 실재하는 현재 판의 사실이거나 `confirmed`인 대응."""
+    if not isinstance(cid, str) or view.get(cid) is None:
+        raise NoteRejected("ref_missing", str(cid))
+    c = view.get(cid)
+    if c.get("kind") not in ("fact", "match") or (c.get("kind") == "match" and c.get("decision") != "confirmed"):
+        raise NoteRejected("ref_missing", f"{cid}는 사실이나 확정된 대응이 아니다")
+    if not view.is_current(cid):
+        raise NoteRejected("ref_not_current", cid)
+
+
+def check_relation(ws: Workspace, req: dict[str, Any], *, extra_types: tuple[str, ...] = (),
+                   view: Any = None) -> dict[str, Any]:
+    """요청을 검사해 저장할 줄(식별자와 시각 없음)을 돌려준다. 파일을 쓰지 않는다.
+
+    `label`과 `period`는 근거 주장에서 코드가 계산한다. 요청이 준 값은 쓰지 않는다.
+    """
+    from ..ledger import store as ledger_store
+    view = view or ledger_store.view(ws)
+    claims = list(dict.fromkeys(req.get("claims") or []))
+    if not claims:
+        raise NoteRejected("ref_missing", "근거 주장이 없다")
+    for cid in claims:
+        _evidence_ok(view, cid)
+    attrs: dict[str, Any] = {}
+    for name, v in (req.get("attrs") or {}).items():
+        cid = v.get("claim_id") if isinstance(v, dict) else None
+        if not isinstance(cid, str) or view.get(cid) is None:
+            raise NoteRejected("ref_missing", f"속성 {name}의 근거가 없다")
+        if not view.is_current(cid):
+            raise NoteRejected("ref_not_current", cid)
+        attrs[str(name)] = {"value": v.get("value"), "claim_id": cid}
+    src, dst = req.get("src"), req.get("dst")
+    for e in (src, dst):
+        if not isinstance(e, str) or get_entity(ws, e) is None:
+            raise NoteRejected("ref_missing", f"없는 개체다: {e}")
+    if src == dst:
+        raise NoteRejected("ref_missing", "src와 dst가 같다")
+    rtype = req.get("type") or "other"
+    known = set(RELATION_TYPES) | set(extra_types)
+    type_label = (req.get("type_label") or None)
+    if rtype not in known:
+        if rtype != "other" and not type_label:
+            type_label = None
+        rtype = "other"
+    if rtype == "other" and not (type_label or "").strip():
+        raise NoteRejected("required_empty", "other 관계에는 type_label이 있어야 한다")
+    if rtype in UNDIRECTED and src > dst:
+        src, dst = dst, src
+    used = [*claims, *(a["claim_id"] for a in attrs.values())]
+    lab = labels.merge([view.get(c)["label"] for c in used])
+    periods = [view.get(c).get("period") for c in claims if view.get(c).get("period")]
+    sup = req.get("supersedes")
+    if sup is not None and not any(r.get("rel_id") == sup for r in jsonl.read(ws.relations_file)):
+        raise NoteRejected("ref_missing", f"대체할 관계가 없다: {sup}")
+    return {"type": rtype, "type_label": type_label if rtype == "other" else None, "src": src, "dst": dst,
+            "attrs": attrs, "claims": claims, "period": periods[-1] if periods else None, "label": lab,
+            "supersedes": sup, "run_id": req.get("run_id")}
+
+
+def add_relation(ws: Workspace, req: dict[str, Any], *, extra_types: tuple[str, ...] = ()) -> str:
+    """관계 한 줄을 추가하고 `rel_id`를 돌려준다. 근거가 어긋나면 `NoteRejected`이고 쓰지 않는다."""
+    rec = check_relation(ws, req, extra_types=extra_types)
+    ws.notes_dir.mkdir(parents=True, exist_ok=True)
+    with notes_lock(ws):
+        return jsonl.append_new(ws.relations_file, "rel_id", "relation", rec)
+
+
+def current_relations(ws: Workspace) -> list[dict[str, Any]]:
+    """현재 판의 관계(어떤 줄의 `supersedes`에도 나오지 않는 줄). 근거 주장이 모두 대체되었거나 재검토 표시가 붙은
+    관계는 지우지 않고 `stale: true`를 붙인다."""
+    from ..ledger import store as ledger_store
+    rows = [r for r in jsonl.read(ws.relations_file) if isinstance(r.get("rel_id"), str)]
+    replaced = {r.get("supersedes") for r in rows if r.get("supersedes")}
+    view = ledger_store.view(ws)
+    out = []
+    for r in rows:
+        if r["rel_id"] in replaced:
+            continue
+        cs = r.get("claims") or []
+        all_gone = bool(cs) and all(view.get(c) is None or not view.is_current(c) for c in cs)
+        flagged = any(view.get(c) is not None and view.marks_of(c).review_needed for c in cs)
+        out.append({**r, "stale": bool(all_gone or flagged)})
+    return out
+
+
 __all__ = [
+    "NoteRejected", "RELATION_TYPES", "UNDIRECTED", "add_relation", "check_relation", "current_relations",
     "EDITABLE", "CandidateStatus", "CodeCandidate", "Entity", "EntityType", "add_code", "add_entity", "aliases_of",
     "all_entities", "code_label", "current_entities", "get_entity", "load_aliases", "notes_lock", "set_alias",
     "update_entity",
