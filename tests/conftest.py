@@ -19,6 +19,15 @@ def _isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _no_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """테스트는 실제 키체인에 닿지 않는다. 기억한 조회 결과도 테스트마다 비운다."""
+    from telescope_cli import keystore
+    monkeypatch.setenv("TELE_NO_KEYCHAIN", "1")
+    monkeypatch.setenv("TELE_NO_AUTOCONNECT", "1")      # 테스트는 이 컴퓨터의 Claude Code를 찾아 잇지 않는다
+    keystore.clear_cache()
+
+
 @pytest.fixture
 def config_path(_isolated_config: Path) -> Path:
     return _isolated_config

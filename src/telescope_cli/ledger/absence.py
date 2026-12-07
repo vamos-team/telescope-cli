@@ -55,6 +55,11 @@ def _doc_count(rev: Any) -> int:
         return 0
 
 
+def empty_corpus(rev: Any) -> bool:
+    """문서 0건인 묶음의 `corpus_rev`인가(`0-…`)."""
+    return isinstance(rev, str) and rev.startswith("0-")
+
+
 def scope_text_from(records: list[dict[str, Any]], all_calls: list[dict[str, Any]], min_read_hits: int) -> str:
     queries: list[str] = []
     results: list[str] = []
@@ -246,5 +251,5 @@ def unread_sections(ws: Workspace, node: Any, calls: list[dict[str, Any]], min_r
     return list(dict.fromkeys(t for c in find_calls(calls, info["node_id"]) for t in _top(c, mr) if t not in done))
 
 
-__all__ = ["baseline_queries", "check", "counter_connectors", "find_calls", "load_calls", "node_info", "query_key", "read_ok",
+__all__ = ["baseline_queries", "check", "counter_connectors", "empty_corpus", "find_calls", "load_calls", "node_info", "query_key", "read_ok",
            "read_targets", "reads_done", "scope_text", "scope_text_from", "unread_sections"]

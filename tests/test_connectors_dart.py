@@ -19,7 +19,7 @@ def _conn() -> DartConnector:
 
 def test_only_protocol_functions_are_public():
     public = {n for n in vars(DartConnector) if not n.startswith("_")}
-    assert public <= {"name", "transport", "can_find", "find", "accepts", "fetch", "lookup", "missing_keys"}
+    assert public <= {"name", "transport", "can_find", "find", "accepts", "fetch", "lookup", "lookup_types", "missing_keys"}
 
 
 def test_report_table_and_period():

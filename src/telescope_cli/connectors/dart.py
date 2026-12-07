@@ -478,13 +478,16 @@ class DartConnector(Connector):
 
     # ---- 식별자 찾기
 
+    #: 이름을 맞춰 보는 개체 종류. 종류를 모르는 이름(`other`)도 회사 목록에서 맞춰 본다. 그 밖의 종류는 찾지 않는다
+    lookup_types = ("company", "other")
+
     def lookup(self, name: str, type: str, *, offline: bool = False) -> list[CodeCandidate] | None:  # noqa: A002
         """고유번호 목록 안에서 이름을 맞춰 본다. 회사 이름은 밖으로 보내지 않는다.
 
         `offline`이면 캐시만 본다. 캐시가 없으면 None(목록을 받아야 한다). 캐시가 하루보다 오래되었고 `offline`이
         아니면 다시 받는다.
         """
-        if type != "company":
+        if type not in self.lookup_types:
             return []
         path = cache_dir() / "corpcode.zip"
         fresh = path.exists() and time.time() - path.stat().st_mtime < CACHE_SECONDS

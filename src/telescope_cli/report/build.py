@@ -58,7 +58,8 @@ def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: lis
     c = view.get(cid) or {}
     ev: dict[str, Any] = {"claim_id": cid, "kind": c.get("kind"), "label": c.get("label"),
                           "published_date": c.get("published_date"), "deps": list(c.get("deps") or []),
-                          "freshness_checked": freshness(ws, run_id, c, calls), "notes": []}
+                          "freshness_checked": freshness(ws, run_id, c, calls), "notes": [],
+                          "item": c.get("item"), "period": c.get("period")}
     if c.get("kind") == "fact":
         meta = {}
         try:
@@ -70,6 +71,8 @@ def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: lis
                   assurance=(meta.get("attrs") or {}).get("assurance"), url=meta.get("url"),
                   fetched_at=meta.get("fetched_at"))
         num = c.get("num")
+        if isinstance(num, dict):
+            ev["num"] = {k: num.get(k) for k in ("raw", "value", "unit", "scale", "currency", "basis", "period")}
         if isinstance(num, dict) and num.get("restated") == "not_marked":
             ev["notes"].append("재작성 표기 없음")
     elif c.get("kind") == "calc":

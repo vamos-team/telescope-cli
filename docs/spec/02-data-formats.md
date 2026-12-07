@@ -44,7 +44,7 @@
 ├── pending.jsonl                # 승인 대기
 ├── packs/<name>.yaml            # 지식 묶음(선택)
 ├── runs/<run_id>.jsonl          # 실행 기록
-├── reports/<report_id>.json     # 보고. 내보내면 같은 이름의 .md가 함께 생긴다
+├── reports/<report_id>.json     # 보고. 내보내면 같은 이름의 .md, .html(결과 화면)이 함께 생긴다
 ├── .run                         # 조사 실행 중인 프로세스 표시
 └── .stop                        # 멈춤 요청 표시
 ```
@@ -134,10 +134,10 @@ deprioritize = false          # 한계 수익 미루기
 
 ```toml
 [models.local-a]
-adapter = "openai"            # openai(OpenAI 호환 HTTP) | command(외부 명령)
+adapter = "openai"            # openai(OpenAI 호환 HTTP) | command(외부 명령) | claude(설치된 Claude Code. model과 external = true만 적는다)
 base_url = "http://localhost:8000/v1"
 model = "served-model-name"
-api_key_env = ""              # 키가 든 환경 변수의 이름. 키 자체는 적지 않는다
+api_key_env = ""              # 키가 든 환경 변수의 이름. 키 자체는 적지 않는다. 변수가 비었으면 같은 이름의 키체인 항목을 읽는다
 external = false              # 자료가 외부로 나가는 별칭인가
 max_input_tokens = 8000       # 입력 상한
 chars_per_token = 2.0         # 토큰 추정 비율
@@ -535,7 +535,7 @@ secret_env = "TELE_NAVER_SECRET"
 ```
 
 - 개체 종류: `company`, `business`, `org`, `person`, `market`, `other`. `first_claim`은 없으면 `null`이다. 개체 줄은 `tele add`의 `--entity`, 사용자가 준 대상, `plan`의 새 이름, `resolve` 걸음에서 코드가 규칙(`notes.resolve` → 없으면 추가)으로 만든다. 모델이 낸 이름으로 만든 개체의 `label`은 그 걸음 묶음의 표시다. 개체의 `label`은 이름 글자의 표시다. `internal`로 만들어진 개체는 뒤에 `public` 자료에서 같은 이름이 확인되어도 표시를 다시 매기지 않는다(03의 U44).
-- 개체를 고칠 때는 같은 `entity_id`로 새 줄을 쓰고 마지막 줄이 현재다(마디와 같다). 고칠 수 있는 것은 `codes`, `code_labels`, `code_candidates`, `attrs`, `first_claim`이다. `name`, `type`, `label`은 바꾸지 않는다. 두 개체를 합치는 길은 첫 버전에 없다.
+- 개체를 고칠 때는 같은 `entity_id`로 새 줄을 쓰고 마지막 줄이 현재다(마디와 같다). 고칠 수 있는 것은 `codes`, `code_labels`, `code_candidates`, `attrs`, `first_claim`이다. `name`, `type`, `label`은 바꾸지 않는다. 다만 종류를 모르고 만든 개체(`other`)는 식별자가 확정될 때 한 번 그 종류로 고친다. 두 개체를 합치는 길은 첫 버전에 없다.
 - `codes`는 확정된 외부 식별자다. 들어오는 길은 셋이다: 사용자가 준 것(`tele add --entity-code`, `tele notes code --set`), 사용자가 후보에서 고른 것(`--pick`, 승인 대기 `code`), 코드가 확정한 것(정규화한 이름이나 별칭이 같은 후보가 정확히 하나). 모델이 쓴 글에서 오는 길은 없다.
 - `code_labels`는 식별자마다 그 값을 준 쪽의 표시다. 없는 키는 개체의 `label`로 본다. 식별자가 외부 조회의 인자가 될 때 이 표시와 개체의 `label`을 합친다.
   - 사용자가 친 식별자(`tele notes code --set`): 입력한 때의 전송 모드의 표시.

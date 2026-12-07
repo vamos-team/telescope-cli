@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -1094,7 +1095,7 @@ def bound_whatif_cmd(ctx: typer.Context, assignments: list[str] = typer.Argument
 @app.command("export")
 def export_cmd(
     ctx: typer.Context,
-    fmt: str = typer.Option("md", "--format", help="md | json"),
+    fmt: str = typer.Option("md", "--format", help="md | json | html"),
     public_only: bool = typer.Option(False, "--public-only", help="internal 주장과 그에 기댄 문장·근거를 뺀다"),
     report_id: Optional[str] = typer.Option(None, "--report", help="보고 번호. 없으면 가장 최근 보고"),
     out: Optional[Path] = typer.Option(None, "--out", help="쓸 경로"),
@@ -1176,7 +1177,9 @@ def _chat(ctx: typer.Context) -> None:
         def write(line: str) -> None:
             console.print(line, markup=False, highlight=False)
     chat = Chat(ws, dispatch=lambda argv: _dispatch(chat.ws.root, argv),
-                read=readline_input(default_history()) if tty else _plain_input, write=write, console=console)
+                read=readline_input(default_history()) if tty else _plain_input, write=write, console=console,
+                auto=not os.environ.get("TELE_NO_AUTOCONNECT"),
+                read_secret=__import__("getpass").getpass if tty else None)
     raise typer.Exit(chat.run())
 
 
@@ -1191,6 +1194,45 @@ def _plain_input(prompt: str) -> str:
 def chat_cmd(ctx: typer.Context) -> None:
     """대화 화면을 연다(`tele`만 쳐도 같다). 질문을 그냥 쓰고, /help로 명령을 본다."""
     _chat(ctx)
+
+
+@app.command()
+def view(
+    ctx: typer.Context,
+    report_id: Optional[str] = typer.Option(None, "--report", help="보고 번호. 없으면 가장 최근 보고"),
+    no_open: bool = typer.Option(False, "--no-open", help="파일만 만들고 브라우저를 열지 않는다"),
+) -> None:
+    """가장 최근 보고를 결과 화면(HTML)으로 만들어 브라우저로 연다."""
+    try:
+        res = session.export(_ws(ctx), "html", report_id=report_id)
+    except ValueError as e:
+        _fail(e)
+    typer.echo(f"결과 화면: {res['path']}")
+    if not no_open and sys.stdout.isatty():
+        import webbrowser
+        webbrowser.open(Path(res["path"]).resolve().as_uri())
+
+
+@app.command()
+def key(
+    name: Optional[str] = typer.Argument(None, help="키 이름(환경 변수 이름). 없으면 DART 키"),
+    delete: bool = typer.Option(False, "--delete", help="키체인에서 지운다"),
+) -> None:
+    """키 하나를 화면에 보이지 않게 받아 이 컴퓨터의 키체인에 둔다. 한 번 넣으면 다시 묻지 않는다."""
+    import getpass
+    from . import keystore
+    try:
+        name = name or session.dart_key_env()
+        if delete:
+            typer.echo("지웠다" if keystore.delete(name) else "키체인에 그 이름의 키가 없다")
+            return
+        value = getpass.getpass(f"{name} 값(화면에 보이지 않는다): ").strip()
+        if not value:
+            _fail(ValueError("빈 값은 저장하지 않는다"))
+        session.store_key(name, value)
+    except (ValueError, RuntimeError) as e:
+        _fail(e)
+    typer.echo(f"{name}를 키체인에 저장했다")
 
 
 @app.command()

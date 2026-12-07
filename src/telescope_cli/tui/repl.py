@@ -50,6 +50,8 @@ HELP: tuple[tuple[str, str], ...] = (
     ("/run [--revisit] [--node A] [--steps N]", "멈춘 조사를 이어 간다"),
     ("/status", "현재 모드, 단계, 한도 사용량"),
     ("/report", "현재 상태로 보고를 만든다"),
+    ("/view", "가장 최근 보고를 결과 화면(표, 근거, 관계망)으로 브라우저에 연다"),
+    ("/key", "DART 키를 한 번 넣어 키체인에 둔다"),
     ("/agenda [show|add|edit|hold|drop|reopen|move …]", "아젠다(질문 나무)를 보고 고친다"),
     ("/pending", "승인 대기를 하나씩 보이고 키 하나로 승인·거절한다"),
     ("/approve <요청|--all> [--pick n]", "승인한다"),
@@ -78,7 +80,7 @@ EXIT_WORDS = frozenset({"exit", "quit", "q", ":q", "bye", "종료", "끝", "나�
 PALETTE: tuple[tuple[str, str], ...] = (
     ("/agenda", "질문 나무 보기 · 고치기"),
     ("/run", "이어서 조사 (--revisit 멈춘 질문 다시)"),
-    ("/report", "근거 붙은 보고 · /export md 로 파일"),
+    ("/report", "근거 붙은 보고 · /view 로 결과 화면"),
     ("/pending", "승인 대기 · 나갈 검색어 원문"),
     ("/claim", "주장 펼쳐 보기 · 근거 사슬 (--tree)"),
     ("/bound", "멈춤 기준 · M PM CT · 경계 표"),
@@ -179,8 +181,10 @@ class Chat:
 
     def __init__(self, ws: Workspace | None, *, dispatch: Dispatch, read: Callable[[str], str] = input,
                  write: Callable[[str], None] = print, config: Any = None, make_llm: Any = None,
-                 console: Any = None):
+                 console: Any = None, auto: bool = False, read_secret: Callable[[str], str] | None = None):
         self.ws = ws
+        self.auto = auto                # 설치된 Claude Code를 찾아 잇고 DART 키를 한 번 받는다(cli만 켠다)
+        self.read_secret = read_secret  # 화면에 보이지 않게 한 줄 받기. None이면 키를 묻지 않는다
         self.dispatch = dispatch
         self.read = read
         self.write = write
@@ -501,13 +505,61 @@ class Chat:
         if n:
             self.say(f"승인 대기 {n}건이 있다. /pending으로 본다", "yellow")
 
+    def connect(self) -> None:
+        """키를 묻지 않고 설치된 Claude Code를 모델로 잇는다. DART 키는 없을 때 한 번만 받아 키체인에 둔다."""
+        try:
+            out = session.autoconnect(self.ws)
+        except Exception as e:  # noqa: BLE001 - 연결 실패로 화면을 막지 않는다
+            self.say(f"Claude Code 연결을 건너뛰었다: {e}", "yellow")
+            return
+        self.config = None
+        if out["switched"] or out["added"]:
+            self.say("모델: 이 컴퓨터의 Claude Code에 연결했다(키 입력 없음)", "green")
+
+    def ask_dart_key(self) -> None:
+        if self.read_secret is None:
+            return
+        try:
+            name = session.dart_key_env()
+            if session.env_is_set(name):
+                return
+            self.write("DART 공시 키가 없다. 한 번만 넣으면 이 컴퓨터의 키체인에 저장되어 다시 묻지 않는다.")
+            self.write("  (키는 opendart.fss.or.kr 에서 무료로 받는다. 입력은 화면에 보이지 않는다. Enter=건너뛰기)")
+            value = self.read_secret("DART 키: ").strip()
+            if not value:
+                self.say("  DART 키 없이 연다. 공시를 밖에서 찾지 못한다. 나중에 /key 로 넣는다", "yellow")
+                return
+            session.store_key(name, value)
+            self.say("  저장했다", "green")
+        except (EOFError, KeyboardInterrupt):
+            self.write("")
+        except Exception as e:  # noqa: BLE001
+            self.say(f"  키를 저장하지 못했다: {e}", "red")
+
+    def view_flow(self) -> None:
+        """가장 최근 보고를 결과 화면(HTML)으로 만들어 브라우저로 연다."""
+        try:
+            res = session.export(self.ws, "html", config=self.config)
+        except ValueError as e:
+            self.say(f"오류: {e}", "red")
+            return
+        self.write(f"결과 화면: {res['path']}")
+        if self.console is not None and res["path"]:
+            import webbrowser
+            webbrowser.open(Path(res["path"]).resolve().as_uri())
+
     def run(self) -> int:
+        if self.auto and self.ws is None:
+            self.connect()              # 등록된 모델이 없을 때 처음 설정을 묻지 않게 먼저 잇는다
         if not self.ensure_config():
             return 1
         if self.ws is None:
             self.ws = self.open_default()
             if self.ws is None:
                 return 1
+        if self.auto:
+            self.connect()
+            self.ask_dart_key()
         self.banner()
         while True:
             try:
@@ -586,6 +638,23 @@ class Chat:
             return None
         if name == "pending":
             self.pending_flow(quiet=False)
+            return None
+        if name == "view":
+            self.view_flow()
+            return None
+        if name == "key":
+            if self.read_secret is None:
+                self.write("이 화면에서는 키를 받을 수 없다. 터미널에서 tele key 를 실행한다")
+            else:
+                import os
+                name_ = session.dart_key_env()
+                if os.environ.get(name_):
+                    self.write(f"환경 변수 {name_}가 이미 있다. 그 값을 쓴다")
+                else:
+                    value = self.read_secret("DART 키(화면에 보이지 않는다): ").strip()
+                    if value:
+                        session.store_key(name_, value)
+                        self.say("저장했다", "green")
             return None
         argv = _slash_argv(name, args)
         if argv is not None:
@@ -805,7 +874,7 @@ class Chat:
             return
         self._model_errors(watch)
         self.show_report_body(out)
-        self.write(f"보고 파일: reports/{out['report_id']}.json")
+        self.write(f"보고 파일: reports/{out['report_id']}.json   ·   /view 로 결과 화면을 브라우저에 연다")
         self.status_line()
 
     # ------------------------------------------------------------ 승인

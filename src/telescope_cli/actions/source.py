@@ -360,9 +360,21 @@ def _sig(entity_id: str, connector: str) -> str:
 
 
 def looked_up(ws: Workspace, entity_id: str) -> bool:
-    """그 개체를 인자로 한 `lookup` 호출 기록이 있는가."""
-    return any(c.get("action") == "lookup" and (c.get("args") or {}).get("entity") == entity_id
-               for c in jsonl.read(ws.calls_file))
+    """그 개체를 인자로 한 `lookup` 호출 기록이 있는가.
+
+    연결 장치가 개체의 종류 때문에 아무 것도 하지 않은 조회는 세지 않는다. 종류를 적지 않은 옛 줄(`args.type` 없음)
+    가운데 결과 0건이고 밖으로 나가지 않았으며 그 개체의 종류가 `other`인 것이 그렇다(예전에는 `other`를 찾지 않았다).
+    """
+    ent = notes_store.get_entity(ws, entity_id) or {}
+    for c in jsonl.read(ws.calls_file):
+        args = c.get("args") or {}
+        if c.get("action") != "lookup" or args.get("entity") != entity_id:
+            continue
+        if ("type" not in args and ent.get("type") == "other" and c.get("ok") and not c.get("results")
+                and not c.get("external")):
+            continue
+        return True
+    return False
 
 
 def _names(ws: Workspace, ent: dict[str, Any]) -> dict[str, list[str]]:
@@ -387,6 +399,9 @@ def lookup_entity(ws: Workspace, entity_id: str, *, level: str, mode: str, confi
         raise ValueError(f"없는 개체다: {entity_id}")
     out: dict[str, Any] = {"entity": entity_id, "status": "none", "call_ids": []}
     for conn in [c for c in registered() if cbase.can_lookup(c)]:
+        types = getattr(conn, "lookup_types", None)
+        if types is not None and ent["type"] not in types:
+            continue                                # 이 종류는 찾지 않는 장치다. 조회한 것으로 남기지 않는다
         external = False
         started = time.monotonic()
         try:
@@ -406,7 +421,7 @@ def lookup_entity(ws: Workspace, entity_id: str, *, level: str, mode: str, confi
             cands, ok, err = [], False, str(e)[:300]
         call_id = log_call(ws, {
             "action": "lookup", "purpose": None, "signature": _sig(entity_id, conn.name),
-            "args": {"entity": entity_id, "connector": conn.name}, "hits": [],
+            "args": {"entity": entity_id, "connector": conn.name, "type": ent["type"]}, "hits": [],
             "results": [dataclasses.asdict(c) for c in cands or []], "read": None, "follow": None,
             "external": external, "query_label": labels.PUBLIC,
             "approved": ("user" if approved else "auto") if external else "n/a",
@@ -443,6 +458,8 @@ def apply_candidates(ws: Workspace, entity_id: str, cands: list[Any], call_id: s
         return {"status": "confirmed", "code": {c.key: c.value}}
     if exact:
         from ..loop import permissions   # noqa: PLC0415 - 대기열 쓰기는 permissions 하나다
+        # 같은 이름이 여럿이면 종목 코드가 하나뿐이어도 확정하지 않고 묻는다. 종목 코드가 있는 후보를 앞에 둔다
+        exact = sorted(exact, key=lambda c: not (c.extra or {}).get("stock_code"))
         detail = {"entity": entity_id,
                   "candidates": [{"key": c.key, "value": c.value, "name": c.name, "extra": dict(c.extra),
                                   "call_id": call_id} for c in exact]}
@@ -454,8 +471,14 @@ def apply_candidates(ws: Workspace, entity_id: str, cands: list[Any], call_id: s
 
 def confirm(ws: Workspace, entity_id: str, key: str, value: str, label: str, *, extra: dict[str, str] | None = None,
             run_id: str | None = None) -> dict[str, Any]:
-    """확정: `codes`에 넣고 같은 키의 나머지 후보는 `rejected`. 함께 온 식별자(종목 코드 등)도 같은 표시로 넣는다."""
+    """확정: `codes`에 넣고 같은 키의 나머지 후보는 `rejected`. 함께 온 식별자(종목 코드 등)도 같은 표시로 넣는다.
+
+    종류를 모르던 개체(`other`)는 후보를 낸 장치의 종류(`company`)로 정한다. 후보에 없는 값의 확정은 종류를 바꾸지 않는다.
+    """
     ent = notes_store.add_code(ws, entity_id, key, value, label, run_id=run_id)
+    if ent["type"] == "other" and any(c["key"] == key and c["value"] == value and c.get("call_id")
+                                      for c in ent.get("code_candidates") or []):
+        ent = notes_store.update_entity(ws, entity_id, type="company", run_id=run_id)
     for k, v in (extra or {}).items():
         if v and k not in ent["codes"]:
             ent = notes_store.add_code(ws, entity_id, k, v, label, run_id=run_id)

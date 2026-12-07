@@ -554,6 +554,8 @@ def _absence(ws: Workspace, req: Any, refs: Refs, ctx: Ctx, recheck: bool) -> Pa
     if len(revs) > 1:
         return Failed(RejectReason.MIN_SEARCH_UNMET, f"근거 탐색의 문서 묶음이 서로 다르다({', '.join(sorted(map(str, revs)))})")
     rev = next(iter(revs), None)
+    if absence.empty_corpus(rev):
+        return Failed(RejectReason.MIN_SEARCH_UNMET, "문서가 없는 워크스페이스에서는 부재를 적지 않는다")
     if not recheck and revs and rev != catalog.corpus_rev(ws):
         return Failed(RejectReason.MIN_SEARCH_UNMET,
                       f"탐색 뒤 문서가 바뀌었다(탐색 {rev}, 지금 {catalog.corpus_rev(ws)}). 지금 문서로 다시 찾아야 한다")

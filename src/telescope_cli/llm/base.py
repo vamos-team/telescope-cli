@@ -47,6 +47,9 @@ def make(alias: str, config: Config, **kwargs: Any) -> LLM:
     if conf.adapter == "command":
         from .command import CommandAdapter
         return CommandAdapter(alias, conf, **kwargs)
+    if conf.adapter == "claude":
+        from .claude_code import ClaudeCodeAdapter
+        return ClaudeCodeAdapter(alias, conf, **kwargs)
     raise ValueError(f"모르는 어댑터다: {conf.adapter!r}")   # pragma: no cover - 설정 검증이 먼저 막는다
 
 

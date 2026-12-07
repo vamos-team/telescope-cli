@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import jsonl
-from ..config import Config, ConfigError, ModelAlias, config_path, load_config, parse_config, save_config
+from ..config import Config, ConfigError, ModelAlias, config_path, load_config, parse_config, read_key, save_config
 from ..workspace import ROLES, Workspace, WorkspaceError, create_workspace
 
 NODE_STATUSES = ("open", "answered", "not_found", "hold", "limit")
@@ -521,8 +521,14 @@ def model_check(ws: Workspace, config: Config | None = None) -> list[str]:
         if s.mode == "local" and a != s.internal_model:
             continue                    # local에서는 internal_model만 부른다
         conf = config.models[a]
-        if conf.adapter == "openai" and conf.api_key_env and not os.environ.get(conf.api_key_env):
+        if conf.adapter == "openai" and conf.api_key_env and not read_key(conf.api_key_env):
             out.append(f"별칭 {a}의 키 환경 변수 {conf.api_key_env}가 비었다. export {conf.api_key_env}=<키> 를 한 뒤 다시 연다")
+        if conf.adapter == "claude":
+            from ..llm import claude_code
+            if not claude_code.available():
+                out.append(f"별칭 {a}는 Claude Code를 쓰는데 claude 명령을 찾지 못했다. Claude Code를 설치한 뒤 다시 연다")
+            elif claude_code.logged_in() is False:
+                out.append(f"별칭 {a}: {claude_code.LOGIN_HINT}")
         if conf.adapter == "command" and conf.command:
             exe = conf.command[0]
             if not (shutil.which(exe) or Path(exe).exists()):
@@ -569,7 +575,7 @@ def connector_check(ws: Workspace | None, config: Config | None = None) -> list[
         for conn in registered():
             for name in conn.missing_keys():
                 out.append(f"연결 장치 {conn.name}의 키 환경 변수 {name}가 비었다. 이 장치로는 밖에서 찾지 않는다. "
-                           f"export {name}=<키> 를 한 뒤 다시 연다")
+                           f"/key (터미널에서는 tele key {name}) 로 한 번 넣으면 키체인에 저장된다")
     return out
 
 
@@ -723,15 +729,17 @@ def export(ws: Workspace, format: str = "md", public_only: bool = False, report_
     """
     import json
     from ..report import render
-    if format not in ("md", "json"):
-        raise ValueError(f"--format은 md 또는 json이다: {format!r}")
+    if format not in ("md", "json", "html"):
+        raise ValueError(f"--format은 md, json, html 가운데 하나다: {format!r}")
     rep = load_report(ws, report_id)
     if rep is None:
         raise ValueError("내보낼 보고가 없다. tele report를 먼저 한다")
     rep, stale = recheck(ws, rep)
     removed = None
-    if format == "md":
-        text = render.render_markdown(rep, public_only=public_only)
+    from ..report.html import render_html
+    to_file = {"md": render.render_markdown, "html": render_html}      # 파일로 쓰는 모양
+    if format in to_file:
+        text = to_file[format](rep, public_only=public_only)
     else:
         if public_only:
             rep, removed = render.public_filter(rep)
@@ -740,8 +748,8 @@ def export(ws: Workspace, format: str = "md", public_only: bool = False, report_
     path = None
     if out is not None:
         path = Path(out)
-    elif format == "md" and not public_only:
-        path = ws.reports_dir / f"{rep['report_id']}.md"
+    elif format in to_file and not public_only:
+        path = ws.reports_dir / f"{rep['report_id']}.{format}"
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -797,8 +805,27 @@ def env_name_ok(name: str) -> bool:
 
 
 def env_is_set(name: str) -> bool:
+    """그 이름의 키를 읽을 수 있는가(환경 변수, 비었으면 키체인)."""
+    return bool(name) and bool(read_key(name))
+
+
+def store_key(env_name: str, value: str) -> None:
+    """키 값을 키체인에 둔다. 값은 설정 파일, 기록, 오류 글에 남기지 않는다.
+
+    이름이 규칙에 맞지 않거나 값이 비면 ValueError, 키체인을 쓸 수 없거나 저장에 실패하면 RuntimeError다."""
+    from .. import keystore
+    keystore.set(env_name, value)
+
+
+def key_source(env_name: str) -> str | None:
+    """키를 어디서 읽게 되는가: `env`(환경 변수), `keychain`(키체인), 없으면 None."""
     import os
-    return bool(name) and bool(os.environ.get(name))
+    from .. import keystore
+    if not env_name:
+        return None
+    if (os.environ.get(env_name) or "").strip():
+        return "env"
+    return "keychain" if keystore.get(env_name) else None
 
 
 def setup(*, provider: str, base_url: str | None = None, model: str | None = None, command: list[str] | None = None,
@@ -825,9 +852,78 @@ def setup(*, provider: str, base_url: str | None = None, model: str | None = Non
     return {"config": out["config"], "alias": alias, "external": external, "missing_env": missing}
 
 
+CLAUDE_ALIAS = "claude"
+CLAUDE_MODEL = "sonnet"
+DEFAULT_DART_KEY_ENV = "TELE_DART_KEY"
+
+
+def _usable(config: Config, alias: str) -> bool:
+    """그 별칭을 키 입력 없이 지금 부를 수 있는가(네트워크 없이 보는 범위)."""
+    conf = config.models.get(alias)
+    if conf is None:
+        return False
+    if conf.adapter == "openai":
+        return not conf.api_key_env or bool(read_key(conf.api_key_env))
+    if conf.adapter == "claude":
+        from ..llm import claude_code
+        return claude_code.available()
+    return True
+
+
+def autoconnect(ws: Workspace | None = None, *, path: Path | None = None) -> dict[str, Any]:
+    """설치된 Claude Code를 찾아 모델로 잇는다. 키를 묻지 않는다.
+
+    - 등록된 모델이 없거나, 워크스페이스가 쓰는 외부 별칭을 지금 부를 수 없으면(키 없음) `claude` 별칭을 사용자 설정에
+      더한다. 워크스페이스가 있으면 그 `model`을 `claude`로 바꾸고 외부 전송 역할 지정을 지운다(`internal_model`은 둔다).
+    - DART 연결 장치의 키 변수 이름이 설정에 없으면 기본 이름을 적는다(값은 적지 않는다).
+    돌려주는 것: `added`(별칭을 더했는가), `switched`(워크스페이스 모델을 바꿨는가), `logged_in`(True/False/None),
+    `available`(claude 명령이 있는가)."""
+    from ..llm import claude_code
+    out: dict[str, Any] = {"added": False, "switched": False, "logged_in": None,
+                           "available": claude_code.available()}
+    path = path or config_path()
+    config = load_config(path)
+    data = config.model_dump(exclude_none=True)
+    changed = False
+    if not (data.get("connectors") or {}).get("dart"):
+        data.setdefault("connectors", {})["dart"] = {"api_key_env": DEFAULT_DART_KEY_ENV}
+        changed = True
+    used = sorted(ws.settings.aliases()) if ws is not None else sorted(config.models)
+    broken = (not config.models) or any(a != (ws.settings.internal_model if ws is not None else None)
+                                        and not _usable(config, a) for a in used)
+    if out["available"] and broken:
+        if CLAUDE_ALIAS not in config.models:
+            data["models"][CLAUDE_ALIAS] = {"adapter": "claude", "model": CLAUDE_MODEL, "external": True,
+                                            "api_key_env": "", "max_input_tokens": 60000}
+            out["added"] = changed = True
+        if ws is not None and ws.settings.model != CLAUDE_ALIAS and ws.settings.allow_external:
+            s = ws.settings
+            roles = {r: a for r, a in (s.roles or {}).items()
+                     if a in config.models and not config.models[a].external}
+            ws.save_settings(s.model_copy(update={"model": CLAUDE_ALIAS, "roles": roles}))
+            out["switched"] = True
+    if changed:
+        save_config(parse_config(data, source="Claude Code 연결"), path)
+    final = load_config(path)
+    uses_claude = (ws is not None and any(final.models.get(a) and final.models[a].adapter == "claude"
+                                          for a in ws.settings.aliases())) or \
+                  (ws is None and CLAUDE_ALIAS in final.models)
+    if out["available"] and uses_claude:
+        out["logged_in"] = claude_code.logged_in()
+    return out
+
+
+def dart_key_env(config: Config | None = None) -> str:
+    """DART 키를 읽는 환경 변수(키체인 항목)의 이름."""
+    config = config if config is not None else load_config()
+    c = (config.model_dump(exclude_none=True).get("connectors") or {}).get("dart") or {}
+    return c.get("api_key_env") or DEFAULT_DART_KEY_ENV
+
+
 def key_shape_hint(env_name: str) -> str | None:
     """키 값의 모양만 본다(앞뒤 공백, 끝의 `$`·따옴표). 값은 내보내지 않고 길이와 붙은 글자의 종류만 말한다."""
     import os
+    # 모양은 환경 변수의 값만 본다. 키체인의 값은 넣을 때 앞뒤 공백을 지운다.
     v = os.environ.get(env_name or "") or ""
     if not v:
         return None

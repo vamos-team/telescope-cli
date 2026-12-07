@@ -114,3 +114,44 @@ def test_nothing_written_after_run_end(tmp_path):
     assert [s["type"] for s in runlog.events(env.ws, talk, "step")] == ["interpret", "interpret"]
     st2 = session.status(env.ws, env.config)
     assert st2["run_id"] == new and st2["usage"]["model_calls"] == calls
+
+
+# ---------------------------------------------------------------- Claude Code 자동 연결
+
+
+def test_autoconnect_adds_claude_and_switches_workspace(tmp_path, monkeypatch):
+    from telescope_cli.config import load_config, save_config
+    from telescope_cli.llm import claude_code
+    from telescope_cli.ops import session as s
+    env = loop_env(tmp_path)
+    data = env.config.model_dump(exclude_none=True)
+    for conf in data["models"].values():                 # 쓰는 별칭을 키 없는 외부 API로 만든다
+        conf.update(adapter="openai", base_url="https://api.example.test/v1", model="m", api_key_env="TELE_X_KEY",
+                    external=True)
+        conf.pop("command", None)
+    from telescope_cli.config import parse_config
+    save_config(parse_config(data, source="t"))
+    monkeypatch.delenv("TELE_X_KEY", raising=False)
+    monkeypatch.setattr(claude_code, "available", lambda: True)
+    monkeypatch.setattr(claude_code, "logged_in", lambda: False)
+    out = s.autoconnect(env.ws)
+    assert out["added"] and out["switched"] and out["logged_in"] is False
+    conf = load_config().models["claude"]
+    assert conf.adapter == "claude" and conf.external and conf.model == "sonnet"
+    from telescope_cli.workspace import Workspace
+    assert s.open_workspace(env.ws.root).settings.model == "claude"
+    again = s.autoconnect(s.open_workspace(env.ws.root))    # 두 번째에는 바꿀 것이 없다
+    assert not again["added"] and not again["switched"]
+
+
+def test_autoconnect_leaves_working_setup_alone(tmp_path, monkeypatch):
+    from telescope_cli.llm import claude_code
+    from telescope_cli.ops import session as s
+    from telescope_cli.config import load_config, save_config
+    env = loop_env(tmp_path)
+    save_config(env.config)
+    monkeypatch.setattr(claude_code, "available", lambda: True)
+    before = env.ws.settings.model
+    out = s.autoconnect(env.ws)
+    assert not out["added"] and not out["switched"]
+    assert "claude" not in load_config().models and env.ws.settings.model == before

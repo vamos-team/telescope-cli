@@ -195,5 +195,5 @@ def test_missing_search_keys_hide_web_options_and_are_reported(tmp_path, naver, 
     assert not cbase.by_name("web").can_find(None, None)
     assert not [o for o in policy.options(env.ws, n, "collect") if o.action == "find_source"]
     lines = session.connector_check(env.ws)
-    assert any(f"export {SECRET_ENV}=<키>" in x and "web" in x for x in lines)
+    assert any(f"tele key {SECRET_ENV}" in x and "web" in x for x in lines)
     assert not any(FAKE_ID in x or FAKE_SECRET in x for x in lines)

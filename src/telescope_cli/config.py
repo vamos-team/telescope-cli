@@ -1,7 +1,7 @@
 """사용자 설정(~/.config/telescope-cli/config.toml).
 
-키 자체는 어디에도 저장하지 않는다. 설정에는 키가 든 환경 변수의 이름만 적고,
-값은 `read_key`로 부를 때마다 환경 변수에서 읽는다.
+키 자체는 설정 파일에 저장하지 않는다. 설정에는 키가 든 환경 변수의 이름만 적고,
+값은 `read_key`로 부를 때마다 환경 변수에서, 비었으면 키체인(`keystore`)에서 읽는다.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _check_env_name(value: str) -> str:
 class ModelAlias(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    adapter: Literal["openai", "command"]
+    adapter: Literal["openai", "command", "claude"]
     base_url: str | None = None
     model: str | None = None
     command: list[str] | None = None
@@ -69,6 +69,12 @@ class ModelAlias(BaseModel):
             missing = [f for f in ("base_url", "model") if not getattr(self, f)]
             if missing:
                 raise ValueError(f"adapter = \"openai\"에는 {', '.join(missing)}가 필요하다")
+        elif self.adapter == "claude":
+            # 로그인된 Claude Code CLI를 부른다. 키와 주소는 쓰지 않고, 자료는 밖으로 나간다.
+            if not self.model:
+                raise ValueError("adapter = \"claude\"에는 model이 필요하다(예: \"sonnet\")")
+            if not self.external:
+                raise ValueError("adapter = \"claude\"는 자료가 밖으로 나가므로 external = true여야 한다")
         else:
             if not self.command:
                 raise ValueError("adapter = \"command\"에는 command가 필요하다")
@@ -160,13 +166,16 @@ def save_config(config: Config, path: Path | None = None) -> Path:
 
 
 def read_key(env_name: str) -> str | None:
-    """부를 때마다 환경 변수에서 읽는다. 값을 어디에도 남기지 않는다."""
+    """부를 때마다 환경 변수에서 읽고, 비었으면 키체인에서 읽는다. 값을 파일이나 기록에 남기지 않는다."""
     if not env_name:
         return None
     value = os.environ.get(env_name)
     # 붙여 넣을 때 딸려 온 앞뒤 공백과 줄바꿈은 키가 아니다(HTTP 머리에 들어가면 인증이 실패한다).
     value = value.strip() if value else value
-    return value or None
+    if value:
+        return value
+    from . import keystore
+    return keystore.get(env_name)
 
 
 # ---------------------------------------------------------------- 자료 경로(T14)

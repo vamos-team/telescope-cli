@@ -14,6 +14,7 @@ from .. import jsonl, labels
 from ..agenda import close, store as agenda_store
 from ..agenda.schema import NodeKind
 from ..ledger import absence
+from ..search import catalog
 from ..ledger import store as ledger_store
 from ..ledger.schema import ClaimKind, claim_id
 from ..workspace import Workspace
@@ -409,6 +410,8 @@ def _pre_absence(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Act
         return f"{node.kind} 마디는 부재로 닫지 않는다"
     if not absence.find_calls(absence_calls(ws, node), node.node_id):
         return "이 마디의 탐색(purpose find)이 하나도 없다"
+    if absence.empty_corpus(catalog.corpus_rev(ws)):
+        return "문서가 없는 워크스페이스에서는 부재를 적지 않는다"
     if (args is None or args["kind"] == "not_found") and NodeKind(node.kind) != NodeKind.MATCH and found_facts(ws, node):
         # 읽기에서 고른 사실(이 마디에 적혔거나, 다른 마디에 이미 있어 이 마디에 붙은 것)이 있으면 찾은 것이다.
         # 대응 마디는 왼쪽 사실이 있어도 상대를 찾지 못할 수 있어 막지 않는다

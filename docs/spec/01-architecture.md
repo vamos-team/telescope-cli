@@ -29,6 +29,7 @@ telescope-cli/
 │   ├── jsonl.py                 # 추가 전용 쓰기(줄 단위 잠금), 접기(같은 식별자의 마지막 줄)
 │   ├── labels.py                # 공개·내부 표시와 물려받기 규칙, 전송 모드별 입력 글의 표시. 순수 함수
 │   ├── runlog.py                # 실행 기록 쓰기
+│   ├── keystore.py              # 키 값을 키체인에 두고 읽기(환경 변수가 비었을 때)
 │   ├── bounds_vocab.yaml        # 기준치 계정(세전이익, 매출, 자본, 자산)의 동의어. 닫힌 목록. 산업·회사 이름 없음
 │   ├── ingest/
 │   │   ├── shape.py             # 공통 모양(문서, 구역, 문장 단위, 표) 읽기 함수
@@ -75,6 +76,7 @@ telescope-cli/
 │   │   ├── gate.py              # 전송 관문: 전송 모드에 따른 별칭 정하기, 표시, 외부 전송 허용, 입력 상한 검사
 │   │   ├── openai_compat.py     # OpenAI 호환 HTTP 어댑터
 │   │   ├── command.py           # 외부 명령 어댑터(표준 입력 → 표준 출력)
+│   │   ├── claude_code.py       # 설치된 Claude Code 어댑터(`claude -p`, 도구 없음, 키 없음)
 │   │   └── json_repair.py       # JSON 출력 보정
 │   ├── steps/
 │   │   ├── base.py              # StepSpec, run_step(관문 → 호출 → 보정 → 검사 → 한 번 재시도)
@@ -99,7 +101,8 @@ telescope-cli/
 │   ├── report/
 │   │   ├── build.py             # 아젠다 나무 순서로 보고 조립, 집계
 │   │   ├── check.py             # 문장과 주장의 대조
-│   │   └── render.py            # 터미널, JSON, Markdown
+│   │   ├── render.py            # 터미널, JSON, Markdown
+│   │   └── html.py              # 결과 화면(HTML 한 파일: 핵심 숫자, 답, 관계망, 경계)
 │   └── tui/
 │       ├── app.py
 │       ├── panes.py
@@ -643,7 +646,8 @@ R = ( Σ 경계 마디의 E_bound + Σ 해소 안 된 불일치의 |차이| ) / 
 | 멈춤 기준을 보고 바꾼다 | `tele bound [show]`, `tele bound entity <개체>`, `tele bound base <주장>`, `tele bound set <이름>=<값> …`, `tele bound off [--node A]`, `tele bound whatif <이름>=<값> …` | 판단 주체, 기준치(인용과 발행일), M·PM·CT와 출처, R 또는 판정 불가 이유, 마디별 노출·신호·라운드·사유. `entity`, `base`, `set`, `off`는 모두 `tele.toml`의 `[bounds]`(`decision_entity`, `base_claim`, 비율, `enabled`)를 고치고 `user_op`으로 남긴다. `bound` 사건(`cause: user`)은 위 "중요성 기준선"대로 걸음 경계나 다음 실행에서 쓰고, 기준치가 작아지면 `rebase`가 돈다. `off`는 크기 규칙만 끄고 구조 규칙과 횟수 상한은 그대로다. `off --node A`는 `tele.toml`을 고치지 않고 그 마디에 `bound_override`(`reason: user_off`)를 적는다. `whatif`는 기록하지 않고 다시 열릴 마디 수와 R을 보인다 |
 | 멈추고 이어 간다 | `tele stop`, `tele run [--node] [--steps N] [--revisit]`, `tele status` | 현재 전송 모드, 멈춘 이유, 마디 상태별 수, 한도 사용량, 대기 중 승인. `internal_model`이 없는데 `internal` 문서가 있으면 "내부 자료는 읽지 않는다"는 경고 한 줄 |
 | 승인한다 | `tele pending`, `tele approve <요청\|--all> [--pick <후보>]`, `tele deny <요청>` | 받을 자료의 제목과 출처, 나갈 검색어 원문, 식별자 후보. `--all`은 원문을 봐야 하는 검색어와 식별자 후보 고르기(`code`)를 건너뛴다(위 "행동"). `code` 요청은 `--pick`으로만 승인하고, `deny`는 후보를 모두 `rejected`로 적는다 |
-| 보고서로 내보낸다 | `tele report [--node]`, `tele export [--format md\|json] [--public-only]` | 보고 |
+| 보고서로 내보낸다 | `tele report [--node]`, `tele export [--format md\|json\|html] [--public-only]`, `tele view` | 보고. `view`는 결과 화면(HTML)을 만들어 브라우저로 연다 |
+| 키를 넣는다 | `tele key [이름] [--delete]` | 화면에 보이지 않게 받아 키체인에 둔다. 이름이 없으면 DART 키 |
 | 찾아본다 | `tele search`, `tele docs`, `tele show <위치>`, `tele notes`, `tele pack` | 위치 주변의 원문, 개체의 이웃 |
 | 대상의 식별자를 정한다 | `tele notes code <개체> [--lookup \| --pick <후보> \| --set <키>=<값>]` | 개체의 식별자와 후보(이름, 값, 찾은 조회). 고르거나 적은 식별자는 같은 개체 번호로 확정된다 |
 | 전송 모드를 바꾼다 | `tele switch [external\|local]` | 바뀐 모드, 이후 입력 글의 표시, 모델 호출이 가는 별칭. 인자가 없으면 현재 모드만 보인다. 바꿀 수 없으면 이유와 함께 실패한다 |

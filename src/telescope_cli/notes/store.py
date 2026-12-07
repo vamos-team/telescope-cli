@@ -164,14 +164,20 @@ def update_entity(ws: Workspace, entity_id: str, *, run_id: str | None = None, *
     """바뀐 값을 넣은 개체 전체를 같은 번호의 새 줄로 추가하고 새 줄을 돌려준다.
 
     고칠 수 있는 필드는 `EDITABLE`뿐이다. 이름, 종류, 표시나 모르는 필드를 바꾸려 하면 ValueError다.
+    다만 종류(`type`)는 `other`(종류를 모르고 만든 개체)에서 다른 종류로 한 번만 정할 수 있다.
     """
-    bad = sorted(set(changes) - EDITABLE)
+    bad = sorted(set(changes) - EDITABLE - {"type"})
     if bad:
         raise ValueError(f"개체에서 고칠 수 없는 필드다: {', '.join(bad)}")
     with notes_lock(ws):
         cur = get_entity(ws, entity_id)
         if cur is None:
             raise ValueError(f"없는 개체다: {entity_id}")
+        if "type" in changes and changes["type"] != cur["type"]:
+            if cur["type"] != EntityType.OTHER.value:
+                raise ValueError(f"개체의 종류는 other일 때만 정할 수 있다: {entity_id}는 {cur['type']}다")
+        elif "type" in changes:
+            changes = {k: v for k, v in changes.items() if k != "type"}
         return _write_update(ws, cur, changes, run_id)
 
 
