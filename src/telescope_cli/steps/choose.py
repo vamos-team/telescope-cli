@@ -91,7 +91,8 @@ SPEC = StepSpec(type="choose", role="investigate", schema=ChooseOut, check=_chec
 # ---------------------------------------------------------------- build
 
 
-def _target(b: Bundle, ws: Workspace, wv: WsView, target: tuple[str, str] | None) -> str | None:
+def _target(b: Bundle, ws: Workspace, wv: WsView, target: tuple[str, str] | None,
+            label: str = labels.PUBLIC) -> str | None:
     """대상의 카드를 자기 표시로 넣고 번호를 돌려준다."""
     if target is None:
         return None
@@ -114,7 +115,7 @@ def _target(b: Bundle, ws: Workspace, wv: WsView, target: tuple[str, str] | None
     if kind == "candidate":
         # 수집 후보(F). 제목과 날짜는 선택지 설명에 있다. 실제 식별자는 메시지에 넣지 않는다
         h = b.handles.issue("F", real)
-        b.add(f"[{h}] 수집 후보", labels.PUBLIC, handle=h)
+        b.add(f"[{h}] 수집 후보", label, handle=h, masked_text=f"[{h}] 수집 후보")
         return h
     return None
 
@@ -175,7 +176,7 @@ def build(ws: Workspace, node: Any, options: list[Any], *, wv: WsView | None = N
     node_calls = [c for c in jsonl.read(ws.calls_file) if c.get("node_id") == node.node_id]
     for i, opt in enumerate(options, 1):
         oh = b.handles.issue("O", f"option:{i}")
-        th = _target(b, ws, wv, opt.target)
+        th = _target(b, ws, wv, opt.target, opt.target_label)
         line = f"[{oh}] {opt.action}" + (f" | 대상 {th}" if th else "") + (f" | {opt.desc}" if opt.desc else "")
         if opt.blanks:
             line += f" | 빈칸: {', '.join(opt.blanks)}" + (f" ({'|'.join(opt.kinds)})" if opt.kinds else "")

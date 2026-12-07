@@ -33,6 +33,7 @@ from ..ledger.schema import Ctx, RejectReason
 from ..notes import resolve
 from ..report import build as report_build
 from ..report import check as report_check
+from ..search import catalog
 from ..search.tokenize import nouns
 from ..steps import choose as choose_step
 from ..steps import estimate as estimate_step
@@ -58,6 +59,7 @@ TRANSITIONS = frozenset({
     ("intake", "recall"), ("recall", "agenda"), ("recall", "done"), ("agenda", "review"), ("review", "investigate"),
     ("investigate", "synthesize"), ("investigate", "paused"), ("synthesize", "done"), ("paused", "investigate"),
     ("done", "intake"),
+    ("investigate", "investigate"),     # 1단계 끝(`pass1_done`). 단계 값은 그대로다(01)
 })
 PAUSE_REASONS = ("waiting_user", "user_stop")
 WARN_INTERNAL = "내부 자료는 읽지 않는다(internal_model이 없다)"
@@ -217,6 +219,8 @@ class Machine:
         self.run_idle = 0
         self.relations_rejected = 0
         self.last_note: dict[str, Any] = {}
+        #: 끝난 실행을 보고만 다시 할 때(`tele report`) 그 조사 실행. 보고의 집계와 확장 후보는 그 실행에서도 읽는다
+        self.report_basis: str | None = None
         self.revisited: set[str] = set()
         for r in runlog.events(ws, run.run_id, "revisit"):
             self.revisited.update(r.get("node_ids") or [])
@@ -694,13 +698,21 @@ class Machine:
             except (registry.ActionArgError, registry.UnknownAction):
                 permissions.set_status(ws, req["req_id"], "failed")
                 continue
+            if ar.call is not None and isinstance(d.get("signature"), str):
+                # 대기에 올린 선택지의 서명으로 남긴다. 나갈 인자는 올릴 때 다듬어져(대상 이름 더하기) 서명이 달라지므로,
+                # 실행한 인자의 서명만 남기면 같은 선택지가 실행되지 않은 것으로 보여 같은 승인 요청이 되풀이된다
+                ar.call = dict(ar.call, signature=d["signature"])
             call_id = registry.log_call(ws, ar.call) if ar.call is not None else None
             ok = ar.call is not None and bool(ar.call.get("ok"))
             permissions.set_status(ws, req["req_id"], "done" if ok else "failed", call_id=call_id)
             extra = {"fetched": int((ar.data or {}).get("fetched") or 0)} if action == "fetch" else {}
             self.run.action(None, action, call_id, ar.skipped, req_id=req["req_id"], **extra)
-            if node.status == Status.HOLD and node.status_reason == "pending":
-                permissions.reopen(ws, node.node_id)
+            for nid in [node.node_id, *((d.get("nodes") or []))]:
+                cur = agenda_store.get(ws, nid)
+                if cur is not None and cur.status == Status.HOLD and cur.status_reason == "pending":
+                    permissions.reopen(ws, nid)
+            if extra.get("fetched"):
+                self.reset_idle()
             self.node_event(before)
             self.io.say(f"[{self.mode}] {node.node_id} 승인된 {action}: {'완료' if ok else '실패'}")
             done.append(req["req_id"])
@@ -817,8 +829,11 @@ class Machine:
             step_id = self.next_step_id()
             picked = policy.Option("record_absence", {"kind": "not_found", "refs": []}, label=node.label,
                                    target_label=node.label, node_id=node.node_id, step_label=node.label)
+            # 모델을 부르지 않은 고르기다. 무엇을 코드가 골랐는지 출력 칸에 남긴다(빈 출력의 ok로 보이지 않게)
             out.steps.append({**aborted_record(step_id, node.node_id, self.mode), "type": "choose",
-                              "outcome": "ok", "fail_reason": None, "label": node.label})
+                              "outcome": "ok", "fail_reason": None, "label": node.label,
+                              "output": {"by": "code", "action": "record_absence", "kind": "not_found",
+                                         "reason": "idle_node"}})
             ar, _ = self.act(node, picked, step_id, out)
             self.finish(node, out, before, added=None, new_keys=None, failed=False, picked=picked, ar=ar)
             return
@@ -1054,6 +1069,8 @@ class Machine:
             except (ValueError, KeyError, StopIteration):
                 continue
             missing = [a for a in attrs_step.ASKABLE if found.values.get(a) == "unknown"]
+            if loc.kind == "number" and quantity.time_token(self.ws, loc):
+                missing = [a for a in missing if a != "unit"]     # 기간·차례의 수에는 단위를 묻지 않는다
             if missing:
                 groups.setdefault(attrs_step.group_key(req["loc"]), []).append((i, missing))
         for key, members in groups.items():
@@ -1078,6 +1095,9 @@ class Machine:
                     value, where = got[name]
                     if name == "unit":
                         u, sc, cur = value
+                        if quantity.unit_allowed(self.ws, req["loc"], where, (u, sc)) is not None:
+                            # 무리에 나눠 쓰는 답이라도 이 수에 맞지 않으면(기간 낱말 앞의 수, 다른 수의 단위) 받지 않는다
+                            continue
                         num.update(unit=u, scale=sc)
                         src["unit"] = where
                         if cur is not None:
@@ -1206,9 +1226,18 @@ class Machine:
         added_claims: list[dict[str, Any]] = []
         pend_after: list[dict[str, Any]] = []
         rejected = 0
+        reused: list[str] = []
+        attached_now: list[str] = []
         for req, ctx in out.claims:
             ctx = ctx.model_copy(update={"call_id": call_id})
-            if self._reuse_existing(req, ctx):
+            got = self._reuse_existing(req, ctx)
+            if got:
+                if isinstance(got, tuple):
+                    # 같은 위치의 사실이 이미 있다: 다시 적지 않고 이 마디에 붙인다. 실행 기록에 갈음한 번호를 남긴다
+                    cid, newly = got
+                    reused.append(cid)
+                    if newly:
+                        attached_now.append(cid)
                 continue
             try:
                 r = ledger_store.append(ws, req, ctx)
@@ -1232,12 +1261,21 @@ class Machine:
                                      detail=str(d[3])[:200] if len(d) > 3 else "")
             rejected += 1
         nk = bounds.new_keys(known, added_claims)
+        if attached_now:
+            # 이 마디에 새로 붙은 사실은 이 마디의 새 근거다(장부의 새 주장은 아니다)
+            nk = set(nk) | {f"attach:{node.node_id}:{c}" for c in attached_now}
         before_rej = self.relations_rejected
         added_rels = self._write_relations(out)
         rejected += self.relations_rejected - before_rej
         if added_rels:
             nk = set(nk) | {f"rel:{x}" for x in added_rels}
-        self.run_idle = 0 if nk else self.run_idle + 1
+        # 승인 대기로 미룬 걸음은 새 정보가 없던 걸음으로 세지 않는다. 문서를 새로 적재한 걸음은 새 정보다
+        deferred = ar is not None and ar.pending is not None
+        loaded = ar is not None and not ar.skipped and bool(((ar.data or {}).get("load") or {}).get("created"))
+        if not deferred:
+            self.run_idle = 0 if (nk or loaded) else self.run_idle + 1
+        if loaded:
+            self.reset_idle(skip=node.node_id)
         # 3. 아젠다(행동의 마디 요청, 계수기, 닫기, 멈춤)
         pend_reqs: list[dict[str, Any]] = []
         if ar is not None and not ar.skipped:
@@ -1289,7 +1327,7 @@ class Machine:
         cur = agenda_store.get(ws, node.node_id)
         c = cur.counters
         steps = c.steps + 1
-        idle = 0 if nk else c.idle + 1
+        idle = c.idle if deferred else (0 if (nk or loaded) else c.idle + 1)
         fails = c.failures + 1 if failed else 0
         cur = agenda_store.update(ws, node.node_id, counters={"steps": steps, "idle": idle, "failures": fails})
         reasons: dict[str, str] = {}
@@ -1332,7 +1370,8 @@ class Machine:
             extra = {"fetched": out.action["fetched"]} if "fetched" in out.action else {}
             self.run.action(step_id, out.action["name"], call_id, out.action["skipped"], **extra)
         if out.claims or out.drops:
-            self.run.claims(step_id, [x["claim_id"] for x in added_claims], rejected)
+            self.run.claims(step_id, [x["claim_id"] for x in added_claims], rejected,
+                            **({"reused": list(dict.fromkeys(reused))} if reused else {}))
         for cut in out.cuts:
             cut = dict(cut)
             self.run.cut(cut.pop("rule"), step_id=step_id, **cut)
@@ -1340,8 +1379,13 @@ class Machine:
             reasons.setdefault(node.node_id, f"fixed_point:{int(getattr(node, 'round', 0) or 0) + 1}")
         self.node_event(before, reasons=reasons)
         masked = self._masked(out.steps[0]) if out.steps else ""
+        failed_note = ""
+        if (picked is not None and picked.action in ("find_source", "fetch") and ar is not None
+                and ar.call is not None and not ar.call.get("ok") and ar.call.get("error")):
+            # 밖에서 찾기·받기의 실패는 사용자 화면에 이유를 보인다(오류 글에는 키가 없다). 모델 묶음에는 넣지 않는다
+            failed_note = f" | 실패: {str(ar.call['error'])[:200]}"
         self.io.say(f"[{self.mode}] {node.node_id} {picked.action if picked else '-'}: 주장 +{len(added_claims)}, "
-                    f"탈락 {rejected}{masked}")
+                    f"탈락 {rejected}{masked}{failed_note}")
 
     def _write_relations(self, out: _Pending) -> list[str]:
         """관계 요청을 검사해 쓴다. 새 이름의 개체는 관계가 검사를 통과할 때만 만든다(표시: 걸음 묶음과 이름의 표시)."""
@@ -1365,11 +1409,12 @@ class Machine:
                 self.relations_rejected += 1     # 미정: T12 — 관계 탈락은 장부의 rejected가 아니라 수만 센다
         return written
 
-    def _reuse_existing(self, req: dict[str, Any], ctx: Any) -> bool:
+    def _reuse_existing(self, req: dict[str, Any], ctx: Any) -> bool | tuple[str, bool]:
         """이미 장부에 있는 것을 다시 적지 않는다. 같은 마디의 같은 계산(산식, 입력, 기준 검사)과, 같은 위치의
         현재 판 사실이다. 사실이 다른 마디의 것이면 이 마디의 `attached`에 더해 닫는 주장으로 세게 한다
         (문구는 위치에서 코드가 자르므로 위치가 같으면 인용도 같다).
-        대상(`subject`)이 다른 사실, 정정으로 대체하는 요청, 재검토·기각 표시가 붙은 사실은 갈음하지 않는다."""
+        대상(`subject`)이 다른 사실, 정정으로 대체하는 요청, 재검토·기각 표시가 붙은 사실은 갈음하지 않는다.
+        사실을 갈음했으면 (갈음한 주장 번호, 이 마디에 새로 붙였는가)를 돌려준다."""
         if req.get("kind") == "calc" and not req.get("supersedes") and ctx.node_id:
             # 같은 마디에 산식, 입력, 기준 검사가 같은 현재 판 계산이 있으면 다시 적지 않는다(결과도 같다)
             view = ledger_store.view(self.ws)
@@ -1399,11 +1444,13 @@ class Machine:
             st = view.marks_of(c["claim_id"])
             if st.review_needed or st.rejected:
                 continue
+            newly = False
             if c.get("node_id") != ctx.node_id:
                 n = agenda_store.get(self.ws, ctx.node_id)
                 if n is not None and c["claim_id"] not in (n.attached or []):
                     agenda_store.update(self.ws, ctx.node_id, attached=[*(n.attached or []), c["claim_id"]])
-            return True
+                    newly = True
+            return c["claim_id"], newly
         return False
 
     def _after_append(self, node: Any, r: Any, later: list[dict[str, Any]]) -> None:
@@ -1442,11 +1489,27 @@ class Machine:
             return False
         return baseline_mod.relative_to_base(calc.get("expr") or "", calc.get("inputs") or {}, bl.base)
 
+    def reset_idle(self, skip: str | None = None) -> list[str]:
+        """새 문서가 적재되면 뿌리 나무의 열린 마디의 `idle`을 0으로 둔다(새 문서를 찾고 읽기 전에 부재로 닫지
+        않게). 바꾼 마디의 번호."""
+        tree = agenda_store.load(self.ws)
+        if self.root not in tree:
+            return []
+        out = []
+        for n in [tree.need(self.root), *tree.descendants(self.root)]:
+            if n.node_id != skip and n.status == Status.OPEN and n.counters.idle:
+                agenda_store.update(self.ws, n.node_id, counters={**n.counters.model_dump(), "idle": 0})
+                out.append(n.node_id)
+        return out
+
     def absence_due(self, node: Any) -> bool:
-        """부재 기록을 아직 해 보지 않았고 해 볼 수 있는 마디인가."""
+        """부재 기록을 지금 문서 묶음에서 아직 해 보지 않았고 해 볼 수 있는 마디인가. 해 볼 수 있으려면 지금 문서
+        묶음에서 돈 탐색이 있어야 한다(`record_absence`의 전제 조건)."""
         from ..actions import record as record_actions
+        rev = catalog.corpus_rev(self.ws)
         for c in jsonl.read(self.ws.calls_file):
-            if c.get("node_id") == node.node_id and c.get("action") == "record_absence":
+            if (c.get("node_id") == node.node_id and c.get("action") == "record_absence"
+                    and c.get("corpus_rev") == rev):
                 return False
         ctx = registry.ActionCtx(level=self.ws.settings.permission)
         return record_actions._pre_absence(self.ws, node, None, ctx) is None
@@ -1564,7 +1627,7 @@ class Machine:
                 self._synth_part(n, part_claims, part_kids, internal_only, view, drafts, passed)
         blk = self.bounds_for(stop_reason, top.node_id)
         report = report_build.build(self.ws, self.run_id, self.root, node, drafts=drafts, stop_reason=stop_reason,
-                                    bounds=blk, pre_dropped=self._synth_dropped)
+                                    bounds=blk, pre_dropped=self._synth_dropped, basis_run=self.report_basis)
         self.stage("done", "report_written")
         return report
 
@@ -1662,7 +1725,8 @@ class Machine:
         top = top or self.root
         if top not in tree:
             return None
-        cuts = runlog.events(self.ws, self.run_id, "cut")
+        cuts = [*(runlog.events(self.ws, self.report_basis, "cut") if self.report_basis else []),
+                *runlog.events(self.ws, self.run_id, "cut")]
         node_ids = [x.node_id for x in [tree.need(top), *tree.descendants(top)]]
         return bounds.bounds_block(stop_reason=stop_reason, tree=tree, root=top, cuts=cuts, nodes=node_ids, ws=self.ws)
 
@@ -1757,7 +1821,7 @@ def resume(ws: Workspace, io: LoopIO, *, node: str | None = None, max_steps: int
     acquire(ws)
     started = time.monotonic()
     try:
-        run = open_run(ws, io, root, resumed_from=prev[-1])
+        run = open_run(ws, io, root, resumed_from=last)
         m = Machine(ws, io, run, root=root, max_steps=max_steps, within=node)
         if stage == "review":
             m.stage("review", "resume")
@@ -1782,24 +1846,41 @@ def resume(ws: Workspace, io: LoopIO, *, node: str | None = None, max_steps: int
 
 
 def report_now(ws: Workspace, io: LoopIO, *, node: str | None = None) -> dict[str, Any]:
-    """`tele report`: 어느 단계에서든 현재 상태로 종합한다. 마지막 실행의 계수기를 쓴다."""
+    """`tele report`: 어느 단계에서든 현재 상태로 종합한다. 루프를 돈 마지막 실행을 본다.
+
+    그 실행이 아직 끝나지 않았으면 거기에 이어 쓰고 그 계수기를 쓴다. 이미 끝났으면(`run_end`) 끝난 실행 뒤에
+    줄을 쓰지 않고, 그 실행을 `resumed_from`으로 가진 새 실행을 열어 종합만 하고 닫는다(02: 모델을 부르는 명령은
+    실행 하나를 연다). 그때 보고의 걸음 수는 앞 실행의 조사 걸음(종합 제외)과 이번 종합 걸음을 합친 것이다."""
     prev = runlog.run_ids(ws)
     if not prev:
         raise ValueError("보고할 실행이 없다")
-    rid = prev[-1]
+    rid = runlog.last_loop_run(ws) or prev[-1]
     start_ev = runlog.events(ws, rid, "run_start")
     root = start_ev[0].get("root") if start_ev else None
     if root is None:
         tree = agenda_store.load(ws)
-        roots = tree.roots()
-        if not roots:
-            raise ValueError("아젠다가 없다")
-        root = roots[-1].node_id
-    run = runlog.open_run(ws, rid, io.config)
-    m = Machine(ws, io, run, root=root)
+        made = [r for r in runlog.events(ws, rid, "node") if r.get("from") is None]
+        n = tree.get(made[0]["node_id"]) if made else None
+        if n is not None:
+            root = n.root
+        else:
+            roots = tree.roots()
+            if not roots:
+                raise ValueError("아젠다가 없다")
+            root = roots[-1].node_id
     ends = runlog.events(ws, rid, "run_end")
     stop_reason = ends[-1]["stop_reason"] if ends else None
-    return m.synthesize(stop_reason, node=node, reason="report")
+    if not ends:
+        run = runlog.open_run(ws, rid, io.config)
+        m = Machine(ws, io, run, root=root)
+        return m.synthesize(stop_reason, node=node, reason="report")
+    started = time.monotonic()
+    run = open_run(ws, io, root, resumed_from=rid)
+    m = Machine(ws, io, run, root=root)
+    m.report_basis = rid
+    report = m.synthesize(stop_reason, node=node, reason="report")
+    m.end(stop_reason, started)
+    return report
 
 
 def interpret(ws: Workspace, io: LoopIO, text: str, mode: str, *, focus: str | None = None,
@@ -1808,12 +1889,13 @@ def interpret(ws: Workspace, io: LoopIO, text: str, mode: str, *, focus: str | N
     """`intake`의 자연어 경로: `interpret` 걸음 한 번. (해석한 조작 또는 None, 걸음 결과).
 
     `mode`는 부르는 쪽(`ops.session.say`)이 한 번 읽은 값이고, 입력 글의 표시와 `gate.route`에 같은 값을 쓴다.
-    걸음 줄은 마지막 실행 기록에 붙인다. 실행이 하나도 없으면 뿌리 없는 실행(`root: null`)을 새로 열어 거기에
-    남긴다(02: 모델을 부르는 명령은 실행 하나를 연다). 기록 없이 나가는 모델 호출은 없다.
+    걸음 줄은 아직 끝나지 않은 마지막 실행 기록에 붙인다. 실행이 하나도 없거나 마지막 실행이 끝났으면(`run_end`)
+    뿌리 없는 실행(`root: null`)을 새로 열어 거기에 남긴다(02: 모델을 부르는 명령은 실행 하나를 연다. 끝난 실행
+    뒤에는 줄을 쓰지 않는다). 기록 없이 나가는 모델 호출은 없다.
     """
     from ..steps import interpret as interpret_step
     rids = runlog.run_ids(ws)
-    run_id = rids[-1] if rids else open_run(ws, io, None).run_id
+    run_id = rids[-1] if rids and not runlog.ended(ws, rids[-1]) else open_run(ws, io, None).run_id
     step_id = None
     if run_id is not None:
         n = 0

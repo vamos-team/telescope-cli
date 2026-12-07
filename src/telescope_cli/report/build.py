@@ -107,6 +107,29 @@ def _compare_tables(ws: Workspace, order: list[Any], view: Any, entities: dict[s
     return out
 
 
+def _basis(tree: Any, n: Any, view: Any) -> dict[str, Any]:
+    """마디의 답이 무엇에 기댔는지(보이기만 한다. 닫는 규칙은 01 그대로다).
+
+    `basis`: 답한 마디 밑(자기 포함)에 부재 말고 현재 판 주장이 하나도 없으면 `absence_only`, 아니면 None.
+    `child_status`: 자식 마디의 상태별 수(자식이 없으면 None)."""
+    kids = [k for k in tree.nodes.values() if k.parent == n.node_id]
+    child_status: dict[str, int] | None = None
+    if kids:
+        child_status = {}
+        for k in kids:
+            st = getattr(k.status, "value", k.status)
+            child_status[st] = child_status.get(st, 0) + 1
+    basis = None
+    if n.status == "answered":
+        ids = {n.node_id, *(d.node_id for d in tree.descendants(n.node_id))}
+        attached = {c for x in [n, *tree.descendants(n.node_id)] for c in (x.attached or [])}
+        substance = any(c.get("kind") != "absence" and (c.get("node_id") in ids or c["claim_id"] in attached)
+                        for c in view.current())
+        if not substance:
+            basis = "absence_only"
+    return {"basis": basis, "child_status": child_status}
+
+
 def _closure(view: Any, cids: list[str]) -> list[str]:
     out: list[str] = []
     stack = list(cids)
@@ -144,12 +167,15 @@ def _next_report_id(ws: Workspace) -> str:
 def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None, *,
           drafts: dict[str, list[dict[str, Any]]] | None = None, stop_reason: str | None = None,
           bounds: dict[str, Any] | None = None, write: bool = True,
-          pre_dropped: dict[str, int] | None = None) -> dict[str, Any]:
+          pre_dropped: dict[str, int] | None = None, basis_run: str | None = None) -> dict[str, Any]:
     """보고 하나. `drafts`는 마디 → 모델이 쓴 문장 후보(번호 자리표시의 틀, `handles`)다.
 
     `bounds`는 부르는 쪽(`loop`, `ops`)이 `loop.bounds.bounds_block`으로 만든 블록이다(`report`는 `loop`를 부르지 않는다).
     `pre_dropped`는 종합 단계가 검사 전에 버린 문장 후보의 사유별 수다(버린 문장 수에 더한다).
+    `basis_run`은 끝난 조사 실행을 보고만 새 실행(`run_id`)에서 다시 할 때의 그 조사 실행이다. 이후 자료 확인(규칙 9)은
+    그 실행을 "이번 실행"으로 보고, 걸음 수와 대조 탈락은 그 실행의 것(종합 걸음 제외)에 이번 종합 걸음을 더한다.
     """
+    fresh_run = basis_run or run_id
     drafts = drafts or {}
     tree = agenda_store.load(ws)
     top = tree.need(node or root)
@@ -191,6 +217,14 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         # 부재 문장(코드)
         for c in view.current():
             if c.get("node_id") == n.node_id and c.get("kind") == "absence" and c["claim_id"] not in used:
+                st = view.marks_of(c["claim_id"])
+                if st.review_needed or st.rejected:
+                    # 규칙 1: 재검토·기각 표시가 붙은 부재는 문장으로 내지 않고 버린 문장으로 센다(내보내기와 같다)
+                    note_drop("rule1")
+                    if c["claim_id"] not in uncited:
+                        uncited.append(c["claim_id"])
+                    used.add(c["claim_id"])
+                    continue
                 node_sents.append({"text": c.get("scope_text") or "", "template": None, "claims": [c["claim_id"]],
                                    "tag": "absence", "by": "code", "node_id": n.node_id,
                                    "label": c.get("label") or labels.INTERNAL})
@@ -236,7 +270,7 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         for s in node_sents:
             for cid in s["claims"]:
                 c = view.get(cid) or {}
-                if not freshness(ws, run_id, c, calls):
+                if not freshness(ws, fresh_run, c, calls):
                     extra.append({"text": stale_note(c), "template": None, "claims": [cid], "tag": s["tag"],
                                   "by": "code", "node_id": n.node_id, "label": c.get("label") or labels.INTERNAL})
         sentences += node_sents + extra
@@ -259,7 +293,7 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         for other in pairs.get(cid, []):
             if other and other not in closure and view.get(other) is not None:
                 closure.append(other)
-    evidence = [_evidence(ws, view, cid, run_id, calls) for cid in closure]
+    evidence = [_evidence(ws, view, cid, fresh_run, calls) for cid in closure]
     for ev in evidence:
         others = [o for o in pairs.get(ev["claim_id"], []) if o]
         if others:
@@ -268,10 +302,13 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
     start = (runlog.events(ws, run_id, "run_start") or [{}])[0] if run_id else {}
     steps = [r for r in runlog.events(ws, run_id, "step")] if run_id else []
     cuts = runlog.events(ws, run_id, "cut") if run_id else []
+    if basis_run:
+        steps = [r for r in runlog.events(ws, basis_run, "step") if r.get("type") != "synthesize"] + steps
+        cuts = runlog.events(ws, basis_run, "cut") + cuts
     if stop_reason is None and run_id:
         ends = runlog.events(ws, run_id, "run_end")
         stop_reason = ends[-1]["stop_reason"] if ends else None
-    rejected = [r for r in jsonl.read(ws.rejected_file) if run_id and r.get("run_id") == run_id]
+    rejected = [r for r in jsonl.read(ws.rejected_file) if run_id and r.get("run_id") in (run_id, basis_run)]
     models = dict(start.get("roles") or {})
     # 표시나 전송 모드로 `internal_model`에 간 걸음이 있으면 그 별칭도 보인다(역할 표에 없는 별칭)
     im = ws.settings.internal_model
@@ -287,7 +324,8 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
                              or any(t.get("label") == labels.INTERNAL for t in compare_tables)
                              or any(n.label == labels.INTERNAL for n in order),
         "nodes": [{"node_id": n.node_id, "parent": n.parent, "kind": n.kind, "question": n.question,
-                   "status": n.status, "status_reason": n.status_reason, "depth": n.depth, "label": n.label}
+                   "status": n.status, "status_reason": n.status_reason, "depth": n.depth, "label": n.label,
+                   **_basis(tree, n, view)}
                   for n in order],
         "sentences": sentences,
         "status_lines": status_lines,

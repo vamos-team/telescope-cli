@@ -155,6 +155,11 @@ prompts = "default"
 
 [connectors.dart]
 api_key_env = "TELE_DART_KEY"
+
+[connectors.web]               # 선택. search가 없으면 사용자가 준 주소만 받는다(03의 U9)
+search = "naver"              # 검색 공급자 이름
+id_env = "TELE_NAVER_ID"      # 공급자 키가 든 환경 변수의 이름. 키 자체는 적지 않는다
+secret_env = "TELE_NAVER_SECRET"
 ```
 
 ## 식별자

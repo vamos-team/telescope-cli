@@ -19,17 +19,20 @@ from .workspace import find_workspace
 app = typer.Typer(
     name="tele",
     help="재무·회계·경영 판단을 위한 조사 에이전트 하네스",
-    no_args_is_help=True,
+    no_args_is_help=False,
     add_completion=False,
 )
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
     workspace: Optional[Path] = typer.Option(None, "--workspace", help="워크스페이스 폴더. 없으면 위로 올라가며 tele.toml을 찾는다"),
 ) -> None:
+    """하위 명령 없이 `tele`만 치면 대화 화면(`tele chat`)이 열린다."""
     ctx.obj = {"workspace": workspace}
+    if ctx.invoked_subcommand is None:
+        _chat(ctx)
 
 
 def _ws(ctx: typer.Context):
@@ -1138,6 +1141,48 @@ def say(
         typer.echo("거절해서 실행하지 않았다" if out.get("declined") else "터미널이 아니라 실행하지 않았다")
         return
     typer.echo(json.dumps(out["result"], ensure_ascii=False, indent=2, default=str))
+
+
+def _dispatch(root: Path, argv: list[str]) -> None:
+    """대화 화면의 `/명령`: 같은 `tele` 하위 명령을 한 번 부른다. 끝나도(오류여도) 화면은 닫지 않는다."""
+    try:
+        app(args=["--workspace", str(root), *argv], prog_name="tele", standalone_mode=False)
+    except (typer.Exit, SystemExit):
+        pass
+    except typer.Abort:
+        typer.echo("취소했다")
+    except Exception as e:  # noqa: BLE001 - 인자 오류(UsageError 등)는 click식 안내를 낸다
+        if not hasattr(e, "show"):
+            raise
+        e.show()
+
+
+def _chat(ctx: typer.Context) -> None:
+    from .tui.repl import Chat, default_history, readline_input
+    from .workspace import WorkspaceError
+    try:
+        ws = _ws(ctx)
+    except WorkspaceError:
+        if ctx.obj.get("workspace") is not None:
+            _fail(WorkspaceError(f"{ctx.obj['workspace']}에 tele.toml이 없다"))
+        ws = None
+    tty = sys.stdin.isatty()
+    chat = Chat(ws, dispatch=lambda argv: _dispatch(chat.ws.root, argv),
+                read=readline_input(default_history()) if tty else _plain_input)
+    raise typer.Exit(chat.run())
+
+
+def _plain_input(prompt: str) -> str:
+    """터미널이 아닐 때(파이프): 프롬프트와 받은 줄을 함께 찍어 기록이 읽히게 한다."""
+    line = input(prompt)
+    typer.echo(line)
+    return line
+
+
+@app.command("chat")
+def chat_cmd(ctx: typer.Context) -> None:
+    """대화 화면을 연다(`tele`만 쳐도 같다). 질문을 그냥 쓰고, /help로 명령을 본다."""
+    _chat(ctx)
 
 
 @app.command()
