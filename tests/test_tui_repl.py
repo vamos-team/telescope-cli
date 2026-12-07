@@ -263,3 +263,89 @@ def test_small_talk_matches_whole_text_only():
     for t in ["감사보고서 의견은?", "감사의견은 무엇인가", "감사인은 누구인가", "하이가나 매출은?",
               "R&D 예산은 어떻게 써야 하나", "help desk 매출"]:
         assert session.small_talk(t) is None, t
+
+
+# ---------------------------------------------------------------- 터미널 화면(시작 상자, / 목록, 나무, 승인 상자, 보고 머리)
+
+
+def test_slash_alone_shows_palette_and_completion():
+    from telescope_cli.tui.repl import PALETTE, complete_slash
+    assert ("/agenda", "질문 나무 보기 · 고치기") in PALETTE
+    assert complete_slash("/ag", "/ag") == ["/agenda"]
+    assert complete_slash("/re", "/re") == ["/reject", "/report"]
+    assert complete_slash("x", "/agenda x") == []           # 인자 자리는 완성하지 않는다
+    assert complete_slash("ab", "ab") == []
+
+
+def test_palette_line_needs_no_model(tmp_path):
+    env = loop_env(tmp_path)
+    llms = {"api-a": ChatBrain({"op": "status"}, alias="api-a", external=True),
+            "local-a": ChatBrain({"op": "status"}, alias="local-a", external=False)}
+    code, text, calls = _chat(env, {"op": "status"}, ["/"], llms)
+    assert code == 0 and "/pending" in text and calls == [] and not llms["api-a"].titles
+    assert "지난 조사 아직 없다" in text and "문서 3 · 주장 0" in text
+
+
+def test_tree_lines_draw_branches():
+    from telescope_cli.tui.repl import tree_lines
+    nodes = [{"node_id": "a0001", "parent": None}, {"node_id": "a0002", "parent": "a0001"},
+             {"node_id": "a0004", "parent": "a0002"}, {"node_id": "a0003", "parent": "a0001"}]
+    got = [(p, n["node_id"]) for p, n in tree_lines(nodes)]
+    assert got == [("", "a0001"), ("├─ ", "a0002"), ("│  └─ ", "a0004"), ("└─ ", "a0003")]
+
+
+def test_draft_keys_drop_and_add(tmp_path):
+    env = loop_env(tmp_path)
+    code, text, calls = _chat(env, {"op": "ask", "text": Q}, [Q, "d a0002", "d", "H A0004", "+계약 상대방은 누구인가", "+", "n"])
+    root = agenda_store.load(env.ws).roots()[-1].node_id
+    assert ["agenda", "drop", "a0002"] in calls
+    assert ["agenda", "add", "계약 상대방은 누구인가", "--kind", "value", "--parent", root] in calls
+    assert ["agenda", "hold", "a0004"] in calls
+    assert not [c for c in calls if c[:2] == ["agenda", "edit"]]        # 키는 대상 이름으로 읽지 않는다
+    assert "d 뒤에 마디 번호를 쓴다" in text and "+ 뒤에 더할 질문을 쓴다" in text and "아젠다를 남겨 두었다" in text
+    # 마디 번호가 아니면 키가 아니다: "D 램"은 중심 대상 이름으로 받는다
+    _, _, calls = _chat(env, {"op": "ask", "text": Q}, [Q, "D 램"])
+    root2 = agenda_store.load(env.ws).roots()[-1].node_id
+    assert ["agenda", "edit", root2, "--target", "D 램"] in calls
+
+
+def test_step_icon():
+    from telescope_cli.tui.repl import step_icon
+    assert step_icon("a0004 read: 주장 +1, 탈락 0")[0] == "✓"
+    assert step_icon("a0004 find_source: 주장 +0, 탈락 0 | 실패: HTTP 500")[0] == "✗"
+    assert step_icon("1단계 끝: 신호 있는 가지 1/2")[0] == "·"
+
+
+def test_pending_a_key_approves_same_kind_but_not_internal(tmp_path):
+    env = loop_env(tmp_path)
+    q1 = permissions.enqueue(env.ws, {"kind": "external_query", "detail": {"query": "web: 가 / 나"},
+                                      "label": "public", "node_id": None})
+    q2 = permissions.enqueue(env.ws, {"kind": "external_query", "detail": {"query": "web: 다"},
+                                      "label": "internal", "node_id": None})
+    q3 = permissions.enqueue(env.ws, {"kind": "external_query", "detail": {"query": "web: 라"},
+                                      "label": "public", "node_id": None})
+    f1 = permissions.enqueue(env.ws, {"kind": "fetch", "detail": {"connector": "local", "title": "문서", "ref": "x"},
+                                      "label": "public", "node_id": None})
+    _, text, _ = _chat(env, {"op": "status"}, ["/pending", "a", "", ""])
+    st = {k: v["status"] for k, v in permissions.fold(env.ws).items()}
+    # a는 같은 종류(검색어)의 public만 한꺼번에. internal 검색어와 다른 종류(받기)는 따로 묻는다
+    assert st == {q1: "approved", q2: "pending", q3: "approved", f1: "pending"}
+    assert "a=남은 같은 종류 모두 승인" in text
+
+
+def test_report_head_and_screen_body(tmp_path):
+    env = loop_env(tmp_path)
+    mk = lambda a: Brain(alias=a, external=a == "api-a")
+    session.ask(env.ws, Q, yes=True, config=env.config, make_llm=mk)
+    rep = session.report(env.ws, config=env.config, make_llm=mk)
+    head = session.report_head(rep)
+    assert head["title"].startswith("멈춤: ") and head["stop_kind"] in ("answered", "frontier", "budget")
+    assert any("남은 영향" in line for line in head["lines"])
+    body = session.report_markdown(rep, body_only=True)
+    full = session.report_markdown(rep)
+    assert body.startswith("## 아젠다와 문장") and "# 멈춤" not in body and "## 근거" in body
+    assert "프롬프트 해시" in full and "프롬프트 해시" not in body and "(경계 없음)" in full and "(경계 없음)" not in body
+    assert "c000001" in body                                   # 문장과 인용 줄은 남는다
+    last = session.last_run(env.ws)
+    assert last and last["stop_kind"] == head["stop_kind"] and last["stop_kind_ko"]
+    assert last["unanswered"] == head["counts"]["unanswered"]        # 보고와 같은 규칙

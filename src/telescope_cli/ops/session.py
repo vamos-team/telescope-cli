@@ -894,8 +894,69 @@ def default_workspace(config: Config | None = None) -> dict[str, Any]:
 def header(ws: Workspace, config: Config | None = None) -> dict[str, Any]:
     """대화 화면 머리 패널의 재료. 모델을 부르지 않는다."""
     s = ws.settings
-    return {"version": version(), "workspace": str(ws.root), "mode": s.mode, "permission": s.permission,
+    home = str(Path.home())
+    where = str(ws.root)
+    return {"version": version(), "workspace": "~" + where[len(home):] if where.startswith(home + "/") else where,
+            "mode": s.mode, "permission": s.permission,
             "as_of": s.as_of, "model": s.model_for("investigate"), "internal_model": s.internal_model}
+
+
+def last_run(ws: Workspace) -> dict[str, Any] | None:
+    """시작 화면의 "지난 조사": 루프를 돈 마지막 실행의 멈춤 종류와 이유, 답하지 못한 마디 수. 모델을 부르지 않는다."""
+    from .. import runlog
+    rid = runlog.last_loop_run(ws)
+    if rid is None:
+        return None
+    ends = runlog.events(ws, rid, "run_end")
+    end = ends[-1] if ends else {}
+    starts = runlog.events(ws, rid, "run_start")
+    root = starts[0].get("root") if starts else None
+    # 보고의 "답하지 못한 질문"과 같은 규칙: 그 실행의 뿌리 나무에서 answered가 아닌 마디
+    nodes = jsonl.fold_last(jsonl.read(ws.agenda_file), "node_id")
+    kids: dict[str, list[str]] = {}
+    for n in nodes.values():
+        if n.get("parent"):
+            kids.setdefault(n["parent"], []).append(n["node_id"])
+    tree, todo = [], [root] if root in nodes else []
+    while todo:
+        nid = todo.pop()
+        tree.append(nid)
+        todo.extend(kids.get(nid, []))
+    unanswered = sum(1 for nid in tree if nodes[nid].get("status") != "answered")
+    from ..report.render import STOP_KIND_KO
+    return {"run_id": rid, "finished": bool(ends), "stop_kind": end.get("stop_kind"),
+            "stop_kind_ko": STOP_KIND_KO.get(end.get("stop_kind") or "", end.get("stop_kind")),
+            "stop_reason": end.get("stop_reason"), "unanswered": unanswered}
+
+
+def usage_line(ws: Workspace, config: Config | None = None) -> dict[str, Any]:
+    """상태 줄의 재료: 모드, 권한, 마지막 실행의 호출·수집 사용량과 한도, 승인 대기 수."""
+    st = status(ws, config)
+    u = st.get("usage") or {}
+    lim = st.get("limits") or {}
+    return {"mode": st["mode"], "permission": st["permission"], "pending": st["pending"],
+            "calls": u.get("model_calls", 0), "max_calls": lim.get("max_model_calls"),
+            "fetched": u.get("fetch", 0), "max_fetch": lim.get("max_fetch"), "stage": st.get("stage")}
+
+
+def bulk_ok(ws: Workspace, request: dict[str, Any]) -> bool:
+    """`tele approve --all`이 한꺼번에 승인할 수 있는 요청인가(원문을 하나씩 봐야 하는 것은 아니다)."""
+    from ..loop import permissions
+    return not permissions.skip_on_all(ws, request)
+
+
+def report_head(report: dict[str, Any]) -> dict[str, Any]:
+    """보고 첫머리의 재료: 멈춤 종류와 그 글, 기준선·남은 영향 줄, 집계. 글은 보고 렌더러와 같다."""
+    from ..report import render
+    b = report.get("bounds") or {}
+    head = render._bounds_head(b, False, {}, render._root_node(report))   # "# 멈춤: …", "", 나머지 줄
+    c = report.get("counts") or {}
+    kind = b.get("stop_kind")
+    return {"stop_kind": kind, "title": "멈춤: " + render.stop_kind_text(kind, render._root_node(report)),
+            "lines": [line for line in head[2:] if line.strip()],
+            "counts": {"unanswered": len(report.get("unanswered") or []), "steps_failed": c.get("steps_failed", 0),
+                       "rejected": c.get("rejected", 0), "dropped": c.get("sentences_dropped", 0),
+                       "boundary": len(b.get("boundary") or [])}}
 
 
 #: 그냥 쓴 글 가운데 코드가 모델 없이 안내로 답하는 것(인사, 사용법). 이 글은 장부와 아젠다에 닿지 않는다.
@@ -943,8 +1004,37 @@ def guide(kind: str = "help") -> list[str]:
     return lines
 
 
-def report_markdown(report: dict[str, Any]) -> str:
-    """보고를 Markdown 글로(`tele export`와 같은 모양). 화면이 꾸며 보일 때 쓴다."""
+def _report_body(report: dict[str, Any]) -> list[str]:
+    """화면용 본문: 첫머리(멈춤, 기준선)와 출처 정보 목록(보고 번호, 모델 별칭, 프롬프트 해시)을 빼고,
+    내용이 "(없음)"뿐인 절을 뺀다.
+    빠진 것은 모두 보고 파일과 `/export md`에 그대로 있다. 글은 고치지 않고 줄을 고르기만 한다."""
     from ..report import render
+    lines = render.render_markdown(report).splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("## ")), len(lines))
+    out: list[str] = []
+    section: list[str] = []
+
+    def flush() -> None:
+        body = [line.strip() for line in section[1:] if line.strip()]
+        # 근거 절은 남긴다: 불일치 상대, 산식과 입력, 추정의 전제·반증 범위가 거기에만 있다
+        if section and not all(b.startswith("(") and b.endswith(")") for b in body):
+            out.extend(section)
+
+    for line in lines[start:]:
+        if line.startswith("## "):
+            flush()
+            section = [line]
+        else:
+            section.append(line)
+    flush()
+    return out
+
+
+def report_markdown(report: dict[str, Any], *, body_only: bool = False) -> str:
+    """보고를 Markdown 글로(`tele export`와 같은 모양). 화면이 꾸며 보일 때 쓴다.
+    `body_only`면 첫머리(멈춤 종류, 기준선, 남은 영향)를 뺀다. 화면이 그것을 `report_head`로 따로 그린다."""
+    from ..report import render
+    if body_only:
+        return "\n".join(line + "  " if line.strip() else line for line in _report_body(report))
     # 줄 끝에 두 칸을 붙여 줄바꿈을 지킨다(Markdown은 홑 줄바꿈을 이어 붙인다). 글자는 바꾸지 않는다
     return "\n".join(line + "  " if line.strip() else line for line in render.render_markdown(report).splitlines())
