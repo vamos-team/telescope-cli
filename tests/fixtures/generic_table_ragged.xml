@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 병합을 풀어도 직사각형이 되지 않는 표. -->
+<doc>
+  <p>들쭉날쭉한 표가 아래에 있다.</p>
+  <table>
+    <caption>칸 수가 다른 표</caption>
+    <tr><td>가</td><td>1</td><td>2</td></tr>
+    <tr><td>나</td><td>3</td></tr>
+  </table>
+</doc>

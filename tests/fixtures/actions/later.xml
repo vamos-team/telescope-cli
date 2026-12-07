@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 기준 시점 이후 발행 문서 검사용이다. -->
+<report>
+  <title>나중 보고서</title>
+  <section>
+    <title>나중 구역</title>
+    <p>A사의 매출 LATERMARK 문장이다.</p>
+  </section>
+</report>

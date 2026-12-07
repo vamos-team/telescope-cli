@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 단위 표기가 없는 표. -->
+<report>
+  <title>가상 메모</title>
+  <section>
+    <title>숫자 목록</title>
+    <table>
+      <caption>참고 수치</caption>
+      <thead>
+        <tr><th>구분</th><th>값</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>가</td><td>10</td></tr>
+        <tr><td>나</td><td>20</td></tr>
+      </tbody>
+    </table>
+  </section>
+</report>

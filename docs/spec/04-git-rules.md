@@ -25,7 +25,7 @@ telescope와 다른 점은 두 가지다. 작업 영역의 이름과 폴더가 �
 | 영역 | 폴더 |
 |---|---|
 | `docs` | `docs/`, `README.md` |
-| `cli` | `src/`, `tests/`, `frames/`, `prompts/` |
+| `cli` | `src/`, `tests/`, `packs/`, `prompts/` |
 | `infra` | `packaging/`, `.github/`, `pyproject.toml` |
 
 루트 파일(`CLAUDE.md`, `.gitignore`)과 `.claude/`는 사용자가 지시했을 때만 수정한다.

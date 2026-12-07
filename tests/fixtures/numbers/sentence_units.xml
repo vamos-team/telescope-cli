@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 한 문장에 단위가 다른 수가 둘 있는 글. -->
+<report>
+  <title>가상 메모</title>
+  <section>
+    <title>문장 속 수치</title>
+    <p>직원은 300명이고 비율은 12%이다.</p>
+    <p>매출은 1,200원이고 비중은 12%이다.</p>
+    <p>건수는 40 이며 비율은 15%이다.</p>
+  </section>
+</report>
