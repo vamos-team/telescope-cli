@@ -21,15 +21,42 @@ from typing import Any, Callable, Iterator
 from .. import ids, jsonl
 from ..labels import LABELS
 from ..workspace import Workspace
-from . import IngestError, xml_dart, xml_generic
+from . import IngestError, html, pdf, xml_dart, xml_generic
 from .normalize import NORM_VERSION
 from .shape import ParsedDoc
 
-PARSERS: dict[str, Callable[[bytes], ParsedDoc]] = {
+PARSERS: dict[str, Callable[..., ParsedDoc]] = {
     "xml_generic": xml_generic.parse,
     "xml_dart": xml_dart.parse,
+    "html": html.parse,
+    "pdf": pdf.parse,
 }
 FORMATS = tuple(PARSERS)
+#: 형식마다 `raw/`의 확장자.
+FORMAT_EXT = {"xml_generic": "xml", "xml_dart": "xml", "html": "html", "pdf": "pdf"}
+_EXT_FORMAT = {".xml": "xml_generic", ".html": "html", ".htm": "html", ".xhtml": "html", ".pdf": "pdf"}
+
+
+def detect_format(name: str, head: bytes) -> str | None:
+    """확장자와 파일 머리로 형식을 정한다. 정하지 못하면 None."""
+    suffix = Path(name).suffix.lower()
+    if suffix in _EXT_FORMAT:
+        return _EXT_FORMAT[suffix]
+    h = head[:1024].lstrip().lower()
+    if h.startswith(b"%pdf-"):
+        return "pdf"
+    if h.startswith(b"<!doctype html") or b"<html" in h:
+        return "html"
+    if h.startswith(b"<?xml") or h.startswith(b"<"):
+        return "xml_generic"
+    return None
+
+
+def _parse(fmt: str, data: bytes, charset: str | None) -> ParsedDoc:
+    # 글자 집합은 HTML만 받는다(응답 머리 → 문서의 선언). XML은 문서의 선언, PDF는 글자 집합이 없다.
+    if fmt == "html":
+        return html.parse(data, charset=charset)
+    return PARSERS[fmt](data)
 
 ATTR_VALUES: dict[str, tuple[Any, ...]] = {
     "author_role": ("party", "auditor", "regulator", "third_party", "unknown"),
@@ -57,6 +84,8 @@ class IngestResult:
     # 중복일 때 저장된 값. 요청과 다르면 아무것도 바꾸지 않고 알리는 데 쓴다.
     stored_label: str | None = None
     stored_published_date: str | None = None
+    fact_eligible: bool = True
+    ineligible_reason: str | None = None
 
 
 def check_date(value: str, what: str = "발행일") -> str:
@@ -170,6 +199,7 @@ def ingest(
     url: str | None = None,
     fetched_at: str | None = None,
     parse_data: bytes | None = None,
+    charset: str | None = None,
 ) -> IngestResult:
     """원본 `data`를 보관하고 `parse_data`(없으면 `data`)를 파싱해 문서를 만든다."""
     if not isinstance(data, (bytes, bytearray)):
@@ -196,7 +226,9 @@ def ingest(
             meta = json.loads(ws.meta_file(same).read_text(encoding="utf-8"))
             return IngestResult(doc_id=same, duplicate=True, after_as_of=meta.get("published_date", "") > as_of,
                                 title=meta.get("title"), stored_label=meta.get("label"),
-                                stored_published_date=meta.get("published_date"))
+                                stored_published_date=meta.get("published_date"),
+                                fact_eligible=meta.get("fact_eligible", True) is not False,
+                                ineligible_reason=meta.get("ineligible_reason"))
         if ws.doc_dir(doc_id).exists():
             raise IngestError(f"문서 식별자 {doc_id}가 이미 다른 원본에 쓰였다")
 
@@ -205,13 +237,14 @@ def ingest(
         part = raw.with_name(f".{raw.name}.part")
         raw_written = False
         try:
-            parsed = PARSERS[fmt](bytes(parse_data) if parse_data is not None else bytes(data))
+            parsed = _parse(fmt, bytes(parse_data) if parse_data is not None else bytes(data), charset)
             text_sha = _sha256(parsed.text.encode("utf-8"))
             meta = {
                 "doc_id": doc_id, "connector": connector, "format": fmt, "title": title, "label": label,
                 "entity": entity, "entity_code": entity_code, "published_date": published_date, "period": period,
                 "attrs": attrs_full, "ref": ref, "url": url, "fetched_at": fetched_at,
-                "fact_eligible": True, "ineligible_reason": None, "after_as_of": after,
+                "fact_eligible": parsed.fact_eligible, "ineligible_reason": parsed.ineligible_reason,
+                "after_as_of": after,
                 "sha256": sha, "text_sha256": text_sha, "norm_version": NORM_VERSION, "added_at": jsonl.now_utc(),
             }
             if tmp.exists():
@@ -243,4 +276,5 @@ def ingest(
         units=sum(len(s.units) for s in parsed.sections),
         tables=sum(1 for s in parsed.sections if s.table is not None),
         text_tables=sum(1 for s in parsed.sections if s.table_fallback),
+        fact_eligible=parsed.fact_eligible, ineligible_reason=parsed.ineligible_reason,
     )

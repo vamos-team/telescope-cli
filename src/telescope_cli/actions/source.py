@@ -209,10 +209,12 @@ def load(ws: Workspace, cand: Candidate, config: Any = None) -> dict[str, Any]:
             r = ingest_store.ingest(
                 ws, f.data, connector=cand.connector, fmt=f.fmt, ext=f.ext, title=f.title, label=f.label,
                 published_date=f.published_date, entity=f.entity, entity_code=f.entity_code, period=f.period,
-                attrs=f.attrs, ref=f.ref, url=f.url, fetched_at=f.fetched_at, parse_data=f.parse_data)
+                attrs=f.attrs, ref=f.ref, url=f.url, fetched_at=f.fetched_at, parse_data=f.parse_data,
+                charset=f.charset)
             if not r.duplicate:
                 created.append(r.doc_id)
-            docs.append(dataclasses.asdict(r))
+            docs.append({**dataclasses.asdict(r), "date_source": f.date_source, "url": f.url,
+                         "fetched_at": f.fetched_at, "published_date": r.stored_published_date or f.published_date})
     except IngestError as e:
         _rollback(ws, created)
         raise ConnectorError(f"적재하지 못했다: {e}") from None
@@ -243,6 +245,14 @@ def summary_lines(out: dict[str, Any]) -> list[str]:
     for d in out["docs"]:
         tag = "이미 있음" if d.get("duplicate") else "적재"
         lines.append(f"{tag}: {d['doc_id']}  구역 {d.get('sections', 0)}  표 {d.get('tables', 0)}  {d.get('title') or ''}")
+        if d.get("url"):
+            lines.append(f"  주소 {d['url']}  받은 시각 {d.get('fetched_at') or '-'}")
+        if d.get("date_source"):
+            src = {"user": "--date", "document": "문서 안의 발행일 표기", "fetched": "받은 날짜"}.get(
+                d["date_source"], d["date_source"])
+            lines.append(f"  발행일 {d.get('published_date')}: {src}에서 얻었다")
+        if d.get("fact_eligible") is False:
+            lines.append(f"  사실의 근거로 쓰지 못한다: {d.get('ineligible_reason')}")
         if d.get("after_as_of"):
             lines.append(f"  {d['doc_id']}는 기준 시점 이후의 문서다. 근거로 쓰지 못한다")
     return lines

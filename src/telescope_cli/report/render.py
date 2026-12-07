@@ -41,6 +41,9 @@ def to_terminal(report: dict[str, Any]) -> str:
                 e = ev.get(cid)
                 if e and e.get("kind") == "fact":
                     lines.append(f"{indent}      인용: \"{e.get('quote')}\" ({e.get('loc')}, 발행 {e.get('published_date')})")
+                    if e.get("url"):
+                        # 웹 사본은 인용 문구와 주소, 받은 시각만 보인다(사본의 글은 내지 않는다. 미정: U11)
+                        lines.append(f"{indent}      주소: {e['url']} (받은 시각 {e.get('fetched_at') or '-'})")
                     for note in e.get("notes") or []:
                         lines.append(f"{indent}      {note}")
         if n["node_id"] in status:

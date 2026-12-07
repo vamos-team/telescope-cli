@@ -251,9 +251,13 @@ def ask(ws: Workspace, text: str, *, file: Path | str | None = None, label: str 
         raise ValueError("계기 글이 비었다")
     if kind not in {k.value for k in NodeKind}:
         raise ValueError(f"모르는 마디 종류다: {kind}")
-    if url is not None:
-        raise ValueError("--url은 웹 연결 장치(T11)가 필요하다. 지금은 tele add로 파일을 넣는다")
+    if url is not None and file is not None:
+        raise ValueError("--file과 --url은 함께 쓰지 않는다. 계기 문서는 하나다")
     doc_id = None
+    if url is not None:
+        # 조사 전에 받아 적재한다. 받기가 실패하면 실행을 열지 않는다(material.fetch가 오류를 낸다)
+        got = material.fetch(ws, url, date=date, config=config)
+        doc_id = got["docs"][0]["doc_id"] if got.get("docs") else None
     if file is not None:
         if label is None:
             raise ValueError("--file에는 --label(public|internal)이 필요하다")
@@ -261,7 +265,7 @@ def ask(ws: Workspace, text: str, *, file: Path | str | None = None, label: str 
         doc_id = added["docs"][0]["doc_id"] if added.get("docs") else None
     if trigger is not None and trigger not in ("event", "entity", "question", "document"):
         raise ValueError(f"--trigger는 event 또는 entity다: {trigger}")
-    ttype = trigger or ("document" if file is not None else "question")
+    ttype = trigger or ("document" if file is not None or url is not None else "question")
     mode = ws.settings.mode                     # 입력한 때의 모드를 한 번 읽는다
     io = _io(config, make_llm, echo)
     ws.settings.check_mode(io.config)

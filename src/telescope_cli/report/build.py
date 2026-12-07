@@ -65,7 +65,8 @@ def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: lis
             pass
         ev.update(quote=c.get("quote"), loc=c.get("loc"), doc_title=meta.get("title"),
                   author_role=(meta.get("attrs") or {}).get("author_role"),
-                  assurance=(meta.get("attrs") or {}).get("assurance"), url=meta.get("url"))
+                  assurance=(meta.get("attrs") or {}).get("assurance"), url=meta.get("url"),
+                  fetched_at=meta.get("fetched_at"))
         num = c.get("num")
         if isinstance(num, dict) and num.get("restated") == "not_marked":
             ev["notes"].append("재작성 표기 없음")

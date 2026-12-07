@@ -4,9 +4,11 @@ from .base import (Candidate, CodeCandidate, Connector, ConnectorError, Fetched,
                    register, registered, using)
 from .dart import DartConnector
 from .local import LocalConnector
+from .web import WebConnector
 
 register(LocalConnector())
 register(DartConnector())
+register(WebConnector())
 
 __all__ = ["Candidate", "CodeCandidate", "Connector", "ConnectorError", "Fetched", "FindQuery", "by_name", "can_lookup",
            "register", "registered", "using"]

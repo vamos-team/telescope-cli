@@ -134,7 +134,8 @@ def add(
     entity_code: Optional[str] = typer.Option(None, "--entity-code", help="대상 개체의 외부 식별자"),
     period: Optional[str] = typer.Option(None, "--period", help="대상 기간(YYYY, YYYYHn, YYYYQn, 날짜, 구간)"),
     title: Optional[str] = typer.Option(None, "--title", help="제목. 없으면 파일 이름"),
-    fmt: str = typer.Option("xml_generic", "--format", help="xml_generic | xml_dart"),
+    fmt: Optional[str] = typer.Option(None, "--format",
+                                      help="xml_generic | xml_dart | html | pdf. 없으면 확장자와 파일 머리로 정한다"),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
     """파일을 적재한다."""
@@ -152,6 +153,8 @@ def add(
             continue
         lines.append(f"적재: {d['doc_id']}  {d['title'] or ''}")
         lines.append(f"  구역 {d['sections']}  문장 단위 {d['units']}  표 {d['tables']}  글로 저장한 표 {d['text_tables']}")
+        if d.get("fact_eligible") is False:
+            lines.append(f"  주의: 사실의 근거로 쓰지 못한다({d.get('ineligible_reason')}). 글자 인식은 하지 않는다")
         if d["after_as_of"]:
             lines.append(f"  주의: 발행일이 기준 시점({out['as_of']}) 뒤다. 저장했지만 근거로 쓰지 못한다")
     if out.get("entity_id"):
@@ -163,13 +166,14 @@ def add(
 @app.command("fetch")
 def fetch_cmd(
     ctx: typer.Context,
-    ref: str = typer.Argument(..., help="출처의 식별자(접수번호 등)"),
-    kind: Optional[str] = typer.Option(None, "--kind", help="후보 종류(filing | financials 등)"),
+    ref: str = typer.Argument(..., help="출처의 식별자(접수번호 등) 또는 주소"),
+    kind: Optional[str] = typer.Option(None, "--kind", help="후보 종류(filing | financials | url 등)"),
+    date: Optional[str] = typer.Option(None, "--date", help="발행일 YYYY-MM-DD. 없으면 문서 안의 표기, 받은 날짜 순"),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
     """자료를 직접 받아 적재한다(승인 대기를 거치지 않는다)."""
     try:
-        out = material.fetch(_ws(ctx), ref, kind=kind)
+        out = material.fetch(_ws(ctx), ref, kind=kind, date=date)
     except ValueError as e:
         _fail(e)
     notes = [f"알림: {n['text'] if isinstance(n, dict) else n}" for n in out.get("notices") or []]
@@ -186,6 +190,10 @@ def docs_cmd(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) 
     lines = [f"문서 {len(out['docs'])}  기준 시점 {out['as_of']}  corpus_rev {out['corpus_rev']}"]
     for d in out["docs"]:
         flag = "  [기준 시점 이후]" if d["after_as_of"] else ""
+        if d.get("fact_eligible") is False:
+            flag += f"  [사실 근거 아님: {d.get('ineligible_reason')}]"
+        if d.get("url"):
+            flag += f"  <{d['url']}, 받은 시각 {d.get('fetched_at')}>"
         lines.append(f"{d['doc_id']}  {d['published_date']}  {d['label']}  구역 {d['sections']}  표 {d['tables']}  {d['title'] or ''}{flag}")
     _emit(out, as_json, lines)
 
@@ -702,8 +710,8 @@ def ask(
     text: str = typer.Argument(..., help="질문 또는 계기 글"),
     file: Optional[Path] = typer.Option(None, "--file", help="계기 문서. --label이 필수다"),
     label: Optional[str] = typer.Option(None, "--label", help="--file의 표시 public | internal"),
-    date: Optional[str] = typer.Option(None, "--date", help="--file의 발행일. 없으면 기준 시점"),
-    url: Optional[str] = typer.Option(None, "--url", help="계기 주소(T11)"),
+    date: Optional[str] = typer.Option(None, "--date", help="--file·--url의 발행일. --file은 없으면 기준 시점"),
+    url: Optional[str] = typer.Option(None, "--url", help="계기 주소. 조사 전에 받아 적재한다"),
     kind: str = typer.Option("locate", "--kind", help="뿌리 마디의 종류"),
     trigger: Optional[str] = typer.Option(None, "--trigger", help="event | entity"),
     yes: bool = typer.Option(False, "--yes", help="아젠다를 바로 확정하고 조사한다"),

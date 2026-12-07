@@ -60,6 +60,8 @@ class Fetched:
     fetched_at: str | None = None
     parse_data: bytes | None = None
     code_key: str | None = None        # `entity_code`를 개체의 `codes`에 넣을 때의 키. 없으면 `entity_code`
+    charset: str | None = None         # 응답 머리가 밝힌 글자 집합(HTML). 문서의 선언보다 앞선다
+    date_source: str | None = None     # 발행일을 얻은 곳: user | document | fetched. 적재 요약에만 쓴다
 
 
 @dataclass(frozen=True)

@@ -5,12 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..ingest.store import FORMATS
+from ..ingest.store import FORMAT_EXT, FORMATS, detect_format
 from ..labels import LABELS
 from .base import Candidate, Connector, ConnectorError, Fetched, FindQuery
-
-# 이 판이 받는 원본의 확장자. PDF와 HTML은 T11에서 더한다.
-_EXTENSIONS = {".xml": "xml"}
 
 
 class LocalConnector(Connector):
@@ -39,14 +36,18 @@ class LocalConnector(Connector):
             raise ConnectorError("local은 파일 후보만 받는다")
         p = candidate.params
         path = Path(candidate.ref)
-        ext = _EXTENSIONS.get(path.suffix.lower())
-        if ext is None:
-            raise ConnectorError(
-                f"{path.name}: 받는 형식은 XML({', '.join(FORMATS)})뿐이다. PDF와 HTML은 아직 받지 않는다"
-            )
-        fmt = p.get("fmt") or "xml_generic"
+        try:
+            with path.open("rb") as fh:
+                head = fh.read(1024)
+        except OSError as e:
+            raise ConnectorError(f"{path.name}을 읽지 못했다: {e.strerror}") from None
+        # 형식은 --format → 확장자 → 파일 머리 순으로 정한다
+        fmt = p.get("fmt") or detect_format(path.name, head)
+        if fmt is None:
+            raise ConnectorError(f"{path.name}의 형식을 정하지 못했다. --format({', '.join(FORMATS)})으로 준다")
         if fmt not in FORMATS:
             raise ConnectorError(f"모르는 형식이다: {fmt!r}. 형식: {', '.join(FORMATS)}")
+        ext = FORMAT_EXT[fmt]
         label = p.get("label")
         if label not in LABELS:
             raise ConnectorError("넣는 파일의 표시(--label public|internal)를 정한다. 기본값은 없다")

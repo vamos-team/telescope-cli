@@ -17,6 +17,7 @@ dependencies = [
     "networkx>=3.2",
     "kiwipiepy>=0.17",
     "textual>=0.60",
+    "pypdf>=4.0",
 ]
 
 [project.optional-dependencies]

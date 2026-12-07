@@ -28,12 +28,12 @@ def add(
     entity_code: str | None = None,
     period: str | None = None,
     title: str | None = None,
-    fmt: str = "xml_generic",
+    fmt: str | None = None,
 ) -> dict[str, Any]:
-    """파일 하나를 받아 적재한다. `--label`과 `--date`는 기본값이 없다."""
+    """파일 하나를 받아 적재한다. `--label`과 `--date`는 기본값이 없다. 형식은 연결 장치가 확장자와 파일 머리로 정한다."""
     store.check_date(date)
     store.check_period(period)
-    if fmt not in store.FORMATS:
+    if fmt is not None and fmt not in store.FORMATS:
         raise IngestError(f"모르는 형식이다: {fmt!r}. 형식: {', '.join(store.FORMATS)}")
     if entity or entity_code:
         # 적재한 뒤에 개체 줄에서 실패하지 않게 이름을 먼저 본다
@@ -57,6 +57,7 @@ def add(
             ws, f.data, connector=cand.connector, fmt=f.fmt, ext=f.ext, title=f.title, label=f.label,
             published_date=f.published_date, entity=f.entity, entity_code=f.entity_code, period=f.period,
             attrs=f.attrs, ref=f.ref, url=f.url, fetched_at=f.fetched_at, parse_data=f.parse_data,
+            charset=f.charset,
         )
         if r.duplicate and r.stored_label != f.label:
             raise IngestError(
@@ -92,7 +93,8 @@ def compare(ws: Workspace, doc_ids: list[str]) -> list[dict[str, Any]]:
     return notices
 
 
-def fetch(ws: Workspace, ref: str, *, kind: str | None = None, config: Any = None) -> dict[str, Any]:
+def fetch(ws: Workspace, ref: str, *, kind: str | None = None, date: str | None = None,
+          config: Any = None) -> dict[str, Any]:
     """`tele fetch`: 사용자가 직접 시킨 받기. 등록된 연결 장치에 차례로 `accepts`를 물어 처음 받는 것으로 보낸다.
 
     승인 대기를 거치지 않고 `approved: user`로 기록한다. `allow_external`과는 무관하다(모델 호출이 아니다).
@@ -109,6 +111,10 @@ def fetch(ws: Workspace, ref: str, *, kind: str | None = None, config: Any = Non
             break
     else:
         raise ConnectorError(f"받을 수 있는 연결 장치가 없다: {ref}")
+    if date is not None:
+        # 사용자가 준 발행일. 연결 장치는 이 값이 있으면 따른다(`USER_PARAMS`)
+        store.check_date(date, "--date")
+        cand = dataclasses.replace(cand, params={**cand.params, "published_date": date})
     if cand.kind == "financials":
         base = [m for m in catalog.list_docs(ws) if m.get("ref") == cand.ref and m.get("connector") == cand.connector
                 and m.get("period")]
@@ -152,6 +158,7 @@ def docs(ws: Workspace) -> dict[str, Any]:
             "connector": m.get("connector"), "format": m.get("format"),
             "published_date": m.get("published_date"), "period": m.get("period"), "entity": m.get("entity"),
             "after_as_of": (m.get("published_date") or "") > as_of, "fact_eligible": m.get("fact_eligible"),
+            "ineligible_reason": m.get("ineligible_reason"), "url": m.get("url"), "fetched_at": m.get("fetched_at"),
             "sections": len(sections), "tables": sum(1 for s in sections if s.get("kind") == "table"),
         })
     return {"docs": out, "as_of": ws.settings.as_of, "corpus_rev": catalog.corpus_rev(ws)}
