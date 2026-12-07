@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE report [
-  <!ENTITY ext SYSTEM "file:///etc/hosts">
-  <!ENTITY inner "내부개체글자">
-]>
-<report>
-  <p>앞 글자 &ext; 뒤 글자.</p>
-  <p>안쪽 &inner; 끝.</p>
-</report>
