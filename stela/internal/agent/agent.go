@@ -162,6 +162,12 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		"--allowedTools", "mcp__stela",
 		"--disallowedTools", strings.Join(denied, ","),
 	)
+	if strings.TrimSpace(opt.Prompt) == "" {
+		// 대화 화면 아래에 지금 어느 캔버스에서 작업 중인지 늘 보이게 한다. 캔버스를 바꾸면 따라 바뀐다
+		st, _ := json.Marshal(map[string]any{"statusLine": map[string]any{
+			"type": "command", "command": shellQuote(opt.Self) + " statusline"}})
+		args = append(args, "--settings", string(st))
+	}
 	if dir != "" {
 		args = append(args, "--add-dir", dir)
 	}
@@ -172,4 +178,9 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 	cmd.Env = CleanEnv(os.Environ())
 	cmd.Dir = dir // 비면 지금 폴더. 그때는 파일 도구가 없다
 	return cmd, cleanup, nil
+}
+
+// shellQuote 는 경로를 셸에서 한 낱말로 읽히게 감싼다.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

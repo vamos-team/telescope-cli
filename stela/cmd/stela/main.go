@@ -49,6 +49,8 @@ func main() {
 		err = runTools()
 	case "canvas":
 		err = runCanvas(args[1:])
+	case "statusline":
+		runStatusline()
 	case "version", "--version", "-v":
 		fmt.Println("stela (telescope-cli) " + version)
 	case "help", "--help", "-h":
@@ -84,6 +86,9 @@ func tools(cfg *config.Config) []tool.Tool {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	current := func() string { return cfg.CanvasID }
 	setCurrent := func(id string) error {
+		if cfg.CanvasID != id {
+			cfg.CanvasName = "" // 이름은 다음 실행 때 다시 채운다
+		}
 		cfg.CanvasID = id
 		return cfg.Save()
 	}
@@ -318,6 +323,43 @@ func canvasLabel(list []map[string]any, id string) string {
 	return ""
 }
 
+// runStatusline 은 대화 화면 아래 한 줄을 낸다: [캔버스] telescope · 사용자. 서버를 부르지 않고 저장해 둔 값만 쓴다.
+func runStatusline() {
+	cfg, err := config.Load()
+	if err != nil {
+		return
+	}
+	canvas := "캔버스 없음"
+	if cfg.CanvasID != "" {
+		canvas = cfg.CanvasID + "번"
+		if cfg.CanvasName != "" {
+			canvas += " " + cfg.CanvasName
+		}
+	}
+	who := cfg.UserName
+	if who == "" {
+		who = cfg.EmployeeNo
+	}
+	line := "[" + canvas + "] telescope · " + who
+	if left := time.Until(time.Unix(cfg.ExpiresAt, 0)); cfg.ExpiresAt > 0 && left < 10*time.Minute {
+		if left <= 0 {
+			line += " · 로그인 만료됨 (stela login)"
+		} else {
+			line += fmt.Sprintf(" · 로그인 %d분 남음", int(left.Minutes())+1)
+		}
+	}
+	fmt.Println(line)
+}
+
+func canvasName(list []map[string]any, id string) string {
+	for _, m := range list {
+		if fmt.Sprint(m["canvas_id"]) == id {
+			return fmt.Sprint(m["name"])
+		}
+	}
+	return ""
+}
+
 func runCanvas(args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -348,7 +390,7 @@ func runCanvas(args []string) error {
 		return nil
 	}
 	if args[0] == "none" {
-		cfg.CanvasID = ""
+		cfg.CanvasID, cfg.CanvasName = "", ""
 		if err := cfg.Save(); err != nil {
 			return err
 		}
@@ -360,6 +402,7 @@ func runCanvas(args []string) error {
 		return errors.New("그 번호의 캔버스를 찾지 못했습니다. stela canvas 로 목록을 확인해 주세요")
 	}
 	cfg.CanvasID = args[0]
+	cfg.CanvasName = canvasName(list, args[0])
 	if err := cfg.Save(); err != nil {
 		return err
 	}
@@ -396,8 +439,10 @@ func runChat(o chatOpts) error {
 		canvasID = o.canvas
 	}
 	label := ""
+	var list0 []map[string]any
 	if canvasID != "" {
 		if list, err := canvasList(cfg); err == nil {
+			list0 = list
 			label = canvasLabel(list, canvasID)
 		}
 		if label == "" && o.canvas != "" {
@@ -406,8 +451,9 @@ func runChat(o chatOpts) error {
 		if label == "" {
 			canvasID = ""
 		}
-		if cfg.CanvasID != canvasID {
+		if cfg.CanvasID != canvasID || cfg.CanvasName != canvasName(list0, canvasID) {
 			cfg.CanvasID = canvasID
+			cfg.CanvasName = canvasName(list0, canvasID)
 			if err := cfg.Save(); err != nil {
 				return err
 			}
