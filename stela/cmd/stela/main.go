@@ -32,6 +32,7 @@ const version = "0.4.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
+	api.UserAgent = "stela/" + version
 	args := os.Args[1:]
 	cmd := ""
 	if len(args) > 0 {

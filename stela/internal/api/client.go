@@ -40,6 +40,9 @@ func IsCode(err error, code string) bool {
 // ErrNotLoggedIn 은 저장된 토큰이 없을 때다. stela login 을 안내한다.
 var ErrNotLoggedIn = errors.New("로그인이 필요합니다. stela login 을 실행해 주세요")
 
+// UserAgent 는 모든 요청에 붙는 이름이다. telescope 쪽에서 브라우저가 아니라 stela 가 보낸 요청임을 알아볼 수 있게 한다.
+var UserAgent = "stela"
+
 // Client 는 한 서버에 대한 호출기다. Token 이 nil 이거나 빈 글을 주면 인증 헤더 없이 부른다.
 type Client struct {
 	BaseURL string // 예: https://host  (뒤에 /api/v1 을 붙이지 않는다)
@@ -83,6 +86,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", UserAgent)
 	if c.Token != nil {
 		tok, err := c.Token()
 		if err != nil {
