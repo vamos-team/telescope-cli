@@ -61,7 +61,7 @@ class Fetched:
     parse_data: bytes | None = None
     code_key: str | None = None        # `entity_code`를 개체의 `codes`에 넣을 때의 키. 없으면 `entity_code`
     charset: str | None = None         # 응답 머리가 밝힌 글자 집합(HTML). 문서의 선언보다 앞선다
-    date_source: str | None = None     # 발행일을 얻은 곳: user | document | fetched. 적재 요약에만 쓴다
+    date_source: str | None = None     # 발행일을 얻은 곳: user | document | search | fetched. 적재 요약에만 쓴다
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,9 @@ class ConnectorError(ValueError):
 
 class Connector(ABC):
     name: str = ""
+    #: 검색어로 찾는 장치인가. 참이면 개체의 외부 식별자 없이 `can_find(None, 범위)`로 물을 수 있고,
+    #: `find`는 `FindQuery.queries`의 글을 밖으로 보낸다. 부르는 쪽은 이 값으로만 가르고 이름으로 가르지 않는다.
+    free_text: bool = False
 
     @abstractmethod
     def can_find(self, entity: Any, scope: Any) -> bool:
@@ -121,6 +124,11 @@ class Connector(ABC):
     @abstractmethod
     def fetch(self, candidate: Candidate) -> list[Fetched]:
         """후보 하나를 받는다. 문서 여럿이 될 수 있다."""
+
+    def missing_keys(self) -> list[str]:
+        """설정이 쓰라고 한 키가 든 환경 변수 가운데 비어 있는 것의 이름. 값은 보지 않고 남기지 않는다.
+        부르는 쪽은 `using`으로 설정을 건다. 키가 필요 없는 장치는 빈 목록이다."""
+        return []
 
 
 _REGISTRY: dict[str, Connector] = {}

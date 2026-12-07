@@ -42,7 +42,7 @@ class _Args(BaseModel):
 
 class FindArgs(_Args):
     connector: str
-    entity: str
+    entity: str | None = None       # 검색어로 찾는 장치(`free_text`)는 개체 없이 찾는다
     period: str | None = None
     queries: list[str] = Field(default_factory=list)
     purpose: Literal["find", "counter"] = "find"
@@ -83,9 +83,11 @@ def entity_label(ent: dict[str, Any]) -> str:
 def outgoing_label(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> str:
     """`find_source`가 밖으로 낼 인자(식별자, 기간, 검색어)의 표시. 연결 장치가 무엇을 실제로 보내는지 모르므로
     검색어도 나가는 것으로 본다."""
-    ent = notes_store.get_entity(ws, args["entity"])
-    parts = [entity_label(ent) if ent else labels.INTERNAL]
-    if args.get("queries"):
+    parts = []
+    if args.get("entity") is not None:
+        ent = notes_store.get_entity(ws, args["entity"])
+        parts.append(entity_label(ent) if ent else labels.INTERNAL)
+    if args.get("queries") or not parts:
         parts.append(ctx.query_label or ctx.step_label or node.label)
     return labels.merge(parts)
 
@@ -115,7 +117,7 @@ def _hold(node: Any) -> dict[str, Any]:
 
 def query_text(ws: Workspace, args: dict[str, Any]) -> str:
     """승인 대기에 보일 나갈 인자의 원문."""
-    ent = notes_store.get_entity(ws, args["entity"]) or {}
+    ent = (notes_store.get_entity(ws, args["entity"]) if args.get("entity") else None) or {}
     return json.dumps({"connector": args["connector"], "codes": ent.get("codes") or {}, "period": args.get("period"),
                        "queries": args.get("queries") or []}, ensure_ascii=False, sort_keys=True)
 
@@ -123,11 +125,13 @@ def query_text(ws: Workspace, args: dict[str, Any]) -> str:
 def _pre_find(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
     if args is None:
         return None
-    ent = notes_store.get_entity(ws, args["entity"])
+    ent = notes_store.get_entity(ws, args["entity"]) if args.get("entity") is not None else None
     conn = cbase.by_name(args["connector"])
-    if ent is None or conn is None:
+    if conn is None or (ent is None and (args.get("entity") is not None or not conn.free_text)):
         return "없는 개체나 연결 장치다"
-    if not conn.can_find(ent, node.scope):
+    with cbase.using(ws, ctx.config):
+        ok = conn.can_find(ent, node.scope)
+    if not ok:
         return "이 개체와 범위로는 목록을 찾을 수 없다"
     return None
 
@@ -140,7 +144,7 @@ def run_find_source(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionC
                 "detail": {"query": query_text(ws, args), "action": "find_source", "args": args, "why": why}}
         return ActionResult(pending=pend, node_requests=[_hold(node)], data={"deferred": True},
                             note=Note("find_source: 나갈 인자를 승인 대기에 올렸다", labels.PUBLIC, "pending"))
-    ent = notes_store.get_entity(ws, args["entity"])
+    ent = (notes_store.get_entity(ws, args["entity"]) if args.get("entity") is not None else None) or {}
     conn = _conn(args["connector"])
     q = FindQuery(period_from=args.get("period"), period_to=args.get("period"), queries=tuple(args.get("queries") or ()),
                   codes=tuple(sorted((ent.get("codes") or {}).items())), as_of=ws.settings.as_of)
@@ -152,7 +156,9 @@ def run_find_source(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionC
     except ConnectorError as e:
         call.update(ok=False, error=str(e)[:300])
         return ActionResult(call=call, note=Note("find_source: 실패", labels.PUBLIC, "error"))
-    res = [candidate_dict(c) for c in cands][:RESULTS_MAX]
+    res = [candidate_dict(c) for c in cands
+           if not (c.published_date and ws.settings.as_of and c.published_date > ws.settings.as_of)]
+    res = res[:RESULTS_MAX]
     call.update(hits=[{"query": "|".join(args.get("queries") or []), "count": len(res)}], results=res)
     return ActionResult(call=call, note=Note(f"find_source: 수집 후보 {len(res)}건", labels.PUBLIC),
                         data={"candidates": res})
@@ -172,16 +178,27 @@ def loaded_keys(calls: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
     return {candidate_key(c.get("args") or {}) for c in calls if c.get("action") == "fetch" and c.get("ok")}
 
 
-def node_candidates(calls: list[dict[str, Any]], node_id: str) -> list[dict[str, Any]]:
-    """이 마디의 `find_source`가 낸 수집 후보 가운데 아직 받지 않은 것(순서 고정, 중복 없음)."""
+def node_candidates_labelled(calls: list[dict[str, Any]], node_id: str) -> list[tuple[dict[str, Any], str]]:
+    """이 마디의 `find_source`가 낸 수집 후보 가운데 아직 받지 않은 것과 그 표시(순서 고정, 중복 없음).
+
+    후보의 표시는 그 후보를 낸 호출마다의 `query_label`을 합친 값이다. 결과 제목은 검색어를 되풀이하곤 하므로
+    internal 검색어로 찾은 후보의 제목은 internal로 다룬다(01의 "행동 결과 한 줄의 표시")."""
     done = loaded_keys(calls)
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    labs: dict[tuple[str, str, str], list[str]] = {}
     for c in calls:
         if c.get("node_id") == node_id and c.get("action") == "find_source" and c.get("ok"):
             for r in c.get("results") or []:
                 if isinstance(r, dict) and candidate_key(r) not in done and not (r.get("params") or {}).get("loaded"):
-                    out.setdefault(candidate_key(r), r)
-    return list(out.values())
+                    k = candidate_key(r)
+                    out.setdefault(k, r)
+                    labs.setdefault(k, []).append(c.get("query_label") or labels.INTERNAL)
+    return [(r, labels.merge(labs[k])) for k, r in out.items()]
+
+
+def node_candidates(calls: list[dict[str, Any]], node_id: str) -> list[dict[str, Any]]:
+    """이 마디의 `find_source`가 낸 수집 후보 가운데 아직 받지 않은 것(순서 고정, 중복 없음)."""
+    return [r for r, _ in node_candidates_labelled(calls, node_id)]
 
 
 # ---------------------------------------------------------------- fetch
@@ -248,7 +265,8 @@ def summary_lines(out: dict[str, Any]) -> list[str]:
         if d.get("url"):
             lines.append(f"  주소 {d['url']}  받은 시각 {d.get('fetched_at') or '-'}")
         if d.get("date_source"):
-            src = {"user": "--date", "document": "문서 안의 발행일 표기", "fetched": "받은 날짜"}.get(
+            src = {"user": "--date", "document": "문서 안의 발행일 표기", "search": "검색 결과의 발행일",
+                   "fetched": "받은 날짜"}.get(
                 d["date_source"], d["date_source"])
             lines.append(f"  발행일 {d.get('published_date')}: {src}에서 얻었다")
         if d.get("fact_eligible") is False:
@@ -438,5 +456,5 @@ def set_code(ws: Workspace, entity_id: str, key: str, value: str, label: str) ->
 
 
 __all__ = ["FetchArgs", "FindArgs", "apply_candidates", "candidate_dict", "candidate_key", "confirm", "entity_label",
-           "hold_reason", "load", "loaded_keys", "lookup_entity", "looked_up", "node_candidates", "outgoing_label",
+           "hold_reason", "load", "loaded_keys", "lookup_entity", "looked_up", "node_candidates", "node_candidates_labelled", "outgoing_label",
            "query_text", "reject_all", "run_fetch", "run_find_source", "set_code", "summary_lines"]

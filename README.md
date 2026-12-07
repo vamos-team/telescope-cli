@@ -33,29 +33,37 @@ python3.12 -m venv .venv
 
 ripgrep(`rg`)이 경로에 있어야 한다(`brew install ripgrep`).
 
-## 첫 실행
+## 시작하기
 
 ```bash
-# 1. 사용자 설정 확인(ripgrep이 없으면 여기서 안내와 함께 끝난다)과 모델 별칭 등록
-#    설정 파일: ~/.config/telescope-cli/config.toml (TELE_CONFIG로 바꾼다)
-#    키는 적지 않는다. 키가 든 환경 변수의 이름만 --api-key-env로 적는다.
-tele init --alias local-a --base-url http://localhost:8000/v1 --model served-model-name
+# 1. 모델을 한 번 등록한다(설정 파일: ~/.config/telescope-cli/config.toml, TELE_CONFIG로 바꾼다)
+#    키는 적지 않는다. 키가 든 환경 변수의 이름만 --api-key-env로 적고, 키는 export로 넣는다.
 tele init --alias api-a --base-url https://api.example.invalid/v1 --model big --external --api-key-env MY_API_KEY_ENV
+export MY_API_KEY_ENV=<키>
 
-# 2. 워크스페이스
-tele new ./ws-sample --model api-a --internal-model local-a --mode external
+# 2. 조사 한 건마다 워크스페이스를 만든다(기준 시점 이후 자료는 근거로 쓰지 않는다)
+tele new ./ws-sample --as-of 2026-12-05
 cd ./ws-sample
 
-# 3. 자료 넣기(파일) 또는 받기(주소, 출처의 식별자)
-tele add ./sample-report.xml --date 2026-11-14 --label public --entity "가나상사" --period 2026Q3
-tele fetch https://example.invalid/news/1
-
-# 4. 질문하고 조사하고 보고한다
-tele ask "가나상사의 2026년 3분기 주요 매출처는 어디인가" --yes
-tele run
-tele report
-tele export --format md
+# 3. 대화 화면을 열고 질문을 그냥 쓴다
+tele
 ```
+
+```
+[external] ws-sample › /add ./sample-report.xml --date 2026-11-14 --label public
+[external] ws-sample › 가나상사의 2026년 3분기 주요 매출처는 어디인가
+해석: tele ask '가나상사의 2026년 3분기 주요 매출처는 어디인가'
+이 질문으로 조사를 시작할까? [Y/n]
+(아젠다 초안을 보이고, Enter면 조사 → 진행 줄 → 근거가 붙은 보고 → 승인 대기를 y/n으로 정한다)
+[external] ws-sample › /export md
+```
+
+- 프롬프트 앞의 `[external]`·`[local]`이 지금의 전송 모드다. `/mode local`로 바꾼다.
+- `/help`가 명령 목록이다. `/status`, `/agenda`, `/pending`, `/claim c000001`, `/report` 등은 같은 이름의 `tele` 하위 명령과 같다.
+- 조사 중 Ctrl-C 한 번은 다음 걸음에서 멈추고, 두 번은 걸음을 중단한다. `/run`으로 이어 간다. `/quit`이나 Ctrl-D로 끝낸다.
+- 워크스페이스 밖에서 `tele`을 치면 새로 만들지 묻는다. 모델 키가 비었거나 서버에 닿지 않으면 고칠 방법을 한 줄로 알려 준다.
+- 내부 자료를 함께 쓰려면 온프레미스 별칭을 더 등록하고 `tele new ... --internal-model <별칭>`을 준다.
+- 화면 없이 쓰려면 하위 명령(`tele ask "<질문>" --yes`, `tele run`, `tele report`, `tele export`)을 그대로 쓴다.
 
 예시의 회사, 주소, 수치는 지어낸 것이다.
 

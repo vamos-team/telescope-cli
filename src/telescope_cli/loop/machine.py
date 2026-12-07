@@ -1340,8 +1340,13 @@ class Machine:
             reasons.setdefault(node.node_id, f"fixed_point:{int(getattr(node, 'round', 0) or 0) + 1}")
         self.node_event(before, reasons=reasons)
         masked = self._masked(out.steps[0]) if out.steps else ""
+        failed_note = ""
+        if (picked is not None and picked.action in ("find_source", "fetch") and ar is not None
+                and ar.call is not None and not ar.call.get("ok") and ar.call.get("error")):
+            # 밖에서 찾기·받기의 실패는 사용자 화면에 이유를 보인다(오류 글에는 키가 없다). 모델 묶음에는 넣지 않는다
+            failed_note = f" | 실패: {str(ar.call['error'])[:200]}"
         self.io.say(f"[{self.mode}] {node.node_id} {picked.action if picked else '-'}: 주장 +{len(added_claims)}, "
-                    f"탈락 {rejected}{masked}")
+                    f"탈락 {rejected}{masked}{failed_note}")
 
     def _write_relations(self, out: _Pending) -> list[str]:
         """관계 요청을 검사해 쓴다. 새 이름의 개체는 관계가 검사를 통과할 때만 만든다(표시: 걸음 묶음과 이름의 표시)."""

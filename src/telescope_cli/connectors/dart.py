@@ -1,7 +1,8 @@
 """OpenDART 연결 장치: 공시 목록, 원문 묶음, 재무제표 수치, 고유번호 목록.
 
 - 키는 사용자 설정 `[connectors.dart].api_key_env`가 가리키는 환경 변수에서만 읽는다. 오류 글과 주소에서 키 값을 지운다.
-- 밖으로 보내는 것은 고유번호, 날짜 범위, 접수번호, 사업연도와 보고서 코드뿐이다. 회사 이름과 검색어는 보내지 않는다.
+- 밖으로 보내는 것은 고유번호, 날짜 범위, 공시 유형(한 글자), 접수번호, 사업연도와 보고서 코드뿐이다.
+  회사 이름과 검색어는 보내지 않는다. 공시 유형은 검색어에서 코드가 고르므로 검색어의 표시를 따른다(`actions.source`가 본다).
 - 이 파일은 워크스페이스에 쓰지 않는다. 적재는 `ingest.store`가 한다. 고유번호 목록만 워크스페이스 밖의 사용자 캐시에 둔다.
 - 접수번호의 형식 검사와 보고서 종류 → 출처 속성 대응표는 이 파일에만 둔다.
 """
@@ -64,6 +65,41 @@ _REGULAR = ("사업보고서", "반기보고서", "분기보고서")
 _REPRT = {"year": "11011", "H1": "11012", "Q1": "11013", "Q3": "11014"}
 _REPRT_KIND = {"11011": "사업보고서", "11012": "반기보고서", "11013": "분기보고서", "11014": "분기보고서"}
 _FS_DIV = (("CFS", "consolidated", "연결재무제표"), ("OFS", "separate", "별도재무제표"))
+
+#: 찾을 주제 → (검색어에 든 낱말, OpenDART 공시 유형 `pblntf_ty`, 보고서 이름에 든 낱말).
+#: 검색어(마디 질문의 명사, 모델이 쓴 검색어)에 낱말이 들면 그 유형의 목록만 받아 보고서 이름으로 거른다.
+#: 하나도 맞지 않으면 전과 같이 유형 없이 받는다. 유형: A 정기공시, B 주요사항보고, I 거래소공시.
+#: 미정: 낱말과 유형의 짝은 임의로 정했다. 회사, 산업 이름을 넣지 않는다
+FILING_TOPICS: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    # 거래 상대방: 정기보고서의 주요 매출처, 특수관계자 거래 주석, 주요 계약
+    (("매출처", "고객", "거래처", "거래상대", "특수관계자", "납품처", "공급처", "주요계약"),
+     ("A",), ("사업보고서", "반기보고서", "분기보고서")),
+    # 공급 계약과 수주
+    (("공급계약", "판매계약", "수주", "계약금액", "계약상대방", "단일판매"),
+     ("I",), ("공급계약", "판매")),
+    # 자금 조달
+    (("유상증자", "증자", "자금조달", "사채", "전환사채", "신주인수권", "교환사채", "차입"),
+     ("B", "I"), ("유상증자", "사채", "신주인수권", "차입")),
+    # 출자와 지분·영업 거래
+    (("출자", "타법인", "지분취득", "주식취득", "영업양수", "영업양도", "합병", "분할", "처분"),
+     ("B", "I"), ("타법인주식", "출자", "영업양수", "영업양도", "합병", "분할", "처분")),
+    # 시설 투자
+    (("시설투자", "설비투자", "신규시설", "증설", "투자금액"),
+     ("I", "B"), ("시설투자", "유형자산")),
+)
+
+
+def filing_topics(queries: tuple[str, ...] | list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """검색어 → (공시 유형들, 보고서 이름 낱말들). 맞는 주제가 없으면 빈 짝이다(결정적)."""
+    hay = [re.sub(r"\s+", "", q) for q in queries if q and q.strip()]
+    hay.append("".join(hay))          # 명사로 쪼개진 낱말(공급 + 계약)도 잇대어 본다
+    types: list[str] = []
+    names: list[str] = []
+    for words, tys, nms in FILING_TOPICS:
+        if any(w in h for w in words for h in hay if h):
+            types += [t for t in tys if t not in types]
+            names += [n for n in nms if n not in names]
+    return tuple(types), tuple(names)
 
 
 # ---------------------------------------------------------------- 보고서 이름
@@ -223,6 +259,13 @@ class DartConnector(Connector):
 
     # ---- 규약
 
+    def missing_keys(self) -> list[str]:
+        try:
+            name = _key_env()
+        except Exception:  # noqa: BLE001 - 설정을 읽지 못한 것은 모델 점검이 알린다
+            return []
+        return [] if read_key(name) else [name]
+
     def can_find(self, entity: Any, scope: Any) -> bool:
         codes = (entity or {}).get("codes") or {}
         if not (codes.get("corp_code") or codes.get("entity_code")):
@@ -252,26 +295,28 @@ class DartConnector(Connector):
             begin = e.replace(year=e.year - 3).isoformat()
         if begin > end:
             return []
-        rows: list[dict[str, Any]] = []
-        page = 1
-        while True:
-            data = self._json(self._get("list.json", {
-                "corp_code": corp, "bgn_de": begin.replace("-", ""), "end_de": end.replace("-", ""),
-                "page_no": page, "page_count": PAGE_COUNT}))
-            if self._status(data) == "013":
-                break
-            rows.extend(x for x in data.get("list") or [] if isinstance(x, dict))
-            total = int(data.get("total_page") or 1)
-            # 쪽 나눔은 끝까지 따라간다. 후보 상한은 거른 뒤의 목록에만 적용한다
-            if page >= total or page >= MAX_PAGES:   # 미정: 쪽 수 안전 상한
-                break
-            page += 1
-        if p_from is not None or p_to is not None:
-            rows = [r for r in rows if _in_period(r, p_from, p_to)]
         qs = [q for q in query.queries if q.strip()]
-        if qs:
-            hit = [r for r in rows if any(q in str(r.get("report_nm") or "") for q in qs)]
-            rows = hit or rows      # 미정: 검색어가 보고서 이름에 하나도 맞지 않으면 거르지 않는다
+        rows: list[dict[str, Any]] = []
+        types, names = filing_topics(qs)
+        if types:
+            # 주제가 맞으면 그 공시 유형만 받고 보고서 이름으로 거른다(접수번호로 겹침을 뺀다)
+            seen: set[str] = set()
+            for ty in types:
+                for r in self._list(corp, begin, end, ty):
+                    rc = str(r.get("rcept_no") or "")
+                    nm = re.sub(r"\s+", "", str(r.get("report_nm") or ""))
+                    if rc not in seen and any(n in nm for n in names):
+                        seen.add(rc)
+                        rows.append(r)
+            if p_from is not None or p_to is not None:
+                rows = [r for r in rows if _in_period(r, p_from, p_to)]
+        if not rows:
+            rows = self._list(corp, begin, end, None)
+            if p_from is not None or p_to is not None:
+                rows = [r for r in rows if _in_period(r, p_from, p_to)]
+            if qs:
+                hit = [r for r in rows if any(q in str(r.get("report_nm") or "") for q in qs)]
+                rows = hit or rows      # 미정: 검색어가 보고서 이름에 하나도 맞지 않으면 거르지 않는다
         loaded = self._loaded_refs()
         out: list[Candidate] = []
         for r in rows:
@@ -288,6 +333,26 @@ class DartConnector(Connector):
                                      {"entity": r.get("corp_name"), "entity_code": corp, "period": period,
                                       "loaded": False}))
         return out[:CANDIDATES_MAX]
+
+    def _list(self, corp: str, begin: str, end: str, ty: str | None) -> list[dict[str, Any]]:
+        """공시 목록을 쪽 나눔 끝까지 받는다. `ty`가 있으면 그 공시 유형만."""
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            params: dict[str, Any] = {"corp_code": corp, "bgn_de": begin.replace("-", ""),
+                                      "end_de": end.replace("-", ""), "page_no": page, "page_count": PAGE_COUNT}
+            if ty:
+                params["pblntf_ty"] = ty
+            data = self._json(self._get("list.json", params))
+            if self._status(data) == "013":
+                break
+            rows.extend(x for x in data.get("list") or [] if isinstance(x, dict))
+            total = int(data.get("total_page") or 1)
+            # 쪽 나눔은 끝까지 따라간다. 후보 상한은 거른 뒤의 목록에만 적용한다
+            if page >= total or page >= MAX_PAGES:   # 미정: 쪽 수 안전 상한
+                break
+            page += 1
+        return rows
 
     def accepts(self, ref: str, kind: str | None = None) -> Candidate | None:
         ref = (ref or "").strip()
@@ -537,5 +602,5 @@ def financials_xml(rows: list[dict[str, Any]], basis_ko: str) -> bytes:
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
 
 
-__all__ = ["DartConnector", "REPORT_ASSURANCE", "assurance_of", "base_title", "cache_dir", "financials_xml",
+__all__ = ["DartConnector", "FILING_TOPICS", "REPORT_ASSURANCE", "filing_topics", "assurance_of", "base_title", "cache_dir", "financials_xml",
            "is_amended", "period_of", "report_kind", "reprt_code"]

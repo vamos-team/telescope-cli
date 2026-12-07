@@ -106,11 +106,18 @@ def fetch(ws: Workspace, ref: str, *, kind: str | None = None, date: str | None 
     from ..config import load_config
     config = config if config is not None else load_config()
     for conn in registered():
-        cand = conn.accepts(ref, kind)
+        cand = conn.accepts(ref, kind) if kind != SEARCH_KIND else None
         if cand is not None:
             break
     else:
-        raise ConnectorError(f"받을 수 있는 연결 장치가 없다: {ref}")
+        # 검색은 `--kind search`로만 한다. 잘못 친 파일 이름이 검색어로 밖에 나가지 않게 한다
+        if kind == SEARCH_KIND:
+            out = search_sources(ws, ref, config=config)
+            if out is not None:
+                return out
+            raise ConnectorError("검색어로 찾는 연결 장치가 설정되지 않았다. 사용자 설정의 [connectors.<이름>]에 "
+                                 "search = \"<공급자>\"와 키 환경 변수 이름을 적는다")
+        raise ConnectorError(f"받을 수 있는 연결 장치가 없다: {ref}. 검색어로 찾으려면 --kind search를 붙인다")
     if date is not None:
         # 사용자가 준 발행일. 연결 장치는 이 값이 있으면 따른다(`USER_PARAMS`)
         store.check_date(date, "--date")
@@ -146,6 +153,66 @@ def fetch(ws: Workspace, ref: str, *, kind: str | None = None, date: str | None 
     out["lines"] = source.summary_lines(out)
     out["as_of"] = ws.settings.as_of
     return out
+
+
+SEARCH_KIND = "search"
+
+
+def search_sources(ws: Workspace, text: str, *, config: Any = None) -> dict[str, Any] | None:
+    """`tele fetch "<검색어>" --kind search`: 검색어로 찾는 연결 장치(`free_text`)에 그 글을 검색어로 보낸다.
+
+    받지 않고 수집 후보(주소, 제목, 낸 곳, 발행일)만 보인다. 받으려면 `tele fetch <주소>`를 쓴다.
+    사용자가 명령에 직접 쓴 글이 그대로 나가므로 승인은 이 명령이다(`approved: user`). 다만 전송 모드가 `local`이면
+    검색어가 `internal`이므로 보내지 않는다. 설정된 장치가 없으면 None.
+    """
+    import time
+
+    from ..actions import registry
+    from ..connectors import base as cbase
+    from ..llm.gate import check_label
+    finders = []
+    with cbase.using(ws, config):
+        finders = [c for c in registered() if c.free_text and c.can_find(None, None)]
+    if not finders:
+        return None
+    text = (text or "").strip()
+    if not text:
+        raise ConnectorError("검색어가 비었다")
+    lab = labels.for_input(ws.settings.mode)
+    if ws.settings.mode == "local" or check_label(lab, True) is not None:
+        raise ConnectorError("local 모드에서 친 검색어는 internal이라 밖으로 보내지 않는다. "
+                             "tele switch external로 바꾼 뒤 다시 친다")
+    lines: list[str] = []
+    found: list[dict[str, Any]] = []
+    call_ids: list[str] = []
+    for conn in finders:
+        args = {"connector": conn.name, "entity": None, "period": None, "queries": [text], "purpose": "find"}
+        rec = {"action": "find_source", "purpose": "find", "signature": registry.signature("-", "find_source", args),
+               "args": args, "hits": [], "results": [], "read": None, "follow": None, "external": True,
+               "query_label": lab, "approved": "user", "corpus_rev": catalog.corpus_rev(ws), "ok": True,
+               "error": None, "seconds": 0.0, "node_id": None, "run_id": None, "step_id": None}
+        started = time.monotonic()
+        q = cbase.FindQuery(queries=(text,), as_of=ws.settings.as_of)
+        try:
+            with cbase.using(ws, config):
+                cands = conn.find(q)
+        except ConnectorError as e:
+            rec.update(ok=False, error=str(e)[:300], seconds=time.monotonic() - started)
+            registry.log_call(ws, rec)
+            raise
+        from ..actions.source import RESULTS_MAX, candidate_dict
+        res = [candidate_dict(c) for c in cands][:RESULTS_MAX]
+        rec.update(hits=[{"query": text, "count": len(res)}], results=res, seconds=time.monotonic() - started)
+        call_ids.append(registry.log_call(ws, rec))
+        found.extend(res)
+        lines.append(f"{conn.name}: 검색어 \"{text}\"로 수집 후보 {len(res)}건(기준 시점 {ws.settings.as_of} 이후 결과는 뺐다)")
+        for i, c in enumerate(res, 1):
+            pub = (c.get("params") or {}).get("publisher") or "-"
+            lines.append(f"  F{i}  {c.get('published_date') or '발행일 모름'}  {pub}  {c.get('title') or ''}")
+            lines.append(f"      {c['ref']}")
+    lines.append("받으려면 tele fetch <주소>를 쓴다")
+    return {"search": text, "candidates": found, "call_ids": call_ids, "docs": [], "created": [], "notices": [],
+            "lines": lines, "as_of": ws.settings.as_of}
 
 
 def docs(ws: Workspace) -> dict[str, Any]:
