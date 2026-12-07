@@ -164,6 +164,8 @@ def read_key(env_name: str) -> str | None:
     if not env_name:
         return None
     value = os.environ.get(env_name)
+    # 붙여 넣을 때 딸려 온 앞뒤 공백과 줄바꿈은 키가 아니다(HTTP 머리에 들어가면 인증이 실패한다).
+    value = value.strip() if value else value
     return value or None
 
 
