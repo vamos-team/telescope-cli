@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -19,6 +20,7 @@ import (
 	"stela/internal/api"
 	"stela/internal/auth"
 	"stela/internal/canvas"
+	"stela/internal/chat"
 	"stela/internal/config"
 	"stela/internal/local"
 	"stela/internal/mcp"
@@ -51,6 +53,8 @@ func main() {
 		err = runCanvas(args[1:])
 	case "statusline":
 		runStatusline()
+	case "claude":
+		err = runClaude()
 	case "version", "--version", "-v":
 		fmt.Println("stela (telescope-cli) " + version)
 	case "help", "--help", "-h":
@@ -411,7 +415,6 @@ func runCanvas(args []string) error {
 }
 
 func runChat(o chatOpts) error {
-	prompt := o.prompt
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -433,59 +436,130 @@ func runChat(o chatOpts) error {
 	if err != nil {
 		return err
 	}
-	// 작업 중인 캔버스: --canvas 가 있으면 이번 실행 동안 그 캔버스. 지워졌거나 볼 수 없으면 비운다
-	canvasID := cfg.CanvasID
+	// 작업 중인 캔버스: --canvas 가 있으면 그 캔버스로 바꾼다. 지워졌거나 볼 수 없으면 비운다
 	if o.canvas != "" {
-		canvasID = o.canvas
-	}
-	label := ""
-	var list0 []map[string]any
-	if canvasID != "" {
-		if list, err := canvasList(cfg); err == nil {
-			list0 = list
-			label = canvasLabel(list, canvasID)
+		list, err := canvasList(cfg)
+		if err != nil {
+			return err
 		}
-		if label == "" && o.canvas != "" {
+		if canvasLabel(list, o.canvas) == "" {
 			return errors.New("그 번호의 캔버스를 찾지 못했습니다. stela canvas 로 목록을 확인해 주세요")
 		}
-		if label == "" {
-			canvasID = ""
-		}
-		if cfg.CanvasID != canvasID || cfg.CanvasName != canvasName(list0, canvasID) {
-			cfg.CanvasID = canvasID
-			cfg.CanvasName = canvasName(list0, canvasID)
-			if err := cfg.Save(); err != nil {
-				return err
-			}
+		cfg.CanvasID, cfg.CanvasName = o.canvas, canvasName(list, o.canvas)
+		if err := cfg.Save(); err != nil {
+			return err
 		}
 	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt, Canvas: label})
+	// current 는 설정을 다시 읽어 지금 캔버스를 돌려준다(에이전트가 대화 중에 바꿀 수 있다). 이름이 비면 한 번 채운다
+	current := func() (string, string) {
+		c, err := config.Load()
+		if err != nil || c.CanvasID == "" {
+			return "", ""
+		}
+		if c.CanvasName == "" {
+			if list, err := canvasList(c); err == nil {
+				if name := canvasName(list, c.CanvasID); name != "" {
+					c.CanvasName = name
+					_ = c.Save()
+				} else {
+					c.CanvasID = ""
+					_ = c.Save()
+					return "", ""
+				}
+			}
+		}
+		return c.CanvasID, c.CanvasName
+	}
+	current()
+	name := cfg.UserName
+	if name == "" {
+		name = cfg.EmployeeNo
+	}
+	tty := isTTY(os.Stdout)
+	dialog := o.prompt == ""
+	sess := &chat.Session{
+		Version: version, User: name, Server: cfg.Server, Dir: cfg.InternalDir,
+		Color: tty && os.Getenv("NO_COLOR") == "", In: os.Stdin, Out: os.Stdout,
+		Canvas: current,
+		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
+			label := ""
+			if id, nm := current(); id != "" {
+				label = fmt.Sprintf("%s번 「%s」", id, nm)
+			}
+			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt,
+				Canvas: label, Resume: resume, Dialog: dialog}, on)
+		},
+		Command: func(cmd string, args []string) (string, bool) {
+			switch cmd {
+			case "canvas":
+				return capture(func() error { return runCanvas(args) }), true
+			case "status":
+				return capture(runStatus), true
+			}
+			return "", false
+		},
+		Explain: auth.Explain,
+	}
+	if !dialog {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		return sess.Once(ctx, o.prompt, tty)
+	}
+	return sess.Run(tty)
+}
+
+// runClaude 는 Claude Code 의 화면을 그대로 띄운다(stela 의 도구가 연결된 채로). 문제를 살필 때 쓴다.
+func runClaude() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	label := ""
+	if cfg.CanvasID != "" {
+		label = fmt.Sprintf("%s번 「%s」", cfg.CanvasID, cfg.CanvasName)
+	}
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Canvas: label})
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if prompt == "" {
-		name := cfg.UserName
-		if name == "" {
-			name = cfg.EmployeeNo
-		}
-		fmt.Printf("%s 님 · telescope 연결됨", name)
-		if cfg.InternalDir != "" {
-			fmt.Printf(" · 사내 자료 %s", cfg.InternalDir)
-		}
-		fmt.Println()
-	}
-	if label != "" {
-		fmt.Fprintf(os.Stderr, "캔버스: %s\n", label)
-	} else {
-		fmt.Fprintln(os.Stderr, "캔버스: 정하지 않음 (stela canvas 로 고를 수 있습니다)")
-	}
-	signal.Ignore(os.Interrupt) // Ctrl-C 는 Claude Code 가 받는다
+	signal.Ignore(os.Interrupt)
 	err = cmd.Run()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		os.Exit(ee.ExitCode())
 	}
 	return err
+}
+
+func isTTY(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// capture 는 표준 출력에 쓰는 함수를 돌리고 그 글을 돌려준다.
+func capture(fn func() error) string {
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		return ""
+	}
+	os.Stdout = w
+	ferr := fn()
+	_ = w.Close()
+	os.Stdout = old
+	b, _ := io.ReadAll(r)
+	text := strings.TrimRight(string(b), "\n")
+	if ferr != nil {
+		if text != "" {
+			text += "\n"
+		}
+		text += auth.Explain(ferr)
+	}
+	return text
 }

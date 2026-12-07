@@ -1,0 +1,89 @@
+package chat
+
+import (
+	"fmt"
+	"strings"
+)
+
+func arg(in map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := in[k]; ok && v != nil {
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s != "" && s != "<nil>" {
+				if len([]rune(s)) > 40 {
+					s = string([]rune(s)[:40]) + "…"
+				}
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func with(base, detail string) string {
+	if detail == "" {
+		return base
+	}
+	return base + ": " + detail
+}
+
+// Activity 는 에이전트가 부른 도구를 사용자가 읽는 한 줄로 바꾼다.
+func Activity(tool string, in map[string]any) string {
+	switch tool {
+	case "search_filing_tables":
+		return with("telescope에서 공시 표를 찾습니다", arg(in, "q"))
+	case "get_filing_table":
+		return "공시 표를 읽습니다"
+	case "list_filing_tables":
+		return with("주석 표를 찾습니다", arg(in, "noteNo"))
+	case "get_document_table":
+		return "문서 안의 표를 읽습니다"
+	case "list_documents":
+		return with("telescope에서 문서를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
+	case "get_document":
+		return "문서 정보를 확인합니다"
+	case "list_document_units":
+		return "문서의 목차를 봅니다"
+	case "get_document_unit":
+		return "문서 본문을 읽습니다"
+	case "get_dashboard":
+		return with("주요 지표를 받습니다", strings.TrimSpace(arg(in, "companies")+" "+arg(in, "metrics")))
+	case "list_canvases":
+		return "캔버스 목록을 봅니다"
+	case "create_canvas":
+		return with("새 캔버스를 만듭니다", arg(in, "name"))
+	case "open_canvas":
+		return "캔버스를 읽습니다"
+	case "add_table_card":
+		return "캔버스에 표를 올립니다"
+	case "add_document_card":
+		return "캔버스에 문서를 올립니다"
+	case "add_dashboard_card":
+		return "캔버스에 차트를 올립니다"
+	case "add_memo":
+		return "캔버스에 메모를 남깁니다"
+	case "create_compare_card":
+		return "비교 카드를 만듭니다"
+	case "link_cards":
+		return "카드를 연결합니다"
+	case "unlink_cards":
+		return "카드의 연결을 끊습니다"
+	case "move_card":
+		return "카드를 옮깁니다"
+	case "remove_card":
+		return "카드를 지웁니다"
+	case "update_memo":
+		return "메모를 고칩니다"
+	case "send_canvas_events":
+		return "캔버스를 고칩니다"
+	case "canvas_changes":
+		return "캔버스에서 바뀐 내용을 확인합니다"
+	case "list_internal_files", "Glob":
+		return "사내 자료 폴더를 봅니다 (밖으로 보내지 않음)"
+	case "read_internal_file", "Read":
+		return "사내 자료를 읽습니다 (밖으로 보내지 않음)"
+	case "search_internal_files", "Grep":
+		return with("사내 자료에서 찾습니다 (밖으로 보내지 않음)", arg(in, "query", "pattern"))
+	}
+	return "작업 중입니다"
+}

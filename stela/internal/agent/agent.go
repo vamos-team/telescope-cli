@@ -77,6 +77,9 @@ type Options struct {
 	Prompt      string // 비면 대화형
 	Model       string
 	Canvas      string // 지금 작업 중인 캔버스("177 「이름」"). 비면 정해진 캔버스가 없다
+	Stream      bool   // 진행 사건을 한 줄씩 JSON 으로 받는다(stela 의 대화 화면이 쓴다). Prompt 가 있어야 한다
+	Resume      string // 이어 갈 대화 번호. 비면 새 대화
+	Dialog      bool   // 대화 화면에서 부르는 것인가(되묻기 지침이 달라진다)
 }
 
 // 주지 않는 도구: 쓰기, 실행, 웹.
@@ -158,7 +161,7 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		"--mcp-config", path, "--strict-mcp-config",
 		"--restricted",
 		"--tools", builtin,
-		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(opt.Canvas, strings.TrimSpace(opt.Prompt) != ""),
+		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(opt.Canvas, strings.TrimSpace(opt.Prompt) != "" && !opt.Dialog),
 		"--allowedTools", "mcp__stela",
 		"--disallowedTools", strings.Join(denied, ","),
 	)
@@ -167,6 +170,12 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		st, _ := json.Marshal(map[string]any{"statusLine": map[string]any{
 			"type": "command", "command": shellQuote(opt.Self) + " statusline"}})
 		args = append(args, "--settings", string(st))
+	}
+	if opt.Stream && strings.TrimSpace(opt.Prompt) != "" {
+		args = append(args, "--output-format", "stream-json", "--verbose")
+	}
+	if opt.Resume != "" {
+		args = append(args, "--resume", opt.Resume)
 	}
 	if dir != "" {
 		args = append(args, "--add-dir", dir)
