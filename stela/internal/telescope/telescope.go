@@ -1,0 +1,946 @@
+// Package telescope 는 telescope research 서비스의 공개 조회 API(/api/v1/...)를 도구로 묶는다.
+// 공시 표, 문서(공시 원문·IR 자료), 주요 지표를 읽기만 한다.
+package telescope
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"stela/internal/api"
+	"stela/internal/tool"
+)
+
+// 결과 크기의 기본값과 상한.
+const (
+	defSearch, maxSearch     = 10, 20 // 서버가 최대 20개를 준다
+	defRows, maxRows         = 60, 200
+	defDocs, maxDocs         = 20, 100
+	defUnits, maxUnits       = 100, 300
+	defChars, maxChars       = 6000, 20000
+	defValues, maxValues     = 200, 1000
+	maxMissing               = 50
+	maxSummary, maxCellChars = 2000, 300
+)
+
+// Tools 는 telescope 조회 도구 묶음을 돌려준다.
+func Tools(c *api.Client) []tool.Tool {
+	s := &svc{c: c}
+	return []tool.Tool{
+		{
+			Name: "search_filing_tables",
+			Description: "낱말이나 짧은 문장으로 공시 표(재무제표와 주석 표)를 찾습니다. " +
+				"q 에는 찾고 싶은 계정이나 주제를 넣습니다(예: \"영업이익\", \"리스부채 만기\"). 회사 이름이나 연도를 함께 넣으면 범위를 좁힐 수 있습니다. " +
+				"결과는 관련도가 높은 순서이며, 표마다 표 번호(tableId), 회사, 제목, 연결·별도 구분, 기간, 단위와 검색어에 맞은 행(행 번호 r, 계정 이름 label, 맞은 이유 why)이 들어 있습니다. " +
+				"표의 내용은 여기서 받은 tableId 로 get_filing_table 을 불러 읽습니다. 캔버스에 카드로 올릴 때도 이 tableId 를 씁니다.",
+			Schema: tool.Object(map[string]any{
+				"q":     tool.Prop("string", "검색어입니다. 낱말이나 짧은 문장을 200자 안으로 넣습니다."),
+				"limit": tool.Prop("integer", fmt.Sprintf("돌려받을 표의 수입니다. 기본 %d, 최대 %d입니다(한 번의 검색이 찾는 표는 %d개까지입니다).", defSearch, maxSearch, maxSearch)),
+			}, "q"),
+			Run: s.searchFilingTables,
+		},
+		{
+			Name: "get_filing_table",
+			Description: "표 번호로 공시 표 하나를 읽습니다. 값은 공시에 적힌 숫자 그대로이며 단위는 unit 에 있습니다. " +
+				"tableId 는 search_filing_tables, list_filing_tables, get_dashboard, get_document_unit 의 결과에서 받은 값을 그대로 넣습니다(예: \"20260101000001:D000001\" 모양). " +
+				"결과는 회사, 제목, 접수번호(rceptNo), 접수일, 기간, 단위, 열 이름(cols)과 열마다의 기간(colPeriods), 행(행 번호 r, 계정 이름 label, 들여쓰기 depth, 열 순서대로의 값 values)입니다. " +
+				"행이 많으면 일부만 돌려주고 truncated 와 nextStartRow 로 알려 주므로, 이어서 읽으려면 startRow 에 nextStartRow 를 넣어 다시 부릅니다. " +
+				"표 번호가 \"#\"을 포함하면 원문 표이므로 get_document_table 을 씁니다.",
+			Schema: tool.Object(map[string]any{
+				"tableId":  tool.Prop("string", "읽을 표의 번호입니다."),
+				"startRow": tool.Prop("integer", "몇 번째 행부터 돌려받을지입니다(0부터). 기본 0입니다."),
+				"maxRows":  tool.Prop("integer", fmt.Sprintf("돌려받을 행의 수입니다. 기본 %d, 최대 %d입니다.", defRows, maxRows)),
+			}, "tableId"),
+			Run: s.getFilingTable,
+		},
+		{
+			Name: "list_filing_tables",
+			Description: "공시 하나에서 주석 번호로 주석 표를 찾습니다. 재무제표의 행에 붙은 주석 번호(예: get_filing_table 결과의 notes)를 따라가 근거 표를 열 때 씁니다. " +
+				"rceptNo 는 접수번호 14자리, noteNo 는 주석 번호(\"12\" 또는 \"15-1\" 모양), basis 는 \"연결\" 또는 \"별도\"입니다. 세 값을 모두 넣어야 합니다. 회사나 기간으로 표를 찾으려면 search_filing_tables 를 씁니다. " +
+				"한 주석에 표가 여럿일 수 있어 목록으로 돌려주며, 없으면 빈 목록입니다. " +
+				"결과의 source 가 \"doc\"이면 get_document_table 로, 그 밖에는 get_filing_table 로 tableId 를 넣어 내용을 읽습니다.",
+			Schema: tool.Object(map[string]any{
+				"rceptNo": tool.Prop("string", "공시의 접수번호 14자리 숫자입니다. get_filing_table 결과의 rceptNo 에 있습니다."),
+				"noteNo":  tool.Prop("string", "주석 번호입니다. \"12\" 또는 \"15-1\"처럼 넣습니다."),
+				"basis":   map[string]any{"type": "string", "enum": []string{"연결", "별도"}, "description": "연결 재무제표의 주석이면 \"연결\", 별도 재무제표의 주석이면 \"별도\"입니다."},
+			}, "rceptNo", "noteNo", "basis"),
+			Run: s.listFilingTables,
+		},
+		{
+			Name: "get_document_table",
+			Description: "공시 원문이나 IR 자료 안에 있는 표 하나를 읽습니다. 숫자를 검산하지 않은 글자 그대로의 표이므로 인용에는 쓸 수 있지만 계산과 비교에는 get_filing_table 의 값을 쓰는 편이 안전합니다. " +
+				"tableId 는 get_document_unit 결과의 tableIds 나 list_filing_tables 결과에서 받은 값 가운데 \"#\"이 들어 있는 번호입니다(예: \"dart:20260101000001#t12\" 모양). " +
+				"결과는 제목, 단위, 읽은 방법(origin: code 는 문서의 표를 그대로 읽은 것, vlm 은 그림을 모델이 읽은 것), 행마다의 칸 글자(rows)입니다. " +
+				"행이 많으면 일부만 돌려주고 truncated 와 nextStartRow 로 알려 줍니다.",
+			Schema: tool.Object(map[string]any{
+				"tableId":  tool.Prop("string", "읽을 원문 표의 번호입니다. \"#\"을 포함한 값을 그대로 넣습니다."),
+				"startRow": tool.Prop("integer", "몇 번째 행부터 돌려받을지입니다(0부터). 기본 0입니다."),
+				"maxRows":  tool.Prop("integer", fmt.Sprintf("돌려받을 행의 수입니다. 기본 %d, 최대 %d입니다.", defRows, maxRows)),
+			}, "tableId"),
+			Run: s.getDocumentTable,
+		},
+		{
+			Name: "list_documents",
+			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적)의 목록을 보거나 제목과 회사로 찾습니다. 본문 내용으로는 찾지 않습니다. " +
+				"kind 로 종류를, company 로 회사를, q 로 제목의 낱말을 좁힙니다. 아무것도 넣지 않으면 전체를 발행일 최신순으로 돌려줍니다. " +
+				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)입니다. " +
+				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 캔버스에 문서 카드를 올릴 때도 이 documentId 를 씁니다.",
+			Schema: tool.Object(map[string]any{
+				"kind":    tool.Prop("string", "문서 종류입니다. dart(공시 원문), ir(IR 자료), prelim(잠정실적) 가운데 고르며 쉼표로 여러 개를 넣을 수 있습니다. 비우면 전체입니다."),
+				"company": tool.Prop("string", "회사 이름입니다. 이 도구의 결과에 나오는 company 값과 똑같은 표기만 맞습니다. 표기를 모르면 비우고 q 에 회사 이름을 넣어 찾습니다."),
+				"q":       tool.Prop("string", "검색어입니다. 회사 이름이나 제목의 낱말을 넣습니다(예: \"1분기 실적\")."),
+				"offset":  tool.Prop("integer", "몇 번째 문서부터 돌려받을지입니다(0부터). 기본 0입니다."),
+				"limit":   tool.Prop("integer", fmt.Sprintf("돌려받을 문서의 수입니다. 기본 %d, 최대 %d입니다.", defDocs, maxDocs)),
+			}),
+			Run: s.listDocuments,
+		},
+		{
+			Name: "get_document",
+			Description: "문서 번호로 문서 하나의 정보를 읽습니다. " +
+				"documentId 는 list_documents 결과의 documentId 입니다. " +
+				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. " +
+				"본문은 list_document_units 와 get_document_unit 으로 읽습니다.",
+			Schema: tool.Object(map[string]any{
+				"documentId": tool.Prop("integer", "문서 번호입니다."),
+			}, "documentId"),
+			Run: s.getDocument,
+		},
+		{
+			Name: "list_document_units",
+			Description: "문서의 본문이 어떤 단위로 나뉘어 있는지 목차를 봅니다. 공시 원문은 절(unitId 가 s12 모양), IR 자료는 쪽(unitId 가 p3 모양) 단위입니다. " +
+				"documentId 는 list_documents 결과의 documentId 입니다. " +
+				"결과는 단위마다 번호(unitId), 제목, 쪽 번호(page, 공시는 없음)입니다. 사용자가 올린 문서는 빈 목록입니다. " +
+				"읽고 싶은 단위를 골라 get_document_unit 에 documentId 와 unitId 를 넣어 본문을 읽습니다.",
+			Schema: tool.Object(map[string]any{
+				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"offset":     tool.Prop("integer", "몇 번째 단위부터 돌려받을지입니다(0부터). 기본 0입니다."),
+				"limit":      tool.Prop("integer", fmt.Sprintf("돌려받을 단위의 수입니다. 기본 %d, 최대 %d입니다.", defUnits, maxUnits)),
+			}, "documentId"),
+			Run: s.listDocumentUnits,
+		},
+		{
+			Name: "get_document_unit",
+			Description: "문서의 본문 단위 하나(공시의 절 하나, IR 자료의 쪽 하나)를 읽습니다. " +
+				"documentId 와 unitId 는 list_document_units 결과에서 받은 값을 넣습니다. " +
+				"결과는 제목, 쪽 번호, 본문(text), 본문에 나오는 표 번호(tableIds)입니다. 본문의 표 자리에는 표 번호와 제목만 있으므로, 표의 내용은 tableIds 의 번호 가운데 \"#\"이 있는 것은 get_document_table 로, 없는 것은 get_filing_table 로 읽습니다. " +
+				"본문이 길면 일부만 돌려주고 truncated 와 nextStartChar 로 알려 주므로, 이어서 읽으려면 startChar 에 nextStartChar 를 넣어 다시 부릅니다.",
+			Schema: tool.Object(map[string]any{
+				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"unitId":     tool.Prop("string", "단위 번호입니다. s12 나 p3 같은 모양입니다."),
+				"startChar":  tool.Prop("integer", "본문의 몇 번째 글자부터 돌려받을지입니다(0부터). 기본 0입니다."),
+				"maxChars":   tool.Prop("integer", fmt.Sprintf("돌려받을 본문의 글자 수입니다. 기본 %d, 최대 %d입니다.", defChars, maxChars)),
+			}, "documentId", "unitId"),
+			Run: s.getDocumentUnit,
+		},
+		{
+			Name: "get_dashboard",
+			Description: "회사의 주요 재무 지표 값을 기간별로 받습니다. 값마다 근거가 된 공시 표의 번호(tableId)가 붙어 있습니다. " +
+				"companies 와 metrics 는 쉼표로 구분한 목록이고, from 과 to 는 기간의 범위입니다(연간은 \"2025\", 분기는 \"2025Q1\" 모양). 연간 범위는 그해의 분기와 연간 값을 모두 포함합니다. " +
+				"metrics 에는 지표 이름을 넣습니다: rev(매출), op(영업이익), ni(당기순이익), fee(지급수수료), dep(감가상각비), pay(종업원급여), finI(금융수익), finC(금융비용), tax(법인세비용), A(자산총계), L(부채총계), E(자본총계), cash(현금및현금성자산), curA(유동자산), curL(유동부채), ppe(유형자산), intg(무형자산), cfo·cfi·cff(영업·투자·재무활동 현금흐름), ppeDep(유형자산 감가상각비), capex(유형자산 취득), asset(유형·무형자산 계정별 장부금액). 분기 값은 rev 와 op 에만 있습니다. " +
+				"companies 를 비우면 telescope에 적재된 회사 전체를 돌려주므로, 회사 표기를 모를 때는 metrics 와 기간만 좁혀서 먼저 불러 결과의 company 값을 확인합니다. 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
+				"결과는 값 목록(지표 metric, 회사, 연결·별도 구분 basis(consolidated 는 연결, separate 는 별도), 기간, 값, 단위, tableId)과 값이 없는 칸의 사유(missing)입니다. " +
+				"값의 근거를 확인하거나 캔버스에 올리려면 tableId 로 get_filing_table 을 부릅니다.",
+			Schema: tool.Object(map[string]any{
+				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 적재된 회사 전체입니다."),
+				"metrics":   tool.Prop("string", "지표 이름 목록입니다. 쉼표로 구분합니다(예: \"rev,op\"). 비우면 전체입니다."),
+				"from":      tool.Prop("string", "시작 기간입니다. \"2024\" 또는 \"2024Q1\" 모양입니다."),
+				"to":        tool.Prop("string", "끝 기간입니다. \"2025\" 또는 \"2025Q4\" 모양입니다."),
+				"offset":    tool.Prop("integer", "몇 번째 값부터 돌려받을지입니다(0부터). 기본 0입니다."),
+				"limit":     tool.Prop("integer", fmt.Sprintf("돌려받을 값의 수입니다. 기본 %d, 최대 %d입니다.", defValues, maxValues)),
+			}),
+			Run: s.getDashboard,
+		},
+	}
+}
+
+type svc struct{ c *api.Client }
+
+func (s *svc) get(ctx context.Context, path string, q url.Values, out any) error {
+	return translate(s.c.Do(ctx, http.MethodGet, path, q, nil, out))
+}
+
+// translate 는 서버 실패를 한국어 한 줄로 바꾼다. 오류 코드는 남긴다.
+func translate(err error) error {
+	if err == nil {
+		return nil
+	}
+	var e *api.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	var msg string
+	switch e.Code {
+	case "F002":
+		msg = "telescope에 조회할 데이터가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요"
+	case "F003":
+		msg = "분석 당시의 데이터를 더 이상 볼 수 없습니다"
+	case "F001":
+		msg = "정정공시로 대체된 표입니다"
+		var gone struct {
+			SupersededBy string `json:"supersededBy"`
+		}
+		if json.Unmarshal(e.Data, &gone) == nil && gone.SupersededBy != "" {
+			msg += ". 대신 표 번호 " + gone.SupersededBy + " 를 읽어 주세요"
+		} else {
+			msg += ". search_filing_tables 로 정정된 공시의 표를 다시 찾아 주세요"
+		}
+	case "C001":
+		msg = "입력값이 올바르지 않습니다"
+		if e.Message != "" && e.Message != "입력값이 올바르지 않습니다." {
+			msg += ": " + strings.TrimRight(e.Message, ".")
+		}
+	case "C002":
+		msg = "찾을 수 없습니다. 번호를 다시 확인해 주세요"
+	case "A002", "A003":
+		msg = "로그인이 필요하거나 만료되었습니다. stela login 을 실행해 주세요"
+	case "A004", "K001":
+		msg = "이 자료를 볼 권한이 없습니다"
+	default:
+		switch {
+		case e.Message != "":
+			msg = strings.TrimRight(e.Message, ".")
+		case e.Status == http.StatusTooManyRequests:
+			msg = "요청이 많아 잠시 막혔습니다. 잠시 후 다시 시도해 주세요"
+		case e.Status >= 500:
+			msg = "telescope 서버에 문제가 생겨 조회하지 못했습니다"
+		default:
+			msg = "telescope 서버가 요청을 처리하지 못했습니다"
+		}
+	}
+	code := e.Code
+	if code == "" {
+		code = "HTTP " + strconv.Itoa(e.Status)
+	}
+	return fmt.Errorf("%s (%s)", msg, code)
+}
+
+// flexInt 는 숫자와 숫자 글 모두 받는다(에이전트가 "12"로 보내는 일이 있다).
+type flexInt struct {
+	v   int64
+	set bool
+}
+
+func (f *flexInt) UnmarshalJSON(b []byte) error {
+	t := strings.Trim(strings.TrimSpace(string(b)), `"`)
+	if t == "" || t == "null" {
+		return nil
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		fl, ferr := strconv.ParseFloat(t, 64)
+		if ferr != nil || fl != float64(int64(fl)) {
+			return fmt.Errorf("정수가 아닙니다: %s", t)
+		}
+		n = int64(fl)
+	}
+	f.v, f.set = n, true
+	return nil
+}
+
+// or 는 값이 없거나 범위를 벗어나면 기본값과 상한으로 맞춘다.
+func (f flexInt) or(def, max int) int {
+	if !f.set || f.v <= 0 {
+		return def
+	}
+	if f.v > int64(max) {
+		return max
+	}
+	return int(f.v)
+}
+
+func (f flexInt) offset() int {
+	if !f.set || f.v < 0 {
+		return 0
+	}
+	return int(f.v)
+}
+
+func parse(args json.RawMessage, into any) error {
+	if len(bytes.TrimSpace(args)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(args, into); err != nil {
+		return fmt.Errorf("입력을 읽지 못했습니다: %v", err)
+	}
+	return nil
+}
+
+func need(name, v string) error {
+	if strings.TrimSpace(v) == "" {
+		return fmt.Errorf("%s 값을 넣어 주세요", name)
+	}
+	return nil
+}
+
+// window 는 [start, start+n) 을 total 안으로 자른다.
+func window(total, start, n int) (lo, hi int) {
+	if start > total {
+		start = total
+	}
+	hi = start + n
+	if hi > total {
+		hi = total
+	}
+	return start, hi
+}
+
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// ---- 공시 표 ----
+
+type hit struct {
+	R     *int   `json:"r,omitempty"`
+	Label string `json:"label,omitempty"`
+	Grp   string `json:"grp,omitempty"`
+	Why   string `json:"why,omitempty"`
+}
+
+type searchItem struct {
+	TableID string       `json:"tableId"`
+	Company string       `json:"company,omitempty"`
+	Title   string       `json:"title,omitempty"`
+	Basis   string       `json:"basis,omitempty"`
+	Period  string       `json:"period,omitempty"`
+	Unit    string       `json:"unit,omitempty"`
+	Score   *json.Number `json:"score,omitempty"`
+	Hits    []hit        `json:"hits,omitempty"`
+}
+
+func (s *svc) searchFilingTables(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		Q     string  `json:"q"`
+		Limit flexInt `json:"limit"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	q := strings.TrimSpace(in.Q)
+	if err := need("q", q); err != nil {
+		return nil, err
+	}
+	if len([]rune(q)) > 200 {
+		return nil, errors.New("검색어는 200자 안으로 넣어 주세요")
+	}
+	var items []searchItem
+	if err := s.get(ctx, "/api/v1/filings/search", url.Values{"q": {q}}, &items); err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []searchItem{}
+	}
+	total := len(items)
+	if n := in.Limit.or(defSearch, maxSearch); total > n {
+		items = items[:n]
+	}
+	for i := range items {
+		if len(items[i].Hits) > 8 {
+			items[i].Hits = items[i].Hits[:8]
+		}
+	}
+	out := map[string]any{"total": total, "tables": items, "truncated": len(items) < total}
+	if len(items) < total {
+		out["note"] = fmt.Sprintf("찾은 표 %d개 가운데 앞의 %d개만 담았습니다. 검색어를 더 구체적으로 넣으면 범위가 좁아집니다.", total, len(items))
+	}
+	if total == 0 {
+		out["note"] = "맞는 표를 찾지 못했습니다. 다른 낱말로 다시 찾아 보세요."
+	}
+	return out, nil
+}
+
+type dataset struct {
+	Version       string `json:"version"`
+	LoadedAt      string `json:"loadedAt"`
+	DataVersionID *int64 `json:"dataVersionId"`
+}
+
+type colPeriod struct {
+	Type  string `json:"type,omitempty"`
+	Start string `json:"start,omitempty"`
+	End   string `json:"end,omitempty"`
+}
+
+type tableRow struct {
+	R      *int            `json:"r,omitempty"`
+	Label  string          `json:"label"`
+	Grp    string          `json:"grp,omitempty"`
+	Depth  *int            `json:"depth,omitempty"`
+	Notes  []string        `json:"notes,omitempty"`
+	Values json.RawMessage `json:"values,omitempty"`
+}
+
+func (s *svc) getFilingTable(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		TableID  string  `json:"tableId"`
+		StartRow flexInt `json:"startRow"`
+		MaxRows  flexInt `json:"maxRows"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(in.TableID)
+	if err := need("tableId", id); err != nil {
+		return nil, err
+	}
+	if strings.Contains(id, "#") {
+		return nil, errors.New("\"#\"이 들어 있는 번호는 원문 표입니다. get_document_table 로 읽어 주세요")
+	}
+	var t struct {
+		TableID      string       `json:"tableId"`
+		RceptNo      string       `json:"rceptNo"`
+		Company      string       `json:"company"`
+		Title        string       `json:"title"`
+		NoteNo       string       `json:"noteNo"`
+		RceptDate    string       `json:"rceptDate"`
+		ReportCode   string       `json:"reportCode"`
+		Basis        string       `json:"basis"`
+		Period       string       `json:"period"`
+		Unit         string       `json:"unit"`
+		Caption      []string     `json:"caption"`
+		Cols         []string     `json:"cols"`
+		ColPeriods   []*colPeriod `json:"colPeriods"`
+		Rows         []tableRow   `json:"rows"`
+		Dataset      *dataset     `json:"dataset"`
+		SupersededBy string       `json:"supersededBy"`
+	}
+	if err := s.get(ctx, "/api/v1/filings/tables/"+url.PathEscape(id), nil, &t); err != nil {
+		return nil, err
+	}
+	if t.TableID == "" {
+		t.TableID = id
+	}
+	if t.Rows == nil {
+		t.Rows = []tableRow{}
+	}
+	if t.Cols == nil {
+		t.Cols = []string{}
+	}
+	total := len(t.Rows)
+	lo, hi := window(total, in.StartRow.offset(), in.MaxRows.or(defRows, maxRows))
+	out := map[string]any{
+		"tableId": t.TableID, "rceptNo": t.RceptNo, "company": t.Company, "title": t.Title,
+		"basis": t.Basis, "period": t.Period, "unit": t.Unit, "cols": t.Cols,
+		"rows": t.Rows[lo:hi], "totalRows": total, "startRow": lo, "truncated": hi < total,
+	}
+	putStr(out, "noteNo", t.NoteNo)
+	putStr(out, "rceptDate", t.RceptDate)
+	putStr(out, "reportCode", t.ReportCode)
+	putStr(out, "supersededBy", t.SupersededBy)
+	if len(t.Caption) > 0 {
+		out["caption"] = t.Caption
+	}
+	if len(t.ColPeriods) > 0 {
+		out["colPeriods"] = t.ColPeriods
+	}
+	putVersion(out, t.Dataset)
+	if hi < total {
+		out["nextStartRow"] = hi
+		out["note"] = fmt.Sprintf("전체 %d행 가운데 %d~%d번째 행만 담았습니다. 이어서 읽으려면 startRow 에 %d 을 넣어 다시 불러 주세요.", total, lo+1, hi, hi)
+	} else if lo == hi && total > 0 {
+		out["note"] = fmt.Sprintf("startRow 가 전체 행 수(%d)를 넘어 담을 행이 없습니다.", total)
+	}
+	return out, nil
+}
+
+func (s *svc) listFilingTables(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		RceptNo string `json:"rceptNo"`
+		NoteNo  string `json:"noteNo"`
+		Basis   string `json:"basis"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	in.RceptNo, in.NoteNo, in.Basis = strings.TrimSpace(in.RceptNo), strings.TrimSpace(in.NoteNo), strings.TrimSpace(in.Basis)
+	for _, p := range [][2]string{{"rceptNo", in.RceptNo}, {"noteNo", in.NoteNo}, {"basis", in.Basis}} {
+		if err := need(p[0], p[1]); err != nil {
+			return nil, err
+		}
+	}
+	if !reRcept.MatchString(in.RceptNo) {
+		return nil, errors.New("rceptNo 는 접수번호 14자리 숫자로 넣어 주세요")
+	}
+	if !reNote.MatchString(in.NoteNo) {
+		return nil, errors.New("noteNo 는 \"12\" 또는 \"15-1\"처럼 숫자로 넣어 주세요")
+	}
+	if in.Basis != "연결" && in.Basis != "별도" {
+		return nil, errors.New("basis 는 \"연결\" 또는 \"별도\"로 넣어 주세요")
+	}
+	var items []struct {
+		TableID string `json:"tableId"`
+		Title   string `json:"title,omitempty"`
+		NoteNo  string `json:"noteNo,omitempty"`
+		Basis   string `json:"basis,omitempty"`
+		Source  string `json:"source,omitempty"`
+		Origin  string `json:"origin,omitempty"`
+	}
+	q := url.Values{"rceptNo": {in.RceptNo}, "noteNo": {in.NoteNo}, "basis": {in.Basis}}
+	if err := s.get(ctx, "/api/v1/filings/tables", q, &items); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"total": len(items), "tables": items}
+	if len(items) == 0 {
+		out["tables"] = []any{}
+		out["note"] = "이 공시에서 그 주석 번호의 표를 찾지 못했습니다."
+	}
+	return out, nil
+}
+
+func (s *svc) getDocumentTable(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		TableID  string  `json:"tableId"`
+		StartRow flexInt `json:"startRow"`
+		MaxRows  flexInt `json:"maxRows"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(in.TableID)
+	if err := need("tableId", id); err != nil {
+		return nil, err
+	}
+	if !strings.Contains(id, "#") {
+		return nil, errors.New("\"#\"이 없는 번호는 공시 표입니다. get_filing_table 로 읽어 주세요")
+	}
+	var t struct {
+		TableID string     `json:"tableId"`
+		Title   string     `json:"title"`
+		Unit    string     `json:"unit"`
+		Origin  string     `json:"origin"`
+		Rows    [][]string `json:"rows"`
+		Dataset *dataset   `json:"dataset"`
+	}
+	// 번호의 # 은 %23 으로 보낸다.
+	if err := s.get(ctx, "/api/v1/filings/document-tables/"+url.PathEscape(id), nil, &t); err != nil {
+		return nil, err
+	}
+	if t.TableID == "" {
+		t.TableID = id
+	}
+	if t.Rows == nil {
+		t.Rows = [][]string{}
+	}
+	total := len(t.Rows)
+	lo, hi := window(total, in.StartRow.offset(), in.MaxRows.or(defRows, maxRows))
+	rows := t.Rows[lo:hi]
+	for _, r := range rows {
+		for i := range r {
+			r[i] = clip(r[i], maxCellChars)
+		}
+	}
+	out := map[string]any{
+		"tableId": t.TableID, "title": t.Title, "rows": rows,
+		"totalRows": total, "startRow": lo, "truncated": hi < total, "verified": false,
+	}
+	putStr(out, "unit", t.Unit)
+	putStr(out, "origin", t.Origin)
+	putVersion(out, t.Dataset)
+	note := "원문에서 글자 그대로 읽은 표입니다. 숫자를 검산하지 않았습니다."
+	if hi < total {
+		out["nextStartRow"] = hi
+		note += fmt.Sprintf(" 전체 %d행 가운데 %d~%d번째 행만 담았습니다. 이어서 읽으려면 startRow 에 %d 을 넣어 다시 불러 주세요.", total, lo+1, hi, hi)
+	}
+	out["note"] = note
+	return out, nil
+}
+
+// ---- 문서 ----
+
+type serverDoc struct {
+	ID          json.Number     `json:"id"`
+	Kind        string          `json:"kind"`
+	Company     string          `json:"company"`
+	Title       string          `json:"title"`
+	Publisher   string          `json:"publisher"`
+	Date        flexDate        `json:"date"`
+	Summary     string          `json:"summary"`
+	Figures     json.RawMessage `json:"figures"`
+	Tags        json.RawMessage `json:"tags"`
+	URL         string          `json:"url"`
+	Uploaded    bool            `json:"uploaded"`
+	DocumentKey string          `json:"documentKey"`
+}
+
+// card 는 목록과 단건이 함께 쓰는 문서의 추린 모양이다.
+func (d serverDoc) card() map[string]any {
+	out := map[string]any{"documentId": docID(d.ID), "kind": d.Kind, "company": d.Company, "title": d.Title}
+	putStr(out, "publisher", d.Publisher)
+	putStr(out, "date", string(d.Date))
+	putStr(out, "url", d.URL)
+	putStr(out, "documentKey", d.DocumentKey)
+	return out
+}
+
+func docID(n json.Number) any {
+	if v, err := n.Int64(); err == nil {
+		return v
+	}
+	return n.String()
+}
+
+func (s *svc) listDocuments(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		Kind    json.RawMessage `json:"kind"`
+		Company string          `json:"company"`
+		Q       string          `json:"q"`
+		Offset  flexInt         `json:"offset"`
+		Limit   flexInt         `json:"limit"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	if k := kinds(in.Kind); k != "" {
+		q.Set("kind", k)
+	}
+	if v := strings.TrimSpace(in.Company); v != "" {
+		q.Set("company", v)
+	}
+	if v := strings.TrimSpace(in.Q); v != "" {
+		q.Set("q", v)
+	}
+	var items []struct {
+		Doc serverDoc `json:"doc"`
+		Why string    `json:"why"`
+	}
+	if err := s.get(ctx, "/api/v1/documents", q, &items); err != nil {
+		return nil, err
+	}
+	total := len(items)
+	lo, hi := window(total, in.Offset.offset(), in.Limit.or(defDocs, maxDocs))
+	docs := make([]map[string]any, 0, hi-lo)
+	for _, it := range items[lo:hi] {
+		c := it.Doc.card()
+		putStr(c, "why", it.Why)
+		docs = append(docs, c)
+	}
+	out := map[string]any{"total": total, "offset": lo, "documents": docs, "truncated": hi < total}
+	if hi < total {
+		out["nextOffset"] = hi
+		out["note"] = fmt.Sprintf("문서 %d건 가운데 %d~%d번째만 담았습니다. 이어서 보려면 offset 에 %d 을 넣거나 kind, company, q 로 좁혀 주세요.", total, lo+1, hi, hi)
+	}
+	if total == 0 {
+		out["note"] = "맞는 문서가 없습니다. 조건을 줄여 다시 찾아 보세요. 조건이 없는데도 비어 있다면 telescope에 적재된 문서가 아직 없는 것입니다."
+	}
+	return out, nil
+}
+
+// kinds 는 글("dart,ir")과 배열(["dart","ir"]) 모두 받아 쉼표 글로 만든다.
+func kinds(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) != nil {
+		var one string
+		if json.Unmarshal(raw, &one) != nil {
+			return ""
+		}
+		list = strings.Split(one, ",")
+	}
+	var out []string
+	for _, k := range list {
+		if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
+			out = append(out, k)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func (s *svc) getDocument(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		DocumentID flexInt `json:"documentId"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	if !in.DocumentID.set || in.DocumentID.v <= 0 {
+		return nil, errors.New("documentId 값을 넣어 주세요")
+	}
+	var d serverDoc
+	if err := s.get(ctx, "/api/v1/documents/"+strconv.FormatInt(in.DocumentID.v, 10), nil, &d); err != nil {
+		return nil, err
+	}
+	if d.ID == "" {
+		d.ID = json.Number(strconv.FormatInt(in.DocumentID.v, 10))
+	}
+	out := d.card()
+	out["uploaded"] = d.Uploaded
+	if d.Summary != "" {
+		out["summary"] = clip(d.Summary, maxSummary)
+		if len([]rune(d.Summary)) > maxSummary {
+			out["summaryTruncated"] = true
+		}
+	}
+	putList(out, "figures", d.Figures, 40)
+	putList(out, "tags", d.Tags, 40)
+	return out, nil
+}
+
+// putList 는 빈 목록이 아니면 앞의 max 개만 담는다.
+func putList(out map[string]any, key string, raw json.RawMessage, max int) {
+	var xs []json.RawMessage
+	if json.Unmarshal(raw, &xs) != nil || len(xs) == 0 {
+		return
+	}
+	if len(xs) > max {
+		out[key+"Total"] = len(xs)
+		xs = xs[:max]
+	}
+	out[key] = xs
+}
+
+func (s *svc) listDocumentUnits(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		DocumentID flexInt `json:"documentId"`
+		Offset     flexInt `json:"offset"`
+		Limit      flexInt `json:"limit"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	if !in.DocumentID.set || in.DocumentID.v <= 0 {
+		return nil, errors.New("documentId 값을 넣어 주세요")
+	}
+	var units []struct {
+		UnitID  string `json:"unitId"`
+		Title   string `json:"title,omitempty"`
+		Page    *int   `json:"page,omitempty"`
+		Preview string `json:"preview,omitempty"`
+	}
+	if err := s.get(ctx, fmt.Sprintf("/api/v1/documents/%d/units", in.DocumentID.v), nil, &units); err != nil {
+		return nil, err
+	}
+	total := len(units)
+	lo, hi := window(total, in.Offset.offset(), in.Limit.or(defUnits, maxUnits))
+	page := units[lo:hi]
+	for i := range page {
+		page[i].Preview = clip(page[i].Preview, 120)
+	}
+	out := map[string]any{"documentId": in.DocumentID.v, "total": total, "offset": lo, "units": page, "truncated": hi < total}
+	if len(page) == 0 {
+		out["units"] = []any{}
+	}
+	if hi < total {
+		out["nextOffset"] = hi
+		out["note"] = fmt.Sprintf("단위 %d개 가운데 %d~%d번째만 담았습니다. 이어서 보려면 offset 에 %d 을 넣어 다시 불러 주세요.", total, lo+1, hi, hi)
+	}
+	if total == 0 {
+		out["note"] = "이 문서에는 읽을 수 있는 본문 단위가 없습니다. 사용자가 올린 문서는 본문 단위를 제공하지 않습니다."
+	}
+	return out, nil
+}
+
+func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		DocumentID flexInt `json:"documentId"`
+		UnitID     string  `json:"unitId"`
+		StartChar  flexInt `json:"startChar"`
+		MaxChars   flexInt `json:"maxChars"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	if !in.DocumentID.set || in.DocumentID.v <= 0 {
+		return nil, errors.New("documentId 값을 넣어 주세요")
+	}
+	unit := strings.TrimSpace(in.UnitID)
+	if err := need("unitId", unit); err != nil {
+		return nil, err
+	}
+	var u struct {
+		UnitID   string   `json:"unitId"`
+		Title    string   `json:"title"`
+		Page     *int     `json:"page"`
+		Text     string   `json:"text"`
+		TableIDs []string `json:"tableIds"`
+	}
+	path := fmt.Sprintf("/api/v1/documents/%d/units/%s", in.DocumentID.v, url.PathEscape(unit))
+	if err := s.get(ctx, path, nil, &u); err != nil {
+		return nil, err
+	}
+	if u.UnitID == "" {
+		u.UnitID = unit
+	}
+	r := []rune(u.Text)
+	total := len(r)
+	lo, hi := window(total, in.StartChar.offset(), in.MaxChars.or(defChars, maxChars))
+	if u.TableIDs == nil {
+		u.TableIDs = []string{}
+	}
+	out := map[string]any{
+		"documentId": in.DocumentID.v, "unitId": u.UnitID, "title": u.Title,
+		"text": string(r[lo:hi]), "tableIds": u.TableIDs,
+		"totalChars": total, "startChar": lo, "truncated": hi < total,
+	}
+	if u.Page != nil {
+		out["page"] = *u.Page
+	}
+	if hi < total {
+		out["nextStartChar"] = hi
+		out["note"] = fmt.Sprintf("본문 %d자 가운데 %d~%d번째 글자만 담았습니다. 이어서 읽으려면 startChar 에 %d 을 넣어 다시 불러 주세요.", total, lo+1, hi, hi)
+	}
+	return out, nil
+}
+
+// ---- 주요 지표 ----
+
+func (s *svc) getDashboard(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		Companies string  `json:"companies"`
+		Metrics   string  `json:"metrics"`
+		From      string  `json:"from"`
+		To        string  `json:"to"`
+		Offset    flexInt `json:"offset"`
+		Limit     flexInt `json:"limit"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	in.From, in.To = strings.ToUpper(strings.TrimSpace(in.From)), strings.ToUpper(strings.TrimSpace(in.To))
+	for _, p := range [][2]string{{"from", in.From}, {"to", in.To}} {
+		if p[1] != "" && !rePeriod.MatchString(p[1]) {
+			return nil, fmt.Errorf("%s 는 \"2025\" 또는 \"2025Q1\" 모양으로 넣어 주세요", p[0])
+		}
+	}
+	if in.From != "" && in.To != "" && periodBound(in.From, true) > periodBound(in.To, false) {
+		return nil, errors.New("from 이 to 보다 뒤입니다. 기간의 순서를 확인해 주세요")
+	}
+	q := url.Values{}
+	// 서버는 빈 항목이 든 쉼표 목록을 받지 않는다.
+	for _, p := range [][2]string{{"companies", csv(in.Companies)}, {"metrics", csv(in.Metrics)}, {"from", in.From}, {"to", in.To}} {
+		if p[1] != "" {
+			q.Set(p[0], p[1])
+		}
+	}
+	type derived struct {
+		Op   string `json:"op,omitempty"`
+		Expr string `json:"expr,omitempty"`
+	}
+	var d struct {
+		Values []struct {
+			Metric  string       `json:"metric"`
+			Company string       `json:"company"`
+			Basis   string       `json:"basis,omitempty"`
+			Period  string       `json:"period"`
+			Value   *json.Number `json:"value"`
+			Unit    string       `json:"unit,omitempty"`
+			TableID string       `json:"tableId,omitempty"`
+			Member  string       `json:"member,omitempty"`
+			Derived *derived     `json:"derived,omitempty"`
+		} `json:"values"`
+		Missing []struct {
+			Metric  string `json:"metric"`
+			Company string `json:"company"`
+			Basis   string `json:"basis,omitempty"`
+			Period  string `json:"period"`
+			Reason  string `json:"reason,omitempty"`
+		} `json:"missing"`
+		Dataset *dataset `json:"dataset"`
+	}
+	if err := s.get(ctx, "/api/v1/dashboard", q, &d); err != nil {
+		if strings.HasSuffix(err.Error(), "(C001)") {
+			return nil, fmt.Errorf("입력값이 올바르지 않습니다. 회사 표기와 지표 이름이 telescope에 있는 것인지 확인해 주세요. companies 를 비우고 부르면 쓸 수 있는 회사 표기를 볼 수 있습니다 (C001)")
+		}
+		return nil, err
+	}
+	total := len(d.Values)
+	lo, hi := window(total, in.Offset.offset(), in.Limit.or(defValues, maxValues))
+	out := map[string]any{"total": total, "offset": lo, "values": append(d.Values[:0:0], d.Values[lo:hi]...), "truncated": hi < total}
+	if total == 0 {
+		out["values"] = []any{}
+	}
+	var notes []string
+	if hi < total {
+		out["nextOffset"] = hi
+		notes = append(notes, fmt.Sprintf("값 %d개 가운데 %d~%d번째만 담았습니다. companies, metrics, from, to 로 좁히거나 offset 에 %d 을 넣어 이어서 받아 주세요.", total, lo+1, hi, hi))
+	}
+	if n := len(d.Missing); n > 0 {
+		out["missingTotal"] = n
+		if n > maxMissing {
+			d.Missing = d.Missing[:maxMissing]
+			notes = append(notes, fmt.Sprintf("값이 없는 칸 %d개 가운데 앞의 %d개만 담았습니다.", n, maxMissing))
+		}
+		out["missing"] = d.Missing
+	}
+	if total == 0 {
+		notes = append(notes, "조건에 맞는 값이 없습니다. 회사 표기, 지표 이름, 기간을 다시 확인해 주세요.")
+	}
+	if len(notes) > 0 {
+		out["note"] = strings.Join(notes, " ")
+	}
+	putVersion(out, d.Dataset)
+	return out, nil
+}
+
+func putStr(out map[string]any, key, v string) {
+	if v != "" {
+		out[key] = v
+	}
+}
+
+// putVersion 은 이번 조회에 쓰인 데이터 판 번호를 붙인다.
+func putVersion(out map[string]any, d *dataset) {
+	if d != nil && d.DataVersionID != nil {
+		out["dataVersionId"] = *d.DataVersionID
+	}
+}
+
+var (
+	reRcept  = regexp.MustCompile(`^[0-9]{14}$`)
+	reNote   = regexp.MustCompile(`^[0-9]{1,3}(-[0-9]{1,3})?$`)
+	rePeriod = regexp.MustCompile(`^[0-9]{4}(Q[1-4])?$`)
+)
+
+// periodBound 는 기간을 견줄 수 있는 수로 바꾼다. 연간은 아래쪽이 그해의 처음, 위쪽이 그해의 끝이다(서버와 같은 규칙).
+func periodBound(p string, low bool) int {
+	y, _ := strconv.Atoi(p[:4])
+	if len(p) == 4 {
+		if low {
+			return y * 10
+		}
+		return y*10 + 9
+	}
+	return y*10 + int(p[5]-'0')
+}
+
+// csv 는 쉼표 목록에서 빈 항목과 겹친 항목을 뺀다.
+func csv(v string) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, x := range strings.Split(v, ",") {
+		if x = strings.TrimSpace(x); x != "" && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// flexDate 는 날짜를 글("2026-01-02")로도, 수의 배열([2026,1,2])로도 받는다.
+type flexDate string
+
+func (d *flexDate) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*d = flexDate(s)
+		return nil
+	}
+	var a []int
+	if json.Unmarshal(b, &a) == nil && len(a) == 3 {
+		*d = flexDate(fmt.Sprintf("%04d-%02d-%02d", a[0], a[1], a[2]))
+	}
+	return nil
+}
