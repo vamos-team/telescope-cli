@@ -83,3 +83,11 @@ def test_read_key_unset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_key_env_names(config: Config) -> None:
     assert config.key_env_names() == sorted([KEY_ENV, "TELE_TEST_DART_KEY"])
+
+
+def test_read_key_strips_pasted_whitespace(monkeypatch):
+    from telescope_cli.config import read_key
+    monkeypatch.setenv("TELE_TEST_PASTED", "  abc123\n")
+    assert read_key("TELE_TEST_PASTED") == "abc123"
+    monkeypatch.setenv("TELE_TEST_PASTED", " \n")
+    assert read_key("TELE_TEST_PASTED") is None

@@ -74,6 +74,66 @@ HELP: tuple[tuple[str, str], ...] = (
 EXIT_WORDS = frozenset({"exit", "quit", "q", ":q", "bye", "종료", "끝", "나가기"})
 """슬래시 없이 쳐도 대화 화면을 끝내는 낱말. 모델에 보내지 않는다."""
 
+#: `/`만 치면 보이는 명령 목록(자주 쓰는 것). 전체는 `/help`.
+PALETTE: tuple[tuple[str, str], ...] = (
+    ("/agenda", "질문 나무 보기 · 고치기"),
+    ("/run", "이어서 조사 (--revisit 멈춘 질문 다시)"),
+    ("/report", "근거 붙은 보고 · /export md 로 파일"),
+    ("/pending", "승인 대기 · 나갈 검색어 원문"),
+    ("/claim", "주장 펼쳐 보기 · 근거 사슬 (--tree)"),
+    ("/bound", "멈춤 기준 · M PM CT · 경계 표"),
+    ("/notes", "관계망 · /path 두 개체 사이의 경로"),
+    ("/add", "자료 넣기 (--date --label)"),
+    ("/mode", "전송 모드 external ↔ local"),
+    ("/status", "모드, 단계, 한도 사용량"),
+    ("/help", "명령 전체"),
+)
+
+#: Tab으로 완성할 `/` 명령 이름.
+COMMANDS: tuple[str, ...] = tuple(sorted({
+    "ask", "run", "status", "report", "agenda", "pending", "approve", "deny", "claim", "notes", "path", "bound",
+    "add", "fetch", "new", "open", "mode", "level", "export", "search", "docs", "show", "premise", "set",
+    "whatif", "accept", "reject", "watch", "scope", "verify", "stop", "help", "quit"}))
+
+STATUS_STYLE = {"answered": ("답함", "green"), "open": ("열림", "blue"), "hold": ("보류", "yellow"),
+                "limit": ("멈춤", "bright_black"), "not_found": ("못 찾음", "bright_black")}
+
+STOP_KIND_STYLE = {"answered": "white on green", "bounded": "white on blue", "frontier": "white on dark_cyan",
+                   "budget": "white on dark_orange3", "waiting": "black on yellow", "user": "black on yellow"}
+
+
+def step_icon(line: str) -> tuple[str, str]:
+    """진행 줄 하나의 표시(글자, 색). 줄 글만 보고 정한다. 꾸밈일 뿐 판정에는 쓰지 않는다."""
+    if "실패" in line or "오류" in line:
+        return "✗", "red"
+    if "승인" in line and ("대기" in line or "기다" in line):
+        return "⏸", "yellow"
+    if "cut" in line or "페이드" in line or "뺀 선택지" in line or "막혀" in line:
+        return "✂", "bright_black"
+    if "1단계 끝" in line or "다시 찾기" in line or "식별자" in line:
+        return "·", "bright_black"
+    return "✓", "green"
+
+
+def tree_lines(nodes: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    """`ops.agenda.show`의 마디(나무 순서)를 ├─ └─ 줄로. (앞머리, 마디)의 목록."""
+    by_parent: dict[str | None, list[dict[str, Any]]] = {}
+    ids = {n["node_id"] for n in nodes}
+    for n in nodes:
+        by_parent.setdefault(n["parent"] if n["parent"] in ids else None, []).append(n)
+    out: list[tuple[str, dict[str, Any]]] = []
+
+    def walk(n: dict[str, Any], prefix: str, last: bool, top: bool) -> None:
+        out.append(("" if top else prefix + ("└─ " if last else "├─ "), n))
+        kids = by_parent.get(n["node_id"], [])
+        child_prefix = "" if top else prefix + ("   " if last else "│  ")
+        for i, k in enumerate(kids):
+            walk(k, child_prefix, i == len(kids) - 1, False)
+
+    for r in by_parent.get(None, []):
+        walk(r, "", True, True)
+    return out
+
 
 def _plain_query(d: dict[str, Any]) -> str:
     """승인 대기의 나갈 검색어를 사람이 읽는 글로. JSON 원문(예전 줄)이면 연결 장치와 검색어를 꺼내 보인다."""
@@ -137,7 +197,23 @@ class Chat:
             self.write(line)
 
     def progress(self, line: str) -> None:
-        self.say(f"  · {line}" if self.console is not None else line, "dim")
+        if self.console is None:
+            self.write(line)
+            return
+        from rich.text import Text
+        body = line
+        if body.startswith("[") and "] " in body:          # 모드는 상태 줄에 있다
+            body = body.split("] ", 1)[1]
+        icon, color = step_icon(body)
+        node, _, rest = body.partition(" ")
+        t = Text("  ")
+        t.append(icon, style=color)
+        if node[:1] == "a" and node[1:5].isdigit():
+            t.append(f" {node} ", style="bright_black")
+            t.append(rest)
+        else:
+            t.append(f" {body}")
+        self.console.print(t)
 
     def busy(self, msg: str) -> Any:
         if self.console is None:
@@ -155,12 +231,57 @@ class Chat:
                 self.write(f"안내: {line}")
 
     def show_report_body(self, report: dict[str, Any]) -> None:
-        if self.console is not None:
-            from rich.markdown import Markdown
-            self.console.rule("보고")
-            self.console.print(Markdown(session.report_markdown(report)))
-        else:
+        if self.console is None:
             self.write(session.report_text(report))
+            return
+        from rich.markdown import Markdown
+        from rich.panel import Panel
+        from rich.text import Text
+        h = session.report_head(report)
+        t = Text()
+        t.append(f" {h['stop_kind'] or '-'} ", style=STOP_KIND_STYLE.get(h["stop_kind"], "reverse"))
+        t.append(f"  {h['title']}", style="bold")
+        for line in h["lines"]:
+            t.append(f"\n{line}", style="bright_black")
+        c = h["counts"]
+        t.append(f"\n답하지 못한 질문 {c['unanswered']} · 걸음 실패 {c['steps_failed']} · 대조 탈락 {c['rejected']}"
+                 f" · 버린 문장 {c['dropped']} · 경계 {c['boundary']} (/bound)", style="bright_black")
+        self.console.print(Panel(t, title="보고", title_align="left", border_style="bright_black"))
+        self.console.print(Markdown(session.report_markdown(report, body_only=True)))
+        self.say("주장 번호는 /claim c000001 --tree · 파일로는 /export md · 멈춘 질문은 /run --revisit", "dim")
+
+    def status_line(self) -> None:
+        """조사·보고 뒤의 상태 줄(모드, 사용량, 승인 대기). 터미널일 때만."""
+        if self.console is None or self.ws is None:
+            return
+        try:
+            u = session.usage_line(self.ws, self.config)
+        except Exception:  # noqa: BLE001 - 상태 줄은 덤이다
+            return
+        from rich.text import Text
+        t = Text()
+        ext = u["mode"] == "external"
+        t.append(f"● {u['mode']}", style="blue" if ext else "green")
+        t.append(" 공개 자료만 밖으로" if ext else " 모든 호출이 사내 모델로", style="bright_black")
+        t.append(f" · 권한 {u['permission']} · 호출 {u['calls']}/{u['max_calls']} · 수집 {u['fetched']}/{u['max_fetch']}",
+                 style="bright_black")
+        if u["pending"]:
+            t.append(f" · 승인 대기 {u['pending']} (/pending)", style="yellow")
+        self.console.print(t)
+
+    def palette(self) -> None:
+        if self.console is None:
+            for cmd, desc in PALETTE:
+                self.write(f"  {cmd:<10} {desc}")
+            return
+        from rich.table import Table
+        t = Table.grid(padding=(0, 3))
+        t.add_column(style="cyan")
+        t.add_column(style="bright_black")
+        for cmd, desc in PALETTE:
+            t.add_row(cmd, desc)
+        self.console.print(t)
+        self.say("Tab으로 명령 이름을 완성한다", "dim")
 
     # ------------------------------------------------------------ 입출력 도움
 
@@ -189,7 +310,12 @@ class Chat:
             mode = self.ws.settings.mode if self.ws else "-"
         except Exception:  # noqa: BLE001 - 설정이 깨졌어도 화면은 뜬다
             mode = "?"
-        return f"[{mode}] {self.ws.root.name if self.ws else '-'} › "
+        name = self.ws.root.name if self.ws else "-"
+        if self.console is None or _LIBEDIT:      # libedit은 \001 \002 안의 색을 글 앞으로 몰아 낸다
+            return f"[{mode}] {name} › "
+        # 색 글자를 \001 \002로 감싸 readline이 줄 길이를 바로 센다
+        color = "34" if mode == "external" else "32"
+        return f"\001\033[{color}m\002● {mode}\001\033[0m\002 {name} \001\033[38;5;173m\002›\001\033[0m\002 "
 
     def _watch(self) -> session.ModelWatch:
         return session.ModelWatch(self.config, self.make_llm)
@@ -319,34 +445,58 @@ class Chat:
 
     def banner(self) -> None:
         h = session.header(self.ws, self.config)
-        tips = ["질문을 그냥 쓴다. 예: <회사>의 최근 분기 매출은 얼마인가",
-                "/help 명령 · /add <파일> 자료 넣기 · /new <폴더> 새 워크스페이스 · exit 끝",
-                "조사 중 Ctrl-C 한 번=다음 걸음에서 멈춤, 두 번=걸음 중단"]
-        rows = [("모델", f"{h['model']}" + (f" (내부 자료: {h['internal_model']})" if h["internal_model"]
-                                          and h["internal_model"] != h["model"] else "")),
-                ("워크스페이스", h["workspace"]), ("전송 모드", h["mode"]), ("권한 수준", h["permission"]),
-                ("기준 시점", h["as_of"])]
+        try:
+            st = session.status(self.ws, self.config)
+            last = session.last_run(self.ws)
+        except Exception as e:  # noqa: BLE001 - 기록이 깨졌어도 화면은 연다
+            self.say(f"워크스페이스 기록을 읽지 못했다: {e}. /status 나 tele verify 로 본다", "yellow")
+            st, last = {"documents": "?", "claims": "?"}, None
+        model = h["model"] + (f" (내부 자료: {h['internal_model']})" if h["internal_model"]
+                              and h["internal_model"] != h["model"] else "")
+        if last is None:
+            past = "아직 없다"
+        else:
+            past = (f"{last['run_id']} · " + (f"{last['stop_kind_ko']}로 멈춤 ({last['stop_kind']})" if last["stop_kind"] else "끝나지 않음")
+                    + f" · 답하지 못한 질문 {last['unanswered']}")
         if self.console is not None:
             from rich.panel import Panel
             from rich.table import Table
             from rich.text import Text
-            t = Table.grid(padding=(0, 2))
-            t.add_column(style="bold cyan")
-            t.add_column()
-            for k, v in rows:
-                t.add_row(k, Text(v))
-            t.add_row("", "")
-            for tip in tips:
-                t.add_row("", Text(tip, style="dim"))
-            self.console.print(Panel(t, title=f"telescope-cli {h['version']}", title_align="left",
-                                     border_style="cyan", expand=False))
+            left = Text()
+            left.append(f"✻ telescope-cli {h['version']}\n", style="bold color(173)")
+            left.append("근거 붙은 재무·공시 조사\n\n", style="bold")
+            left.append(f"{model} · {h['mode']} · {h['permission']}\n기준 시점 {h['as_of']}\n", style="bright_black")
+            left.append(f"{h['workspace']}\n문서 {st['documents']} · 주장 {st['claims']}", style="bright_black")
+            right = Text()
+            right.append("시작하기\n", style="color(173)")
+            right.append("질문을 그냥 쓴다 — 질문 나무를 보이고 Enter 한 번이면 조사한다\n")
+            right.append("/add", style="cyan")
+            right.append(" 파일 · ")
+            right.append("/fetch", style="cyan")
+            right.append(" 주소 — 자료 넣기\n")
+            right.append("/", style="cyan")
+            right.append(" 명령 목록 · ")
+            right.append("/mode local", style="cyan")
+            right.append(" 내부 자료는 사내 모델로만 · exit 끝\n")
+            right.append("조사 중 Ctrl-C 한 번=다음 걸음에서 멈춤, 두 번=걸음 중단\n\n", style="bright_black")
+            right.append("지난 조사\n", style="color(173)")
+            right.append(past, style="bright_black")
+            if last is not None and last["unanswered"]:
+                right.append(" → ", style="bright_black")
+                right.append("/run --revisit", style="cyan")
+            grid = Table.grid(padding=(0, 3))
+            grid.add_column(min_width=30, max_width=44)
+            grid.add_column()
+            grid.add_row(left, right)
+            self.console.print(Panel(grid, border_style="color(173)", expand=False))
         else:
             self.write(f"telescope-cli {h['version']} 대화 화면  워크스페이스 {h['workspace']}")
-            self.write(f"모델 {rows[0][1]}  전송 모드 {h['mode']}  기준 시점 {h['as_of']}  권한 수준 {h['permission']}")
-            self.write("질문을 그냥 쓰면 된다. /help 명령 목록, exit 끝. 조사 중 Ctrl-C 한 번=다음 걸음에서 멈춤, 두 번=걸음 중단")
+            self.write(f"모델 {model}  전송 모드 {h['mode']}  기준 시점 {h['as_of']}  권한 수준 {h['permission']}")
+            self.write(f"문서 {st['documents']} · 주장 {st['claims']} · 지난 조사 {past}")
+            self.write("질문을 그냥 쓰면 된다. / 명령 목록, /help 전체, exit 끝. 조사 중 Ctrl-C 한 번=다음 걸음에서 멈춤, 두 번=걸음 중단")
         self._model_ready()
         for line in session.connector_check(self.ws, self.config):
-            self.say(f"연결 장치 설정: {line}", "yellow")
+            self.say(f"! {line}" if self.console is not None else f"연결 장치 설정: {line}", "yellow")
         n = len(session.pending(self.ws)["pending"])
         if n:
             self.say(f"승인 대기 {n}건이 있다. /pending으로 본다", "yellow")
@@ -373,6 +523,9 @@ class Chat:
                 continue
             if line.lower() in EXIT_WORDS:
                 return 0
+            if line in ("/", "/?"):
+                self.palette()
+                continue
             try:
                 if line.startswith("/"):
                     if self.slash(line[1:]) == "quit":
@@ -505,13 +658,12 @@ class Chat:
             self.show_result(out, watch)
             return
         root = out["root"]
-        self.say("아젠다 초안:", "bold")
         while True:
-            self.dispatch(["agenda", "show", root])
+            self.show_tree(root)
             hint = self._target_hint(root)
             need = hint is not None and not hint["has_target"]
             cands = (hint or {}).get("candidates") or []
-            tip = "Enter=조사 시작 · e=아젠다 고치기 · n=나중에"
+            tip = "Enter=조사 시작 · e=고치기 · d <마디>=빼기 · h <마디>=보류 · +<질문>=가지 더하기 · n=나중에"
             if need:
                 if cands:
                     self.write("하위 질문이 가리킨 개체: " + ", ".join(f"{c['entity_id']} {c['name']}" for c in cands))
@@ -522,9 +674,14 @@ class Chat:
             if low.startswith("e") and len(low) <= 4 or low == "ㄷ":
                 self.edit_agenda()
                 continue
-            if low in ("n", "no", "ㅜ", "나중에", "아니"):
+            if low in ("n", "no", "ㅜ", "q", "나중에", "아니"):
                 self.write("아젠다를 남겨 두었다. /run으로 확정하고 조사한다")
                 return
+            quick = self._tree_key(ans, root)
+            if quick is not None:
+                if quick:
+                    self.dispatch(quick)
+                continue
             if need:
                 target = "" if low in ("", *YES) else ans
                 if not target and len(cands) == 1:
@@ -535,6 +692,60 @@ class Chat:
                     self.write(f"중심 대상 없이 조사한다. 나중에 /agenda edit {root} --target <이름> 으로 정할 수 있다")
             break
         self.run_flow()
+
+    def _tree_key(self, ans: str, root: str) -> list[str] | None:
+        """초안 화면의 짧은 키. `d a0003`(빼기), `h a0003`(보류), `+질문`(뿌리 밑에 더하기).
+        키가 아니면 None(대상 이름 등으로 읽는다), 키인데 인자가 빠졌으면 빈 목록(안내만 하고 다시 묻는다).
+        `d`·`h`는 뒤가 마디 번호일 때만 키로 본다. 그래야 "D 램" 같은 대상 이름을 그대로 받는다."""
+        text = ans.strip()
+        if text.startswith("+"):
+            q = text[1:].strip()
+            if not q:
+                self.write("+ 뒤에 더할 질문을 쓴다. 예: +계약 상대방은 누구인가")
+                return []
+            return ["agenda", "add", q, "--kind", "value", "--parent", root]
+        head, _, rest = text.partition(" ")
+        rest = rest.strip().lower()
+        if head.lower() in ("d", "h"):
+            if not rest:
+                self.write(f"{head} 뒤에 마디 번호를 쓴다. 예: {head} a0003")
+                return []
+            if rest[:1] == "a" and rest[1:].isdigit():
+                return ["agenda", "drop" if head.lower() == "d" else "hold", rest]
+        return None
+
+    def show_tree(self, root: str) -> None:
+        """아젠다 초안을 ├─ └─ 나무로 보인다. 터미널이 아니면 `tele agenda show`와 같은 줄을 낸다."""
+        if self.console is None:
+            self.dispatch(["agenda", "show", root])
+            return
+        from rich.panel import Panel
+        from rich.text import Text
+        from ..ops import agenda as agenda_ops
+        try:
+            out = agenda_ops.show(self.ws, root)
+        except ValueError as e:
+            self.say(f"오류: {e}", "red")
+            return
+        nodes = out["nodes"]
+        t = Text()
+        for i, (prefix, n) in enumerate(tree_lines(nodes)):
+            if i:
+                t.append("\n")
+            label, color = STATUS_STYLE.get(n["status"], (n["status"], "white"))
+            t.append(prefix, style="bright_black")
+            t.append(f"{n['node_id']} ", style="bright_black")
+            t.append(f"{n['kind']:<9}", style="cyan")
+            t.append(n["question"], style="bright_black" if n.get("origin") == "code" else None)
+            if n.get("origin") == "code":
+                t.append("  (코드)", style="bright_black")
+            if n["status"] != "open":
+                t.append(f"  [{label}]", style=color)
+            if n.get("watched"):
+                t.append("  ★", style="yellow")
+        depth = max((int(n.get("indent") or 0) for n in nodes), default=0)
+        self.console.print(Panel(t, title=f"질문 나무 초안 · 마디 {len(nodes)} · 깊이 {depth}", title_align="left",
+                                 border_style="bright_black"))
 
     def _target_hint(self, root: str) -> dict[str, Any] | None:
         """뿌리 마디에 대상 개체가 없으면 대상을 한 번 받는다. 대상이 없으면 공시와 웹·뉴스를 밖에서 찾지 않는다."""
@@ -578,6 +789,7 @@ class Chat:
         if out.get("report"):
             self.show_report_body(out["report"])
             self.say(f"보고 파일: reports/{out['report']['report_id']}.json  (/export로 Markdown을 만든다)", "dim")
+        self.status_line()
         if self.pending_flow(quiet=True) and self.confirm("승인한 것으로 조사를 이어 갈까?", default=True):
             self.run_flow()
 
@@ -594,6 +806,7 @@ class Chat:
         self._model_errors(watch)
         self.show_report_body(out)
         self.write(f"보고 파일: reports/{out['report_id']}.json")
+        self.status_line()
 
     # ------------------------------------------------------------ 승인
 
@@ -617,26 +830,59 @@ class Chat:
         node = f" 마디 {r['node_id']}" if r.get("node_id") else ""
         return f"[{r['req_id']}] {KIND_KO.get(kind, kind)}{node}: {body}"
 
+    def _box(self, r: dict[str, Any], i: int, total: int, keys: str) -> None:
+        """승인 요청 하나를 상자로(터미널), 아니면 글 줄로."""
+        if self.console is None:
+            self.write(self._describe(r))
+            return
+        from rich.panel import Panel
+        from rich.text import Text
+        kind = r.get("kind")
+        d = r.get("detail") or {}
+        body = self._describe(r).split(": ", 1)[-1]
+        t = Text(body, style="bold")
+        meta = [f"표시 {r.get('label') or '-'}"]
+        if r.get("node_id"):
+            meta.append(f"마디 {r['node_id']}")
+        if kind == "external_query":
+            meta.append("승인하면 한도 안에서 바로 찾는다")
+        elif kind == "fetch" and d.get("url"):
+            meta.append(str(d["url"]))
+        t.append("\n" + " · ".join(meta), style="bright_black")
+        t.append("\n" + keys)
+        from rich.markup import escape
+        self.console.print(Panel(t, title=escape(f"승인 {i}/{total} · {KIND_KO.get(kind, kind)} [{r['req_id']}]"),
+                                 title_align="left", border_style="yellow"))
+
     def pending_flow(self, *, quiet: bool) -> int:
-        """승인 대기를 하나씩 보이고 y/n/Enter로 정한다. 승인한 수를 돌려준다."""
+        """승인 대기를 하나씩 보이고 키로 정한다. 승인한 수를 돌려준다.
+        y=승인, n=거절, Enter=나중에, q=그만, a=이 요청과 남은 같은 종류 가운데 한꺼번에 승인해도 되는 것
+        (`tele approve --all`이 건너뛰지 않는 것: internal이거나 local 모드의 검색어, 후보 고르기는 빼고)을 모두 승인."""
         rows = session.pending(self.ws)["pending"]
         if not rows:
             if not quiet:
                 self.write("승인 대기가 없다")
             return 0
-        self.write(f"승인 대기 {len(rows)}건. y=승인, n=거절, Enter=건너뛰기, q=그만")
+        if self.console is None:
+            self.write(f"승인 대기 {len(rows)}건. y=승인, n=거절, Enter=건너뛰기, a=남은 같은 종류 모두 승인, q=그만")
         approved = 0
-        for r in rows:
-            self.write(self._describe(r))
+        bulk: set[str] = set()                 # a로 한꺼번에 승인하기로 한 종류
+        for i, r in enumerate(rows, 1):
+            kind = r.get("kind")
             d = r.get("detail") or {}
             cands = d.get("candidates") or []
-            if r.get("kind") == "question":
-                self.write("  (질문에는 답을 /premise 로 적거나 마디를 고친다. 여기서는 건너뛴다)")
+            can_bulk = kind in ("fetch", "external_query") and session.bulk_ok(self.ws, r)
+            if kind in bulk and can_bulk:
+                approved += self._decide(r["req_id"], True)
                 continue
-            if r.get("kind") == "code" and cands:
-                for i, c in enumerate(cands, 1):
-                    self.write(f"  {i}. {c.get('name')} {c.get('key')}={c.get('value')}")
-                ans = self.ask_line("  고를 후보 번호(n=모두 거절, Enter=건너뛰기, q=그만)", "").lower()
+            if kind == "question":
+                self._box(r, i, len(rows), "질문에는 답을 /premise 로 적거나 마디를 고친다. 여기서는 건너뛴다")
+                continue
+            if kind == "code" and cands:
+                self._box(r, i, len(rows), "후보 번호를 쓴다 · n 모두 거절 · Enter 나중에 · q 그만")
+                for j, c in enumerate(cands, 1):
+                    self.write(f"  {j}. {c.get('name')} {c.get('key')}={c.get('value')}")
+                ans = self.ask_line("  고를 후보 번호", "").lower()
                 if ans == "q":
                     break
                 if ans.isdigit():
@@ -644,10 +890,17 @@ class Chat:
                 elif ans in ("n", "ㅜ"):
                     self._decide(r["req_id"], False)
                 continue
+            keys = "y 승인 · n 거절 · Enter 나중에 · q 그만"
+            if can_bulk:
+                keys += " · a 남은 같은 종류도 모두 승인"
+            self._box(r, i, len(rows), keys)
             ans = self.ask_line("  승인할까?", "").lower()
             if ans == "q":
                 break
-            if ans in YES:
+            if ans == "a" and can_bulk:
+                bulk.add(kind)
+                approved += self._decide(r["req_id"], True)
+            elif ans in YES:
                 approved += self._decide(r["req_id"], True)
             elif ans in ("n", "no", "ㅜ", "아니"):
                 self._decide(r["req_id"], False)
@@ -693,7 +946,42 @@ def readline_input(history: Path | None = None) -> Callable[[str], str]:
             atexit.register(lambda: _save_history(readline, history))
         except OSError:
             pass
+    global _LIBEDIT
+    _LIBEDIT = "libedit" in (getattr(readline, "__doc__", "") or "")
+    _install_completion(readline)
     return input
+
+
+_LIBEDIT = False
+"""줄 편집이 libedit(macOS 기본)인가. 그러면 프롬프트에 색을 넣지 않는다."""
+
+
+def complete_slash(text: str, line: str) -> list[str]:
+    """줄 맨 앞의 `/이름`만 완성한다. 인자 자리는 완성하지 않는다."""
+    if not line.startswith("/") or " " in line:
+        return []
+    stem = line[1:]
+    return ["/" + c for c in COMMANDS if c.startswith(stem)] if text.startswith("/") else \
+        [c for c in COMMANDS if c.startswith(stem)]
+
+
+def _install_completion(readline: Any) -> None:
+    def completer(text: str, state: int) -> str | None:
+        try:
+            hits = complete_slash(text, readline.get_line_buffer())
+        except Exception:  # noqa: BLE001 - 완성은 덤이다
+            return None
+        return hits[state] if state < len(hits) else None
+
+    try:
+        readline.set_completer(completer)
+        readline.set_completer_delims(" \t\n")
+        if "libedit" in (getattr(readline, "__doc__", "") or ""):   # macOS 기본 파이썬
+            readline.parse_and_bind("bind ^I rl_complete")
+        else:
+            readline.parse_and_bind("tab: complete")
+    except Exception:  # noqa: BLE001 - pragma: no cover
+        pass
 
 
 def _save_history(readline: Any, path: Path) -> None:
@@ -708,4 +996,4 @@ def default_history() -> Path:
     return Path(base) / "telescope-cli" / "chat_history"
 
 
-__all__ = ["Chat", "HELP", "default_history", "readline_input"]
+__all__ = ["Chat", "COMMANDS", "HELP", "PALETTE", "complete_slash", "default_history", "readline_input", "step_icon", "tree_lines"]
