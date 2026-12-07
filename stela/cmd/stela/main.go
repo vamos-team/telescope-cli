@@ -67,7 +67,7 @@ func usage() {
 
   stela              대화를 시작합니다
   stela "질문"        질문 하나에 답하고 끝냅니다
-  stela login        telescope 계정으로 로그인합니다
+  stela login        telescope 계정으로 로그인합니다 (다른 서버: stela login --server <주소>)
   stela logout       로그인 정보를 지웁니다
   stela status       로그인과 연결 상태를 보여 줍니다
   stela tools        에이전트가 쓸 수 있는 도구 목록을 보여 줍니다
@@ -125,11 +125,17 @@ func runLogin() error {
 		return err
 	}
 	r := bufio.NewReader(os.Stdin)
+	// 주소는 묻지 않는다. 다른 서버에 붙을 때만 stela login --server <주소> 로 준다
 	server := cfg.Server
-	if server == "" {
+	if server == "" || !strings.Contains(server, ".") && !strings.Contains(server, "localhost") {
 		server = defaultServer
 	}
-	server = ask(r, "telescope 주소", server)
+	for i, a := range os.Args {
+		if a == "--server" && i+1 < len(os.Args) {
+			server = os.Args[i+1]
+		}
+	}
+	fmt.Printf("telescope 에 로그인합니다 (%s)\n", server)
 	emp := ask(r, "사번", cfg.EmployeeNo)
 	if emp == "" {
 		return errors.New("사번을 입력해 주세요")
