@@ -76,6 +76,7 @@ type Options struct {
 	InternalDir string // 사내 자료 폴더. 비면 파일 읽기 도구를 주지 않는다. 있으면 claude 를 이 폴더에서 실행한다
 	Prompt      string // 비면 대화형
 	Model       string
+	Canvas      string // 지금 작업 중인 캔버스("177 「이름」"). 비면 정해진 캔버스가 없다
 }
 
 // 주지 않는 도구: 쓰기, 실행, 웹.
@@ -157,7 +158,7 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		"--mcp-config", path, "--strict-mcp-config",
 		"--restricted",
 		"--tools", builtin,
-		"--append-system-prompt", SystemPrompt(dir),
+		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(opt.Canvas, strings.TrimSpace(opt.Prompt) != ""),
 		"--allowedTools", "mcp__stela",
 		"--disallowedTools", strings.Join(denied, ","),
 	)

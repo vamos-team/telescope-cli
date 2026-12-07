@@ -34,3 +34,22 @@ func SystemPrompt(internalDir string) string {
 `)
 	return b.String()
 }
+
+// CanvasNote 는 지금 작업 중인 캔버스를 에이전트에게 알리는 지침이다. canvas 는 "177 「이름」" 같은 글이고, 비면 정해진 캔버스가 없다.
+func CanvasNote(canvas string, oneShot bool) string {
+	var b strings.Builder
+	b.WriteString("\n[지금 작업 중인 캔버스]\n")
+	if strings.TrimSpace(canvas) != "" {
+		b.WriteString("- 지금 작업 중인 캔버스는 " + canvas + " 입니다. 카드와 메모는 이 캔버스에 올립니다. 도구의 canvas_id 를 비우면 이 캔버스에 반영됩니다.\n")
+		b.WriteString("- 새 캔버스는 사용자가 \"새 캔버스\", \"다른 캔버스에\"처럼 분명히 말했을 때만 만듭니다. 주제가 달라 보여도 먼저 만들지 않습니다.\n")
+		b.WriteString("- 올리기 전에 open_canvas 로 이미 있는 카드를 확인하고, 같은 표나 문서를 다시 올리지 않습니다.\n")
+		return b.String()
+	}
+	b.WriteString("- 아직 정해진 캔버스가 없습니다.\n")
+	if oneShot {
+		b.WriteString("- 캔버스에 올려야 하면 list_canvases 로 내 캔버스를 보고, 주제가 맞는 캔버스가 하나 있으면 그 캔버스에 올립니다. 없으면 새로 만들고, 어느 캔버스에 올렸는지 답의 첫 줄에 알립니다.\n")
+	} else {
+		b.WriteString("- 캔버스에 올려야 하면 먼저 list_canvases 로 내 캔버스를 보여 주고, 어느 캔버스에 올릴지 또는 새로 만들지 사용자에게 물어봅니다.\n")
+	}
+	return b.String()
+}

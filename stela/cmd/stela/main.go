@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,15 +47,15 @@ func main() {
 		err = runMCP()
 	case "tools":
 		err = runTools()
+	case "canvas":
+		err = runCanvas(args[1:])
 	case "version", "--version", "-v":
 		fmt.Println("stela (telescope-cli) " + version)
 	case "help", "--help", "-h":
 		usage()
-	case "":
-		err = runChat("")
 	default:
-		// 명령이 아니면 질문으로 보고 한 번 답한 뒤 끝낸다
-		err = runChat(strings.Join(args, " "))
+		// 명령이 아니면 질문으로 보고 한 번 답한 뒤 끝낸다. 질문이 없으면 대화를 시작한다
+		err = runChat(chatArgs(args))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, auth.Explain(err))
@@ -67,6 +68,10 @@ func usage() {
 
   stela              대화를 시작합니다
   stela "질문"        질문 하나에 답하고 끝냅니다
+  stela canvas       내 캔버스 목록을 보여 줍니다 (* 는 지금 작업 중인 캔버스)
+  stela canvas 177   작업할 캔버스를 정합니다. 이후의 카드와 메모는 이 캔버스에 올라갑니다
+  stela canvas none  작업 중인 캔버스를 비웁니다
+  stela --canvas 177 "질문"   그 캔버스로 바꿔서 질문합니다
   stela login        telescope 계정으로 로그인합니다 (다른 서버: stela login --server <주소>)
   stela logout       로그인 정보를 지웁니다
   stela status       로그인과 연결 상태를 보여 줍니다
@@ -245,7 +250,125 @@ func runMCP() error {
 	return mcp.Serve(ctx, os.Stdin, os.Stdout, "stela", version, tools(cfg))
 }
 
-func runChat(prompt string) error {
+// chatOpts 는 대화에 넘기는 인자다.
+type chatOpts struct {
+	prompt string
+	canvas string // --canvas 로 준 번호. 비면 설정의 캔버스
+}
+
+func chatArgs(args []string) chatOpts {
+	var o chatOpts
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--canvas" && i+1 < len(args) {
+			o.canvas = args[i+1]
+			i++
+			continue
+		}
+		rest = append(rest, args[i])
+	}
+	o.prompt = strings.Join(rest, " ")
+	return o
+}
+
+// callTool 은 도구 하나를 이름으로 불러 결과를 map 으로 받는다.
+func callTool(cfg *config.Config, name string, args map[string]any) (map[string]any, error) {
+	for _, t := range tools(cfg) {
+		if t.Name != name {
+			continue
+		}
+		raw, _ := json.Marshal(args)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		v, err := t.Run(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(v)
+		out := map[string]any{}
+		_ = json.Unmarshal(b, &out)
+		return out, nil
+	}
+	return nil, errors.New("도구를 찾지 못했습니다: " + name)
+}
+
+func canvasList(cfg *config.Config) ([]map[string]any, error) {
+	out, err := callTool(cfg, "list_canvases", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var list []map[string]any
+	if arr, ok := out["canvases"].([]any); ok {
+		for _, x := range arr {
+			if m, ok := x.(map[string]any); ok {
+				list = append(list, m)
+			}
+		}
+	}
+	return list, nil
+}
+
+// canvasLabel 은 번호에 이름을 붙인 글이다. 목록에 없으면 빈 글.
+func canvasLabel(list []map[string]any, id string) string {
+	for _, m := range list {
+		if fmt.Sprint(m["canvas_id"]) == id {
+			return fmt.Sprintf("%s번 「%v」", id, m["name"])
+		}
+	}
+	return ""
+}
+
+func runCanvas(args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Server == "" {
+		return api.ErrNotLoggedIn
+	}
+	list, err := canvasList(cfg)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		if len(list) == 0 {
+			fmt.Println("아직 캔버스가 없습니다. stela 에서 \"새 캔버스를 만들어 줘\"라고 하면 만들어 줍니다.")
+			return nil
+		}
+		for _, m := range list {
+			mark := " "
+			if fmt.Sprint(m["canvas_id"]) == cfg.CanvasID {
+				mark = "*"
+			}
+			fmt.Printf("%s %4v  %v  (%v, 카드 %v장, %v)\n", mark, m["canvas_id"], m["name"], m["quarter"], m["card_count"], m["my_role"])
+		}
+		if cfg.CanvasID == "" {
+			fmt.Println("\n작업할 캔버스를 정하려면: stela canvas <번호>")
+		}
+		return nil
+	}
+	if args[0] == "none" {
+		cfg.CanvasID = ""
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		fmt.Println("작업 중인 캔버스를 비웠습니다.")
+		return nil
+	}
+	label := canvasLabel(list, args[0])
+	if label == "" {
+		return errors.New("그 번호의 캔버스를 찾지 못했습니다. stela canvas 로 목록을 확인해 주세요")
+	}
+	cfg.CanvasID = args[0]
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	fmt.Printf("✓ 이제 %s 캔버스에서 작업합니다.\n", label)
+	return nil
+}
+
+func runChat(o chatOpts) error {
+	prompt := o.prompt
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -267,7 +390,30 @@ func runChat(prompt string) error {
 	if err != nil {
 		return err
 	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt})
+	// 작업 중인 캔버스: --canvas 가 있으면 이번 실행 동안 그 캔버스. 지워졌거나 볼 수 없으면 비운다
+	canvasID := cfg.CanvasID
+	if o.canvas != "" {
+		canvasID = o.canvas
+	}
+	label := ""
+	if canvasID != "" {
+		if list, err := canvasList(cfg); err == nil {
+			label = canvasLabel(list, canvasID)
+		}
+		if label == "" && o.canvas != "" {
+			return errors.New("그 번호의 캔버스를 찾지 못했습니다. stela canvas 로 목록을 확인해 주세요")
+		}
+		if label == "" {
+			canvasID = ""
+		}
+		if cfg.CanvasID != canvasID {
+			cfg.CanvasID = canvasID
+			if err := cfg.Save(); err != nil {
+				return err
+			}
+		}
+	}
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt, Canvas: label})
 	if err != nil {
 		return err
 	}
@@ -283,6 +429,11 @@ func runChat(prompt string) error {
 			fmt.Printf(" · 사내 자료 %s", cfg.InternalDir)
 		}
 		fmt.Println()
+	}
+	if label != "" {
+		fmt.Fprintf(os.Stderr, "캔버스: %s\n", label)
+	} else {
+		fmt.Fprintln(os.Stderr, "캔버스: 정하지 않음 (stela canvas 로 고를 수 있습니다)")
 	}
 	signal.Ignore(os.Interrupt) // Ctrl-C 는 Claude Code 가 받는다
 	err = cmd.Run()
