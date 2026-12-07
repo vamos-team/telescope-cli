@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable
+from decimal import Decimal, InvalidOperation
+from typing import Any, Iterable
 
 from .. import labels
 from ..search.tokenize import proper_nouns
@@ -131,6 +132,24 @@ def tag_of(claims: list[dict]) -> str:
     return "fact"
 
 
+#: 계산 결과의 배수 낱말. 배수를 빼고 값과 단위만 보이면 "5000원"처럼 배수만큼 틀린 수가 된다
+_SCALE_WORDS = {"1000": "천", "1000000": "백만", "100000000": "억", "1000000000000": "조"}
+
+
+def scale_word(scale: Any) -> str:
+    """배수(십진수 글자)를 값 뒤에 붙일 낱말로. 1이거나 없거나 `unknown`이면 빈 글."""
+    if scale is None or str(scale) in ("", "1", "unknown"):
+        return ""
+    try:
+        d = Decimal(str(scale))
+    except InvalidOperation:
+        return f"(×{scale})"
+    key = str(int(d)) if d == d.to_integral_value() else str(scale)
+    if key == "1":
+        return ""
+    return _SCALE_WORDS.get(key, f"(×{scale})")
+
+
 def claim_field(claim: dict, field: str | None) -> str:
     """자리표시를 채울 값. 값이 없으면 "미확인"."""
     kind = claim.get("kind")
@@ -142,13 +161,16 @@ def claim_field(claim: dict, field: str | None) -> str:
             return claim.get("quote") or "미확인" if field else (claim.get("item") or claim.get("quote") or "미확인")
         if kind == "calc":
             r = claim.get("result") or {}
-            return f"{r.get('value')}{r.get('unit') or ''}"
+            return f"{r.get('value')}{scale_word(r.get('scale'))}{r.get('unit') or ''}"
         if kind == "estimate":
             v = claim.get("value") or {}
+            # `like`에서 복사한 배수와 단위를 붙인다. 모르면(`unknown`) 값만 보인다
+            unit = claim.get("unit")
+            tail = "" if unit in (None, "unknown") else f"{scale_word(claim.get('scale'))}{unit}"
             if v.get("num") is not None:
-                return str(v["num"])
+                return f"{v['num']}{tail}"
             if v.get("low") is not None:
-                return f"{v['low']}~{v['high']}"
+                return f"{v['low']}~{v['high']}{tail}"
             return str(v.get("label") or "미확인")
         if kind == "premise":
             num = claim.get("num")

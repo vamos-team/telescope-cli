@@ -489,3 +489,18 @@ def test_set_estimate_value_takes_input_mode(ws, chain) -> None:
     out = claims.set_value(ws, chain["e"], value="6")
     assert store.view(ws).get(out["claim"]["claim_id"])["label"] == "internal"
     assert claims.verify_all(ws)["ok"]
+
+
+def test_claim_add_subject_by_name(ws, basic_doc) -> None:
+    """`--subject`는 `watch`, `bound entity`처럼 개체 이름도 받는다. 없는 이름은 개체를 만들지 않고 실패한다."""
+    from telescope_cli.notes import resolve, store as notes_store
+    eid = resolve.ensure(ws, "A사", "company", None, "public")
+    r = tele(ws, "claim", "add", "--loc", f"{basic_doc}#s0002.u004", "--speaker", "party", "--nature", "actual",
+             "--subject", "A사")
+    assert r.exit_code == 0, r.output
+    assert store.load(ws)[-1]["subject"] == eid
+    n = len(notes_store.current_entities(ws))
+    r = tele(ws, "claim", "add", "--loc", f"{basic_doc}#s0002.u004", "--speaker", "party", "--nature", "actual",
+             "--subject", "없는회사")
+    assert r.exit_code == 1 and "없는 개체다" in r.output
+    assert len(notes_store.current_entities(ws)) == n

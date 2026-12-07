@@ -384,3 +384,17 @@ def test_key_idle_only_run_is_frontier(tmp_path):
     assert out["stop_reason"] in ("all_closed", "no_new_claims")
     assert out["report"]["bounds"]["stop_kind"] == "frontier"
     assert runlog.events(env.ws, out["run_id"], "run_end")[-1]["stop_kind"] == "frontier"
+
+
+def test_plan_new_name_resolves_existing_entity_of_any_type(tmp_path):
+    """`plan`이 낸 새 이름이 종류가 다른(`company`) 기존 개체와 같으면 그 개체로 푼다. 같은 이름의 `other` 개체를
+    새로 만들지 않는다(03의 T04 기록: 종류를 주지 않은 이름은 종류와 관계없이 푼다)."""
+    from telescope_cli.notes import store as notes_store
+    env = loop_env(tmp_path)
+    before = len(notes_store.current_entities(env.ws))
+    ext, loc, llms = brains(children=[{"kind": "locate", "question": "A사의 매출 위치는 어디인가", "target": "A사"}])
+    out, _ = _ask(env, llms)
+    tree = agenda_store.load(env.ws)
+    kids = tree.children(out["report"]["root"])
+    assert kids and kids[0].target.entity == env.ent_a
+    assert len(notes_store.current_entities(env.ws)) == before

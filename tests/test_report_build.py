@@ -42,3 +42,22 @@ def test_freshness_rule_9(tmp_path):
     ev = next(e for e in rep["evidence"] if e["claim_id"] == cid)
     assert ev["freshness_checked"] is False
     assert not jsonl.read(env.ws.reports_dir / "x.json")             # write=False면 쓰지 않는다
+
+
+def test_parent_closed_by_child_claims_gets_no_duplicate_template(tmp_path):
+    """위 마디가 자식의 주장으로 닫혀도 틀 문장을 자식의 모델 문장과 겹쳐 붙이지 않는다(규칙 6).
+    틀 문장은 그 주장으로 닫힌 가장 아래 마디에 한 번만 붙는다."""
+    env, root, kid, cid = _env(tmp_path)
+    close.apply(env.ws, root.node_id)
+    from telescope_cli.agenda import store as agenda_store
+    assert cid in agenda_store.get(env.ws, root.node_id).closed_by
+    drafts = {kid.node_id: [{"text": "{C1.value}", "claims": [cid], "handles": {"C1": cid}, "by": "model"}]}
+    rep = report_build.build(env.ws, None, root.node_id, drafts=drafts, write=False)
+    mine = [s for s in rep["sentences"] if cid in s["claims"] and "이후 자료" not in s["text"]]
+    assert [s["by"] for s in mine] == ["model"]
+    assert all(s["node_id"] == kid.node_id for s in mine)
+    # 모델 문장이 없으면 틀 문장은 하나이고 자식 마디에 붙는다
+    rep = report_build.build(env.ws, None, root.node_id, write=False)
+    tpl = [s for s in rep["sentences"] if cid in s["claims"] and s["by"] == "code" and s["tag"] != "absence"
+           and "이후 자료" not in s["text"]]
+    assert len(tpl) == 1 and tpl[0]["node_id"] == kid.node_id

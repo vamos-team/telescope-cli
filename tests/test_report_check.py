@@ -99,3 +99,15 @@ def test_contains_internal_counts_conflict_partner(tmp_path) -> None:
     assert any(s["claims"] == [pub] for s in rep["sentences"]), rep["sentences"]
     assert any(e["claim_id"] == intl for e in rep["evidence"])
     assert rep["contains_internal"] is True
+
+
+def test_calc_and_estimate_value_keep_scale() -> None:
+    """계산과 추정의 `{C.value}`는 배수를 함께 보인다. 배수를 빼면 백만 배 틀린 수가 된다."""
+    from telescope_cli.report.check import claim_field
+    calc = {"kind": "calc", "result": {"value": "5000", "unit": "원", "scale": "1000000"}}
+    assert claim_field(calc, "value") == "5000백만원"
+    assert claim_field({"kind": "calc", "result": {"value": "12.5", "unit": "%", "scale": "1"}}, "value") == "12.5%"
+    est = {"kind": "estimate", "value": {"num": "30", "low": None, "high": None, "label": None},
+           "unit": "원", "scale": "100000000"}
+    assert claim_field(est, "value") == "30억원"
+    assert claim_field({**est, "unit": "unknown", "scale": "unknown"}, "value") == "30"

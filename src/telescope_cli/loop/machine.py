@@ -428,7 +428,9 @@ class Machine:
                     ent = next((e for e in reqs.entities if e["name"] == req["target_name"]), None)
                     lab = labels.merge([ent["label"] if ent else req["label"], req["label"]])
                     try:
-                        eid = resolve.ensure(self.ws, req["target_name"], "other", None, lab, run_id=self.run_id)
+                        # 종류를 주지 않은 이름은 종류와 관계없이 풀고, 새 개체만 `other`로 만든다(03의 T04 기록)
+                        eid = resolve.resolve(self.ws, req["target_name"]) or \
+                            resolve.ensure(self.ws, req["target_name"], "other", None, lab, run_id=self.run_id)
                     except ValueError:
                         continue
                     target = {"entities": [eid]}

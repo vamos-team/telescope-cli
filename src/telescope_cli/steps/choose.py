@@ -183,8 +183,12 @@ def build(ws: Workspace, node: Any, options: list[Any], *, wv: WsView | None = N
             line, lab, masked = _call_line(ws, c, claims, rejected)
             b.add(line, lab, masked_text=masked)
     if last_note is not None:
-        b.add(f"직전 거부: {last_note.text}", last_note.label,
-              masked_text=f"직전 거부: {getattr(last_note, 'reason', None) or 'rejected'}")
+        # 사유가 있는 줄만 거부다. 성공한 행동의 요약 줄을 거부로 보이면 모델이 잘 된 선택을 피한다
+        reason = getattr(last_note, "reason", None)
+        if reason:
+            b.add(f"직전 거부: {last_note.text}", last_note.label, masked_text=f"직전 거부: {reason}")
+        else:
+            b.add(f"직전 행동: {last_note.text}", last_note.label, masked_text="직전 행동")
     if remaining:
         b.add("남은 한도: " + ", ".join(f"{k} {v}" for k, v in sorted(remaining.items())), labels.PUBLIC)
     b.meta.update(options=by_handle, executed=frozenset(getattr(options, "executed", ()) or ()))

@@ -59,7 +59,12 @@ def claim_add(
     if node is not None and agenda_store.get(ws, node) is None:
         raise ValueError(f"없는 마디다: {node}")
     if subject is not None and notes_store.get_entity(ws, subject) is None:
-        raise ValueError(f"없는 개체다: {subject}")
+        # 다른 조작(`watch`, `bound entity`, `agenda edit --target`)처럼 이름도 받는다. 새 개체는 만들지 않는다
+        from ..notes import resolve as notes_resolve
+        found = notes_resolve.resolve(ws, subject)
+        if found is None:
+            raise ValueError(f"없는 개체다: {subject}")
+        subject = found
     request = {"kind": ClaimKind.FACT.value, "loc": loc, "speaker": speaker, "nature": nature, "item": item,
                "subject": subject, "period": period, "supersedes": supersedes}
     # item은 사용자가 쓴 글일 수 있다. 표시는 지금의 전송 모드가 정한다.

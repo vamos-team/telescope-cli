@@ -166,15 +166,21 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         dropped += 1
         drop_reasons[why or "?"] = drop_reasons.get(why or "?", 0) + 1
 
+    # 모델 문장을 먼저 모두 검사한다. 위 마디는 아래 마디보다 먼저 돌므로, 자식의 주장으로 닫힌 위 마디가
+    # 자식에서 이미 쓰인 주장에 틀 문장을 다시 붙이지 않게 통과한 문장의 주장을 미리 안다(규칙 6)
+    checked: dict[str, list[dict[str, Any]]] = {}
     for n in order:
-        node_sents: list[dict[str, Any]] = []
         for d in drafts.get(n.node_id, []):
             ok, why = check.check_sentence({**d, "node_id": n.node_id}, view, entities)
             if ok is None:
                 note_drop(why)
             else:
-                node_sents.append(ok)
-        used = {c for s in sentences + node_sents for c in s["claims"]}
+                checked.setdefault(n.node_id, []).append(ok)
+    passed_claims = {c for ss in checked.values() for s in ss for c in s["claims"]}
+
+    for n in order:
+        node_sents: list[dict[str, Any]] = list(checked.get(n.node_id, []))
+        used = passed_claims | {c for s in sentences + node_sents for c in s["claims"]}
         # 부재 문장(코드)
         for c in view.current():
             if c.get("node_id") == n.node_id and c.get("kind") == "absence" and c["claim_id"] not in used:
@@ -183,14 +189,15 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
                                    "label": c.get("label") or labels.INTERNAL})
                 used.add(c["claim_id"])
         # 닫은 주장 가운데 쓰이지 않은 것의 틀 문장
+        below = {c for d in tree.descendants(n.node_id) for c in d.closed_by}
         for cid in n.closed_by:
-            if cid in used:
-                continue
+            if cid in used or cid in below:
+                continue        # 아래 마디도 이 주장으로 닫혔으면 틀 문장은 그 마디에 한 번만 붙인다
             c = view.get(cid)
             if c is None:
                 continue
             subj = c.get("subject") if c.get("subject") in entities else None
-            ok, why = check.check_sentence(check.template_for(c, subj), view, entities)
+            ok, why = check.check_sentence({**check.template_for(c, subj), "node_id": n.node_id}, view, entities)
             if ok is None:
                 note_drop(why)
             else:
