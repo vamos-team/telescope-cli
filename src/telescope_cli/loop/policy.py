@@ -317,7 +317,12 @@ def collect_options(ws: Workspace, node: Any, calls: list[dict[str, Any]], confi
         out.append(Option("find_source", {"connector": conn.name, "entity": None, "period": None, "purpose": "find"},
                           blanks=("queries",), desc=f"{conn.name}에서 검색어를 정해 찾는다(검색어 하나가 검색 한 번)",
                           label=node.label, target_label=node.label))
-    for c, clab in source_actions.node_candidates_labelled(calls, node.node_id)[:FETCH_OPTIONS_MAX]:
+    # 다른 마디가 이미 받기를 대기열에 올렸거나 받은 후보는 다시 내지 않는다(같은 주소를 여러 번 받지 않게)
+    from . import permissions
+    queued = permissions.queued_fetch_keys(ws)
+    cands = [(c, lab) for c, lab in source_actions.node_candidates_labelled(calls, node.node_id)
+             if source_actions.candidate_key(c) not in queued]
+    for c, clab in cands[:FETCH_OPTIONS_MAX]:
         args = {k: c.get(k) for k in ("connector", "kind", "ref", "title", "published_date")}
         args["params"] = {k: v for k, v in (c.get("params") or {}).items() if k != "loaded"}
         pub = (c.get("params") or {}).get("publisher")

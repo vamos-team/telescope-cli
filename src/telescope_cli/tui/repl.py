@@ -64,6 +64,24 @@ HELP: tuple[tuple[str, str], ...] = (
 )
 
 
+def _plain_query(d: dict[str, Any]) -> str:
+    """승인 대기의 나갈 검색어를 사람이 읽는 글로. JSON 원문(예전 줄)이면 연결 장치와 검색어를 꺼내 보인다."""
+    q = d.get("query")
+    if isinstance(q, str) and q.lstrip().startswith("{"):
+        try:
+            o = json.loads(q)
+        except ValueError:
+            return q
+        parts = [f"{o.get('connector') or '-'}: " + (" / ".join(o.get("queries") or []) or "(검색어 없음)")]
+        if o.get("codes"):
+            parts.append("식별자 " + ", ".join(f"{k}={v}" for k, v in sorted(o["codes"].items())))
+        if o.get("period"):
+            parts.append(f"기간 {o['period']}")
+        q = " | ".join(parts)
+    nodes = d.get("nodes") or []
+    return str(q) + (f"  (같은 검색어를 기다리는 마디 {', '.join(nodes)})" if nodes else "")
+
+
 def _slash_argv(name: str, args: list[str]) -> list[str] | None:
     """`/이름 인자…` → `tele` 하위 명령의 인자. 이 모듈이 직접 다루는 명령은 None."""
     if name in ("ask", "run", "report", "pending", "help", "quit", "exit", "q"):
@@ -414,7 +432,8 @@ class Chat:
         if kind == "fetch":
             body = f"{d.get('title') or d.get('ref')} ({d.get('connector')}{', ' + d['entity'] if d.get('entity') else ''})"
         elif kind == "external_query":
-            body = f"\"{d.get('query')}\""
+            # 나갈 인자의 원문(연결 장치: 검색어 / 검색어 | 식별자 | 기간). 예전 줄의 JSON 원문도 풀어 보인다
+            body = _plain_query(d)
         elif kind == "branch":
             body = f"{d.get('parent')} 밑에 [{d.get('kind')}] {d.get('question')}"
         elif kind == "question":

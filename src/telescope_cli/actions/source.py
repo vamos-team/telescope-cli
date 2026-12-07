@@ -116,10 +116,35 @@ def _hold(node: Any) -> dict[str, Any]:
 
 
 def query_text(ws: Workspace, args: dict[str, Any]) -> str:
-    """승인 대기에 보일 나갈 인자의 원문."""
+    """승인 대기에 보일 나갈 인자의 원문: 연결 장치, 검색어(그대로, `/`로 나눔), 식별자, 기간을 사람이 읽는 한 줄로."""
     ent = (notes_store.get_entity(ws, args["entity"]) if args.get("entity") else None) or {}
-    return json.dumps({"connector": args["connector"], "codes": ent.get("codes") or {}, "period": args.get("period"),
-                       "queries": args.get("queries") or []}, ensure_ascii=False, sort_keys=True)
+    parts = [f"{args['connector']}: " + (" / ".join(args.get("queries") or []) or "(검색어 없음)")]
+    codes = ent.get("codes") or {}
+    if codes:
+        parts.append("식별자 " + ", ".join(f"{k}={v}" for k, v in sorted(codes.items())))
+    if args.get("period"):
+        parts.append(f"기간 {args['period']}")
+    return " | ".join(parts)
+
+
+def with_subject(ws: Workspace, node: Any, args: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """검색어로 찾는 장치(`free_text`)에 개체 없이 나가는 검색어에 마디 대상 개체의 이름을 재료로 더한다.
+    이름이나 별칭을 이미 담은 검색어는 그대로 둔다. 더한 이름의 표시(없으면 None)."""
+    conn = cbase.by_name(args.get("connector") or "")
+    qs = list(args.get("queries") or [])
+    if conn is None or not conn.free_text or args.get("entity") is not None or not qs:
+        return args, None
+    eid = getattr(getattr(node, "target", None), "entity", None)
+    ent = notes_store.get_entity(ws, eid) if eid else None
+    if not ent:
+        return args, None
+    names = [ent["name"], *(a for a, v in notes_store.load_aliases(ws).items() if v.get("entity_id") == eid)]
+    has = [any(n and n in q for n in names) for q in qs]
+    if all(has):
+        return args, None
+    # 검색어 하나가 검색 한 번이다. 이름이 없는 검색어마다 이름을 앞에 붙인다
+    new = list(dict.fromkeys(q if h else f"{ent['name']} {q}" for q, h in zip(qs, has)))[:5]
+    return {**args, "queries": new}, entity_label(ent)
 
 
 def _pre_find(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
@@ -137,7 +162,10 @@ def _pre_find(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Action
 
 
 def run_find_source(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    args, subj_label = with_subject(ws, node, args)
     lab = outgoing_label(ws, node, args, ctx)
+    if subj_label is not None:
+        lab = labels.merge([lab, subj_label])
     why = hold_reason(ws, lab, ctx)
     if why is not None:
         pend = {"kind": "external_query", "label": lab, "node_id": node.node_id, "status": "pending",
@@ -148,7 +176,7 @@ def run_find_source(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionC
     conn = _conn(args["connector"])
     q = FindQuery(period_from=args.get("period"), period_to=args.get("period"), queries=tuple(args.get("queries") or ()),
                   codes=tuple(sorted((ent.get("codes") or {}).items())), as_of=ws.settings.as_of)
-    call: dict[str, Any] = {"purpose": args["purpose"], "external": True, "query_label": lab,
+    call: dict[str, Any] = {"args": args, "purpose": args["purpose"], "external": True, "query_label": lab,
                             "approved": "user" if ctx.approved else "auto"}
     try:
         with cbase.using(ws, ctx.config):
@@ -290,6 +318,15 @@ def _pre_fetch(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Actio
 
 
 def run_fetch(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    # 이미 받은 후보는 다시 받지 않는다(밖으로 나가지 않고 수집 건수에 세지 않는다)
+    key = candidate_key(args)
+    prev = [c for c in jsonl.read(ws.calls_file)
+            if c.get("action") == "fetch" and c.get("ok") and candidate_key(c.get("args") or {}) == key]
+    if prev:
+        call = {"external": False, "query_label": labels.PUBLIC, "approved": "user" if ctx.approved else "n/a",
+                "results": list(prev[-1].get("results") or []), "corpus_rev": catalog.corpus_rev(ws)}
+        return ActionResult(call=call, note=Note(f"fetch: 이미 받은 후보다({prev[-1]['call_id']})", labels.PUBLIC),
+                            data={"fetched": 0})
     if not ctx.approved and not allowed("collect", ctx.level):
         detail = {"connector": args["connector"], "title": args.get("title"), "ref": args["ref"],
                   "entity": (args.get("params") or {}).get("entity"), "kind": args["kind"], "action": "fetch",
@@ -457,4 +494,4 @@ def set_code(ws: Workspace, entity_id: str, key: str, value: str, label: str) ->
 
 __all__ = ["FetchArgs", "FindArgs", "apply_candidates", "candidate_dict", "candidate_key", "confirm", "entity_label",
            "hold_reason", "load", "loaded_keys", "lookup_entity", "looked_up", "node_candidates", "node_candidates_labelled", "outgoing_label",
-           "query_text", "reject_all", "run_fetch", "run_find_source", "set_code", "summary_lines"]
+           "query_text", "reject_all", "with_subject", "run_fetch", "run_find_source", "set_code", "summary_lines"]

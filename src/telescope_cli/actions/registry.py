@@ -205,13 +205,14 @@ def executed(ws: Workspace, node_id: str, *, revisited: bool = False,
     - 세는 호출이 하나라도 있으면 소진이다. 세지 않는 호출(뒤따른 걸음 실패, 남은 조각)도 2건이면 소진이다(재시도 1번).
     - 건너뛴 조각(`chunks_skipped`)만 남은 `read`는 횟수와 관계없이 이어 읽을 수 있다.
     - 다시 연 마디(`revisited`)에서 `search`와 `read`는 그 서명의 마지막 호출의 `corpus_rev`가 지금과 다르면 다시 돌릴 수 있다.
+    - `search`는 다시 열지 않은 마디에서도 마지막 호출의 `corpus_rev`가 지금과 다르면 다시 돌릴 수 있다.
     """
     calls = calls if calls is not None else jsonl.read(ws.calls_file)
     by_sig: dict[str, list[dict[str, Any]]] = {}
     for c in calls:
         if c.get("node_id") == node_id and isinstance(c.get("signature"), str):
             by_sig.setdefault(c["signature"], []).append(c)
-    rev = catalog.corpus_rev(ws) if revisited else None
+    rev = catalog.corpus_rev(ws)
     out: set[str] = set()
     # 거절된 승인 요청의 서명은 다시 내지 않는다(T08)
     for p in jsonl.fold_last(jsonl.read(ws.pending_file), "req_id").values():
@@ -221,6 +222,10 @@ def executed(ws: Workspace, node_id: str, *, revisited: bool = False,
     for sig, recs in by_sig.items():
         last = recs[-1]
         if revisited and last.get("action") in CORPUS_SENSITIVE and last.get("corpus_rev") != rev:
+            continue
+        # 문서가 새로 들어온 뒤의 같은 `search`는 다시 돌릴 수 있다. 부재는 지금 문서 묶음의 탐색만 근거로 쓰기
+        # 때문이다(03의 변경 기록 2026-12-07)
+        if last.get("action") == "search" and last.get("corpus_rev") != rev:
             continue
         if last.get("action") == "read" and _only_skipped(last):
             continue

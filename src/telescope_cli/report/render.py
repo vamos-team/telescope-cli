@@ -16,11 +16,35 @@ def to_json(report: dict[str, Any]) -> str:
     return json.dumps(report, ensure_ascii=False, indent=2)
 
 
+CHILD_KO = {"open": "열림", "answered": "답함", "not_found": "찾지 못함", "hold": "보류", "limit": "한도"}
+
+
+def _root_node(report: dict[str, Any]) -> dict[str, Any] | None:
+    nodes = report.get("nodes") or []
+    return next((n for n in nodes if n.get("node_id") == report.get("root")), nodes[0] if nodes else None)
+
+
+def basis_note(n: dict[str, Any] | None) -> str:
+    """답한 마디가 부재만으로 닫혔으면 그 표시와 자식 상태별 수(닫는 규칙은 그대로, 보이기만 한다)."""
+    if not n or n.get("basis") != "absence_only":
+        return ""
+    kids = n.get("child_status") or {}
+    tail = ", ".join(f"{CHILD_KO.get(k, k)} {v}" for k, v in sorted(kids.items()))
+    return " [부재만" + (f". 하위: {tail}" if tail else "") + "]"
+
+
+def stop_kind_text(kind: str | None, root: dict[str, Any] | None) -> str:
+    text = STOP_KIND_KO.get(kind, kind or "-")
+    if kind == "answered" and root and root.get("basis") == "absence_only":
+        text += "(부재만. 사실이나 계산 없이 하위 질문이 찾지 못함·한도로 끝났다)"
+    return text
+
+
 def to_terminal(report: dict[str, Any]) -> str:
     lines: list[str] = []
     b = report.get("bounds") or {}
     kind = b.get("stop_kind")
-    lines.append(f"멈춤: {STOP_KIND_KO.get(kind, kind or '-')} (stop_reason {report.get('stop_reason') or '-'})")
+    lines.append(f"멈춤: {stop_kind_text(kind, _root_node(report))} (stop_reason {report.get('stop_reason') or '-'})")
     if kind == "bounded":
         lines.append("  " + BOUNDED_HEADER)
     for note in b.get("notes") or []:
@@ -38,7 +62,8 @@ def to_terminal(report: dict[str, Any]) -> str:
     for n in report.get("nodes") or []:
         indent = "  " * int(n.get("depth") or 0)
         lines.append(f"{indent}[{n['node_id']}] {n['kind']} | {n['status']}"
-                     + (f"({n['status_reason']})" if n.get("status_reason") else "") + f" | {n['question']}")
+                     + (f"({n['status_reason']})" if n.get("status_reason") else "") + basis_note(n)
+                     + f" | {n['question']}")
         for s in by_node.get(n["node_id"], []):
             lines.append(f"{indent}  - {s['text']} [{', '.join(s['claims'])}] <{TAG_KO.get(s['tag'], s['tag'])}>")
             if s.get("by") == "code" and s.get("template") is None:
@@ -230,7 +255,7 @@ def _status_text(n: dict[str, Any]) -> str:
     r = n.get("status_reason")
     if r and r != "claims":
         st += f"({REASON_KO.get(r, r)})"
-    return st
+    return st + basis_note(n)
 
 
 def _evidence_lines(e: dict[str, Any]) -> list[str]:
@@ -269,9 +294,10 @@ def _evidence_lines(e: dict[str, Any]) -> list[str]:
     return out
 
 
-def _bounds_head(b: dict[str, Any], public_only: bool, removed: dict[str, int]) -> list[str]:
+def _bounds_head(b: dict[str, Any], public_only: bool, removed: dict[str, int],
+                 root: dict[str, Any] | None = None) -> list[str]:
     kind = b.get("stop_kind")
-    lines = [f"# 멈춤: {kind or '-'} ({STOP_KIND_KO.get(kind, '-')})", ""]
+    lines = [f"# 멈춤: {kind or '-'} ({stop_kind_text(kind, root) if kind else '-'})", ""]
     if kind == "bounded":
         lines.append(BOUNDED_HEADER)
     bl = b.get("baseline") or {}
@@ -433,7 +459,7 @@ def render_markdown(report: dict[str, Any], public_only: bool = False) -> str:
         rep, r = public_filter(report)
         removed.update(r)
     b = rep.get("bounds") or {}
-    lines = _bounds_head(b, public_only, removed)
+    lines = _bounds_head(b, public_only, removed, _root_node(rep))
     models = ", ".join(f"{k}={v}" for k, v in sorted((rep.get("models") or {}).items())) or "-"
     hashes = ", ".join(f"{k}={v}" for k, v in sorted((rep.get("prompt_hashes") or {}).items())) or "-"
     lines += ["", f"- 보고: {rep.get('report_id') or '-'} (실행 {rep.get('run_id') or '-'})",
@@ -484,7 +510,7 @@ def render_markdown(report: dict[str, Any], public_only: bool = False) -> str:
               f"버린 문장 {c.get('sentences_dropped', 0)}, 한도에 닿은 마디 {c.get('nodes_limit', 0)}"
               + (f", 문장에 쓰지 않은 주장 {c['uncited_claims']}" if c.get("uncited_claims") else "")]
     if c.get("sentences_stale"):
-        lines.append(f"- 내보내기 전 다시 본 규칙 1로 뺀 문장 {c['sentences_stale']}")
+        lines.append(f"- 버린 문장 가운데 내보내기 전 다시 본 규칙 1로 뺀 문장 {c['sentences_stale']}")
     if public_only:
         lines.append(f"- 공개본에서 뺀 것: 문장 {removed['sentences']}, 근거 {removed['evidence']}, "
                      f"비교 표 {removed['tables']}, 가린 질문 {removed['questions']}, 멈춤 기준의 값과 줄 {removed['bounds']}")

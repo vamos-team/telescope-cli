@@ -34,10 +34,52 @@ def enqueue(ws: Workspace, request: dict[str, Any]) -> str:
     if kind not in KINDS:
         raise ValueError(f"모르는 승인 대기 종류다: {kind!r}")
     labels.check(request.get("label") or "")
+    same = _same_request(ws, request)
+    if same is not None:
+        # 같은 받기(연결 장치·종류·식별자)나 같은 나갈 검색어가 이미 대기 중이거나 승인되었으면 새로 올리지 않고
+        # 그 요청에 이 마디를 더한다. 실행되면 더한 마디도 다시 연다
+        nodes = list((same.get("detail") or {}).get("nodes") or [])
+        nid = request.get("node_id")
+        if nid and nid != same.get("node_id") and nid not in nodes:
+            _set(ws, same, same["status"], detail={**(same.get("detail") or {}), "nodes": [*nodes, nid]},
+                 label=labels.merge([same.get("label") or labels.INTERNAL, request["label"]]))
+        return same["req_id"]
     rec = {"kind": kind, "detail": dict(request.get("detail") or {}), "label": request["label"],
            "node_id": request.get("node_id"), "call_id": request.get("call_id"),
            "status": request.get("status") or "pending", "run_id": request.get("run_id")}
     return jsonl.append_new(ws.pending_file, "req_id", "pending", rec)
+
+
+def dedupe_key(req: dict[str, Any]) -> tuple[str, ...] | None:
+    """같은 요청으로 볼 열쇠. `fetch`는 (연결 장치, 종류, 식별자), `external_query`는 나갈 인자의 원문."""
+    d = req.get("detail") or {}
+    if req.get("kind") == "fetch":
+        a = d.get("args") or {}
+        return ("fetch", a.get("connector") or d.get("connector") or "", a.get("kind") or d.get("kind") or "",
+                a.get("ref") or d.get("ref") or "")
+    if req.get("kind") == "external_query" and isinstance(d.get("query"), str):
+        return ("external_query", d.get("action") or "", d["query"])
+    return None
+
+
+def _same_request(ws: Workspace, request: dict[str, Any]) -> dict[str, Any] | None:
+    key = dedupe_key(request)
+    if key is None:
+        return None
+    for r in fold(ws).values():
+        if r.get("status") in ("pending", "approved") and dedupe_key(r) == key:
+            return r
+    return None
+
+
+def queued_fetch_keys(ws: Workspace) -> set[tuple[str, str, str]]:
+    """대기 중이거나 승인되었거나 끝난 받기의 (연결 장치, 종류, 식별자)."""
+    out = set()
+    for r in fold(ws).values():
+        k = dedupe_key(r)
+        if k and k[0] == "fetch" and r.get("status") in ("pending", "approved", "done"):
+            out.add(k[1:])
+    return out
 
 
 def fold(ws: Workspace) -> dict[str, dict[str, Any]]:
@@ -137,9 +179,10 @@ def decide(ws: Workspace, req_id: str, approved: bool, *, pick: int | None = Non
             # 실행은 루프가 다음 걸음 경계에서 한다(마디는 그때 다시 연다)
             return {"request": _set(ws, req, "approved"), "nodes": []}
         rec = _set(ws, req, "denied")
-        if node_id:
-            reopen(ws, node_id)
-            touched.append(node_id)
+        for nid in [node_id, *((req.get("detail") or {}).get("nodes") or [])]:
+            if nid and nid not in touched:
+                reopen(ws, nid)
+                touched.append(nid)
         return {"request": rec, "nodes": touched}
     if kind == "branch":
         child = (req.get("detail") or {}).get("child")
@@ -187,5 +230,5 @@ def skip_on_all(ws: Workspace, req: dict[str, Any]) -> bool:
     return False
 
 
-__all__ = ["KINDS", "LEVELS", "allowed", "approved_runs", "decide", "enqueue", "fold", "reopen", "set_status",
-           "skip_on_all", "waiting"]
+__all__ = ["KINDS", "LEVELS", "allowed", "approved_runs", "decide", "dedupe_key", "enqueue", "fold", "queued_fetch_keys",
+           "reopen", "set_status", "skip_on_all", "waiting"]

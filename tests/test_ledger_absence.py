@@ -132,3 +132,70 @@ def test_counter_requirement_counts_only_usable_connectors(tmp_path) -> None:
     used = bounds.usable_connectors(env.ws, n)
     assert used == {"local"}          # 문서는 모두 local이고 A사에는 외부 식별자가 없다
     assert bounds.counter_requirement(env.ws, n, None)["available"] == 1
+
+
+def _add_extra(env, tmp_path, name="extra.xml"):
+    from telescope_cli.ops import material
+    extra = tmp_path / name
+    extra.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<report><title>추가 자료</title><section>'
+                     '<title>추가 구역</title><p>관계없는 문장이다.</p></section></report>', encoding="utf-8")
+    return material.add(env.ws, extra, date="2026-11-30", label="public")
+
+
+def test_absence_rejects_search_on_stale_corpus(tmp_path) -> None:
+    """탐색 뒤 문서가 새로 들어오면 그 탐색으로는 부재를 적지 못한다. 다시 찾으면 적을 수 있고 corpus_rev는 탐색의 것이다."""
+    from telescope_cli.ledger import store as ls
+    from telescope_cli.ledger.schema import Ctx
+    from telescope_cli.search import catalog
+
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 얼마인가")
+    sec = f"{env.pub_doc}#s0002"
+    k1 = log_search(env, n.node_id, [sec], query="매출")
+    k2 = log_search(env, n.node_id, [sec], query="매출액 규모")
+    _read(env, n.node_id, sec)
+    _add_extra(env, tmp_path)
+    # 행동: 지금 문서 묶음의 탐색이 없으므로 전제 조건부터 걸린다
+    ar = registry.execute(env.ws, n, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    assert ar.skipped == "precondition" and not ar.claim_requests
+    # 장부: 낡은 탐색을 근거로 직접 적어도 min_search_unmet로 탈락한다
+    r = ls.append(env.ws, {"kind": "absence", "type": "not_found", "calls": [k1, k2], "structural_basis": None,
+                           "subject": None, "item": "매출", "period": None}, Ctx(node_id=n.node_id))
+    assert not r.ok and r.reason == "min_search_unmet", r
+    # 같은 검색어로 다시 찾을 수 있다(문서가 바뀌어 같은 서명이 소진되지 않는다)
+    assert registry.signature_for(env.ws, n, "search", {"queries": ["매출"]}) not in registry.executed(env.ws, n.node_id)
+    log_search(env, n.node_id, [sec], query="매출")
+    log_search(env, n.node_id, [sec], query="매출액 규모")
+    ar = registry.execute(env.ws, n, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    assert ar.claim_requests and k1 not in ar.claim_requests[0]["calls"], ar.data
+    r = ls.append(env.ws, ar.claim_requests[0], Ctx(node_id=n.node_id))
+    assert r.ok and r.claim["corpus_rev"] == catalog.corpus_rev(env.ws)
+    assert "문서 4건" in r.claim["scope_text"]
+
+
+def test_verify_catches_absence_corpus_rev_mismatch(tmp_path) -> None:
+    """적힌 corpus_rev가 근거 탐색의 것과 다르면 tele verify가 잡는다."""
+    import json
+    from telescope_cli.ledger import store as ls
+    from telescope_cli.ledger.schema import Ctx
+    from telescope_cli.ops.claims import verify_all
+
+    env = make_env(tmp_path)
+    n = node(env, "A사의 매출은 얼마인가")
+    sec = f"{env.pub_doc}#s0002"
+    log_search(env, n.node_id, [sec], query="매출")
+    log_search(env, n.node_id, [sec], query="매출액 규모")
+    _read(env, n.node_id, sec)
+    ar = registry.execute(env.ws, n, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    r = ls.append(env.ws, ar.claim_requests[0], Ctx(node_id=n.node_id))
+    assert r.ok
+    line = next(x for x in verify_all(env.ws)["lines"] if x["claim_id"] == r.claim_id)
+    assert line["ok"], line
+    p = env.ws.root / "ledger" / "claims.jsonl"
+    rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    for row in rows:
+        if row.get("claim_id") == r.claim_id:
+            row["corpus_rev"] = "9-deadbeef"           # 낡은 탐색에 지금 문서 묶음을 적은 것처럼
+    p.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+    line = next(x for x in verify_all(env.ws)["lines"] if x["claim_id"] == r.claim_id)
+    assert any("corpus_rev" in pr for pr in line["problems"]), line

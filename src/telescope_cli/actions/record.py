@@ -378,9 +378,13 @@ class AbsenceArgs(_Args):
 
 
 def absence_calls(ws: Workspace, node: Any) -> list[dict[str, Any]]:
-    """부재의 근거가 될 이 마디의 호출: 성공한 `purpose: find` 탐색과 읽기."""
+    """부재의 근거가 될 이 마디의 호출: 성공한 `purpose: find` 탐색과 읽기. 탐색은 지금 문서 묶음(`corpus_rev`)에서
+    돈 것만 넣는다. 탐색 뒤에 문서가 들어왔으면 다시 찾아야 부재를 적을 수 있다."""
+    from ..search import catalog
+    rev = catalog.corpus_rev(ws)
     return [c for c in node_calls(ws, node.node_id) if c.get("ok") and (
-        (c.get("action") == "search" and c.get("purpose") in ("find", None)) or c.get("action") == "read")]
+        (c.get("action") == "search" and c.get("purpose") in ("find", None) and c.get("corpus_rev") == rev)
+        or c.get("action") == "read")]
 
 
 def _pre_absence(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:

@@ -33,6 +33,7 @@ from ..ledger.schema import Ctx, RejectReason
 from ..notes import resolve
 from ..report import build as report_build
 from ..report import check as report_check
+from ..search import catalog
 from ..search.tokenize import nouns
 from ..steps import choose as choose_step
 from ..steps import estimate as estimate_step
@@ -699,8 +700,12 @@ class Machine:
             permissions.set_status(ws, req["req_id"], "done" if ok else "failed", call_id=call_id)
             extra = {"fetched": int((ar.data or {}).get("fetched") or 0)} if action == "fetch" else {}
             self.run.action(None, action, call_id, ar.skipped, req_id=req["req_id"], **extra)
-            if node.status == Status.HOLD and node.status_reason == "pending":
-                permissions.reopen(ws, node.node_id)
+            for nid in [node.node_id, *((d.get("nodes") or []))]:
+                cur = agenda_store.get(ws, nid)
+                if cur is not None and cur.status == Status.HOLD and cur.status_reason == "pending":
+                    permissions.reopen(ws, nid)
+            if extra.get("fetched"):
+                self.reset_idle()
             self.node_event(before)
             self.io.say(f"[{self.mode}] {node.node_id} 승인된 {action}: {'완료' if ok else '실패'}")
             done.append(req["req_id"])
@@ -1237,7 +1242,13 @@ class Machine:
         rejected += self.relations_rejected - before_rej
         if added_rels:
             nk = set(nk) | {f"rel:{x}" for x in added_rels}
-        self.run_idle = 0 if nk else self.run_idle + 1
+        # 승인 대기로 미룬 걸음은 새 정보가 없던 걸음으로 세지 않는다. 문서를 새로 적재한 걸음은 새 정보다
+        deferred = ar is not None and ar.pending is not None
+        loaded = ar is not None and not ar.skipped and bool(((ar.data or {}).get("load") or {}).get("created"))
+        if not deferred:
+            self.run_idle = 0 if (nk or loaded) else self.run_idle + 1
+        if loaded:
+            self.reset_idle(skip=node.node_id)
         # 3. 아젠다(행동의 마디 요청, 계수기, 닫기, 멈춤)
         pend_reqs: list[dict[str, Any]] = []
         if ar is not None and not ar.skipped:
@@ -1289,7 +1300,7 @@ class Machine:
         cur = agenda_store.get(ws, node.node_id)
         c = cur.counters
         steps = c.steps + 1
-        idle = 0 if nk else c.idle + 1
+        idle = c.idle if deferred else (0 if (nk or loaded) else c.idle + 1)
         fails = c.failures + 1 if failed else 0
         cur = agenda_store.update(ws, node.node_id, counters={"steps": steps, "idle": idle, "failures": fails})
         reasons: dict[str, str] = {}
@@ -1447,11 +1458,27 @@ class Machine:
             return False
         return baseline_mod.relative_to_base(calc.get("expr") or "", calc.get("inputs") or {}, bl.base)
 
+    def reset_idle(self, skip: str | None = None) -> list[str]:
+        """새 문서가 적재되면 뿌리 나무의 열린 마디의 `idle`을 0으로 둔다(새 문서를 찾고 읽기 전에 부재로 닫지
+        않게). 바꾼 마디의 번호."""
+        tree = agenda_store.load(self.ws)
+        if self.root not in tree:
+            return []
+        out = []
+        for n in [tree.need(self.root), *tree.descendants(self.root)]:
+            if n.node_id != skip and n.status == Status.OPEN and n.counters.idle:
+                agenda_store.update(self.ws, n.node_id, counters={**n.counters.model_dump(), "idle": 0})
+                out.append(n.node_id)
+        return out
+
     def absence_due(self, node: Any) -> bool:
-        """부재 기록을 아직 해 보지 않았고 해 볼 수 있는 마디인가."""
+        """부재 기록을 지금 문서 묶음에서 아직 해 보지 않았고 해 볼 수 있는 마디인가. 해 볼 수 있으려면 지금 문서
+        묶음에서 돈 탐색이 있어야 한다(`record_absence`의 전제 조건)."""
         from ..actions import record as record_actions
+        rev = catalog.corpus_rev(self.ws)
         for c in jsonl.read(self.ws.calls_file):
-            if c.get("node_id") == node.node_id and c.get("action") == "record_absence":
+            if (c.get("node_id") == node.node_id and c.get("action") == "record_absence"
+                    and c.get("corpus_rev") == rev):
                 return False
         ctx = registry.ActionCtx(level=self.ws.settings.permission)
         return record_actions._pre_absence(self.ws, node, None, ctx) is None

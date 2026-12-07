@@ -703,7 +703,9 @@ def recheck(ws: Workspace, report: dict[str, Any]) -> tuple[dict[str, Any], int]
     for cid in list(need):
         need += [o for o in by_id[cid].get("conflicts_with") or [] if o in by_id and o not in need]
     ev = [e for e in ev_all if e["claim_id"] in need]
-    counts = {**(report.get("counts") or {}), "sentences_stale": dropped}
+    old = report.get("counts") or {}
+    # 버린 문장 수에 더해 터미널 보고와 같은 기준으로 센다(규칙 1로 뺀 문장도 버린 문장이다)
+    counts = {**old, "sentences_stale": dropped, "sentences_dropped": int(old.get("sentences_dropped") or 0) + dropped}
     return {**report, "sentences": keep, "evidence": ev, "counts": counts}, dropped
 
 
