@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,10 @@ func fakeKeychain(t *testing.T) map[string]string {
 	t.Helper()
 	store := map[string]string{}
 	old := keychain.Run
+	var mu sync.Mutex // 실제 키체인처럼 여러 곳에서 동시에 불러도 되게 한다
 	keychain.Run = func(args ...string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		name := ""
 		for i, a := range args {
 			if a == "-a" && i+1 < len(args) {
@@ -121,6 +125,7 @@ func TestLoginStoresTokenNotPassword(t *testing.T) {
 	if err != nil || tok != "tok-1" {
 		t.Errorf("토큰: %q, %v", tok, err)
 	}
+	// 유지 토큰을 주지 않는 서버라면 만료 뒤에는 다시 로그인해야 한다.
 	now = func() time.Time { return time.Unix(1_003_600, 0) }
 	if _, err := TokenSource(cfg)(); !errors.Is(err, ErrExpired) {
 		t.Errorf("만료 뒤: %v", err)

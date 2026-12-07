@@ -47,12 +47,58 @@ var UserAgent = "stela"
 type Client struct {
 	BaseURL string // 예: https://host  (뒤에 /api/v1 을 붙이지 않는다)
 	Token   func() (string, error)
-	HTTP    *http.Client
+	// Renew 는 서버가 토큰이 만료되었다고 답했을 때(A003) 새 토큰을 받아 온다. old 는 방금 거절된 토큰이다.
+	// nil 이면 다시 시도하지 않는다.
+	Renew func(old string) (string, error)
+	HTTP  *http.Client
 }
 
 // New 는 기본 시간 제한(60초)을 가진 호출기를 만든다.
 func New(baseURL string, token func() (string, error)) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second}}
+}
+
+// send 는 요청을 한 번 보내고 봉투를 돌려준다. 서버가 거절하면 *Error 다.
+func (c *Client) send(ctx context.Context, method, u string, payload []byte, tok string) (*envelope, error) {
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rd)
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", UserAgent)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hc := c.HTTP
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("telescope 서버에 연결하지 못했습니다: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	var env envelope
+	_ = json.Unmarshal(raw, &env)
+	if resp.StatusCode >= 400 || env.Error != nil {
+		e := &Error{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Data: env.Data}
+		if env.Error != nil {
+			e.Code, e.Message = env.Error.Code, env.Error.Message
+		}
+		return nil, e
+	}
+	return &env, nil
 }
 
 type envelope struct {
@@ -70,53 +116,34 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	var rd io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		rd = bytes.NewReader(b)
+		payload = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, rd)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", UserAgent)
+	tok := ""
 	if c.Token != nil {
-		tok, err := c.Token()
+		t, err := c.Token()
 		if err != nil {
 			return err
 		}
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+		tok = t
+	}
+	env, err := c.send(ctx, method, u, payload, tok)
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusUnauthorized && e.Code == "A003" && c.Renew != nil && tok != "" {
+		// 만료 시각을 잘못 알고 있었던 경우다. 새 토큰을 받아 한 번만 다시 보낸다.
+		t, rerr := c.Renew(tok)
+		if rerr != nil {
+			return rerr
 		}
+		env, err = c.send(ctx, method, u, payload, t)
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("telescope 서버에 연결하지 못했습니다: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return err
-	}
-	var env envelope
-	_ = json.Unmarshal(raw, &env)
-	if resp.StatusCode >= 400 || env.Error != nil {
-		e := &Error{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Data: env.Data}
-		if env.Error != nil {
-			e.Code, e.Message = env.Error.Code, env.Error.Message
-		}
-		return e
 	}
 	if out == nil {
 		return nil

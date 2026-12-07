@@ -28,7 +28,7 @@ import (
 	"stela/internal/tool"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -94,6 +94,7 @@ func usage() {
 // tools 는 에이전트에게 주는 도구 묶음이다.
 func tools(cfg *config.Config) []tool.Tool {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
+	c.Renew = auth.Renewer(cfg)
 	current := func() string { return cfg.CanvasID }
 	setCurrent := func(id string) error {
 		if cfg.CanvasID != id {
@@ -209,6 +210,17 @@ func runLogout() error {
 	return nil
 }
 
+// keepText 는 비밀번호 없이 로그인이 언제까지 이어지는지 알려 주는 말이다.
+func keepText(cfg *config.Config) string {
+	if cfg.KeepUntil > 0 {
+		return " (" + time.Unix(cfg.KeepUntil, 0).Format("1월 2일 15:04") + "까지 로그인이 유지됩니다)"
+	}
+	if cfg.ExpiresAt > 0 {
+		return fmt.Sprintf(" (%s 남음)", time.Until(time.Unix(cfg.ExpiresAt, 0)).Round(time.Minute))
+	}
+	return ""
+}
+
 func runStatus() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -222,8 +234,7 @@ func runStatus() error {
 	if _, err := auth.TokenSource(cfg)(); err != nil {
 		fmt.Printf("로그인      %s\n", auth.Explain(err))
 	} else {
-		left := time.Until(time.Unix(cfg.ExpiresAt, 0)).Round(time.Minute)
-		fmt.Printf("로그인      %s (%s 남음)\n", cfg.EmployeeNo, left)
+		fmt.Printf("로그인      %s%s\n", cfg.EmployeeNo, keepText(cfg))
 	}
 	if cfg.InternalDir != "" {
 		fmt.Printf("사내 자료   %s\n", cfg.InternalDir)
@@ -401,7 +412,11 @@ func runStatusline() {
 		who = cfg.EmployeeNo
 	}
 	line := "[" + canvas + "] telescope · " + who
-	if left := time.Until(time.Unix(cfg.ExpiresAt, 0)); cfg.ExpiresAt > 0 && left < 10*time.Minute {
+	end := cfg.ExpiresAt
+	if cfg.KeepUntil > end {
+		end = cfg.KeepUntil
+	}
+	if left := time.Until(time.Unix(end, 0)); end > 0 && left < 10*time.Minute {
 		if left <= 0 {
 			line += " · 로그인 만료됨 (stela login)"
 		} else {

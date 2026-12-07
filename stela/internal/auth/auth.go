@@ -7,8 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"stela/internal/api"
@@ -16,10 +20,16 @@ import (
 	"stela/internal/keychain"
 )
 
-// tokenName 은 키체인에 두는 토큰의 이름이다.
-const tokenName = "access_token"
+// 키체인에 두는 값의 이름이다. keepName 은 비밀번호 없이 토큰을 다시 받을 때 쓰는 로그인 유지 토큰이다.
+const (
+	tokenName = "access_token"
+	keepName  = "refresh_token"
+)
 
-// ErrExpired 는 저장된 토큰의 만료 시각이 지났을 때다.
+// margin 은 만료 직전에 보낸 요청이 거절되지 않게 미리 새로 받는 여유(초)다.
+const margin = 60
+
+// ErrExpired 는 로그인 유지 기한까지 지나 비밀번호로 다시 로그인해야 할 때다.
 var ErrExpired = errors.New("로그인이 만료되었습니다. stela login 을 다시 실행해 주세요")
 
 // now 는 시험에서 바꿔 끼운다.
@@ -30,7 +40,10 @@ type loginResult struct {
 	AccessToken string `json:"accessToken"`
 	TokenType   string `json:"tokenType"`
 	ExpiresIn   int64  `json:"expiresIn"` // 초
-	User        struct {
+	// 로그인 유지 토큰과 그 유효 기간(초). 한 번 쓰면 서버가 지우고 새것을 준다.
+	RefreshToken     string `json:"refreshToken"`
+	RefreshExpiresIn int64  `json:"refreshExpiresIn"`
+	User             struct {
 		ID         int64  `json:"id"`
 		EmployeeNo string `json:"employeeNo"`
 		Name       string `json:"name"`
@@ -88,17 +101,20 @@ func Login(ctx context.Context, cfg *config.Config, server, employeeNo, password
 	}
 	var res loginResult
 	body := map[string]string{"employeeNo": employeeNo, "password": password}
-	c := api.New(base, nil)
-	// 비밀번호가 다른 주소로 다시 보내지지 않게 리다이렉트를 따라가지 않는다.
-	c.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c := noRedirect(base, 60*time.Second)
 	if err := c.Do(ctx, http.MethodPost, "/api/v1/auth/login", nil, body, &res); err != nil {
 		return err
 	}
 	if res.AccessToken == "" {
 		return errors.New("서버에서 로그인 결과를 받지 못했습니다. 서버 주소가 맞는지 확인해 주세요")
 	}
-	if err := keychain.Set(tokenName, res.AccessToken); err != nil {
+	// 다른 stela 가 토큰을 새로 받는 중이면 끝나기를 기다렸다가 쓴다. 섞이면 토큰과 설정이 서로 다른 사람 것이 된다.
+	unlock := lock()
+	defer unlock()
+	if kept, err := store(&res); err != nil {
 		return err
+	} else if !kept {
+		res.RefreshToken = ""
 	}
 	old := *cfg
 	no := res.User.EmployeeNo
@@ -112,30 +128,77 @@ func Login(ctx context.Context, cfg *config.Config, server, employeeNo, password
 	cfg.Server = base
 	cfg.EmployeeNo = no
 	cfg.UserName = res.User.Name
-	cfg.ExpiresAt = 0
-	if res.ExpiresIn > 0 {
-		cfg.ExpiresAt = now().Unix() + res.ExpiresIn
-	}
+	cfg.ExpiresAt, cfg.KeepUntil = until(&res)
 	if err := cfg.Save(); err != nil {
 		// 설정을 쓰지 못하면 토큰도 남기지 않는다.
 		*cfg = old
 		_ = keychain.Delete(tokenName)
+		_ = keychain.Delete(keepName)
 		return errors.New("로그인 정보를 설정 파일에 저장하지 못했습니다. 설정 폴더에 쓸 수 있는지 확인해 주세요")
 	}
 	return nil
 }
 
-// Logout 은 토큰을 지우고 설정의 로그인 정보를 비운다. 서버 주소는 남긴다(서버에는 로그아웃 호출이 없다).
+// store 는 받은 토큰을 키체인에 넣는다. kept 는 유지 토큰까지 넣었는지다.
+// 유지 토큰은 한 번만 쓸 수 있어 잃지 않도록 먼저 넣고, 넣지 못해도 방금 받은 접속 토큰은 쓸 수 있게 한다.
+func store(res *loginResult) (kept bool, err error) {
+	if res.RefreshToken != "" {
+		kept = keychain.Set(keepName, res.RefreshToken) == nil || keychain.Set(keepName, res.RefreshToken) == nil
+	}
+	if !kept {
+		// 예전 유지 토큰이 남아 있으면 서버에서는 이미 못 쓰는 값이다.
+		_ = keychain.Delete(keepName)
+	}
+	return kept, keychain.Set(tokenName, res.AccessToken)
+}
+
+// until 은 토큰 만료 시각과 로그인 유지 기한을 유닉스 초로 돌려준다. 서버가 주지 않은 값은 0 이다.
+func until(res *loginResult) (expiresAt, keepUntil int64) {
+	if res.ExpiresIn > 0 {
+		expiresAt = now().Unix() + res.ExpiresIn
+	}
+	if res.RefreshToken != "" && res.RefreshExpiresIn > 0 {
+		keepUntil = now().Unix() + res.RefreshExpiresIn
+	}
+	return
+}
+
+// noRedirect 는 비밀 값이 다른 주소로 다시 보내지지 않게 리다이렉트를 따라가지 않는 호출기를 만든다.
+func noRedirect(base string, timeout time.Duration) *api.Client {
+	c := api.New(base, nil)
+	c.HTTP.Timeout = timeout
+	c.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+// Logout 은 서버에 유지 토큰을 지워 달라고 하고, 토큰을 지우고 설정의 로그인 정보를 비운다. 서버 주소는 남긴다.
+// 서버에 닿지 못해도 이 컴퓨터의 값은 지운다.
 func Logout(cfg *config.Config) error {
 	if cfg == nil {
 		return errors.New("설정을 읽지 못해 로그아웃할 수 없습니다")
 	}
+	unlock := lock()
+	defer unlock()
+	if rt, err := keychain.Get(keepName); err == nil && rt != "" && cfg.Server != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = noRedirect(cfg.Server, 10*time.Second).Do(ctx, http.MethodPost, "/api/v1/auth/logout", nil, map[string]string{"refreshToken": rt}, nil)
+		cancel()
+	}
+	if err := keychain.Delete(keepName); err != nil && !errors.Is(err, keychain.ErrNotFound) {
+		return err
+	}
 	if err := keychain.Delete(tokenName); err != nil && !errors.Is(err, keychain.ErrNotFound) {
 		return err
+	}
+	for _, name := range []string{keepName, tokenName} {
+		if v, err := keychain.Get(name); err == nil && v != "" {
+			return errors.New("키체인에서 로그인 정보를 지우지 못했습니다. 키체인 잠금을 풀고 다시 로그아웃해 주세요")
+		}
 	}
 	cfg.EmployeeNo = ""
 	cfg.UserName = ""
 	cfg.ExpiresAt = 0
+	cfg.KeepUntil = 0
 	cfg.CanvasID = ""
 	if err := cfg.Save(); err != nil {
 		return errors.New("로그아웃은 했지만 설정 파일을 고치지 못했습니다. 설정 폴더에 쓸 수 있는지 확인해 주세요")
@@ -143,17 +206,128 @@ func Logout(cfg *config.Config) error {
 	return nil
 }
 
-// TokenSource 는 api.Client 의 Token 으로 쓸 함수를 만든다.
+// TokenSource 는 api.Client 의 Token 으로 쓸 함수를 만든다. 토큰이 곧 만료되면 유지 토큰으로 새로 받아 돌려준다.
 func TokenSource(cfg *config.Config) func() (string, error) {
 	return func() (string, error) {
 		tok, err := keychain.Get(tokenName)
 		if err != nil || tok == "" {
 			return "", api.ErrNotLoggedIn
 		}
-		if cfg != nil && cfg.ExpiresAt > 0 && now().Unix() >= cfg.ExpiresAt {
+		if cfg == nil || cfg.ExpiresAt == 0 || now().Unix() < cfg.ExpiresAt-margin {
+			return tok, nil
+		}
+		return renew(cfg, "")
+	}
+}
+
+// Renewer 는 api.Client 의 Renew 로 쓸 함수를 만든다. 서버가 토큰이 만료되었다고 답했을 때 불린다.
+func Renewer(cfg *config.Config) func(old string) (string, error) {
+	return func(old string) (string, error) {
+		if cfg == nil || old == "" {
 			return "", ErrExpired
 		}
-		return tok, nil
+		return renew(cfg, old)
+	}
+}
+
+var mu sync.Mutex
+
+// lock 은 stela 가 여러 개 떠 있어도 토큰을 한 번에 하나만 새로 받게 한다. 유지 토큰은 한 번만 쓸 수 있어서,
+// 대화 화면과 도구 서버가 동시에 쓰면 한쪽이 로그인이 끊긴다. 잠금 파일을 못 만들면 이 프로세스 안에서만 막는다.
+func lock() (unlock func()) {
+	mu.Lock()
+	p := filepath.Join(filepath.Dir(config.Path()), "login.lock")
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return mu.Unlock
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return mu.Unlock
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+		mu.Unlock()
+	}
+}
+
+// renew 는 유지 토큰으로 새 토큰을 받는다. rejected 는 서버가 방금 거절한 토큰이고, 시각만 보고 부를 때는 빈 글이다.
+// 잠금을 잡은 뒤 다른 stela 가 이미 새로 받아 두었으면 그것을 쓴다.
+func renew(cfg *config.Config, rejected string) (string, error) {
+	unlock := lock()
+	defer unlock()
+
+	cur, err := keychain.Get(tokenName)
+	if err != nil || cur == "" {
+		return "", api.ErrNotLoggedIn
+	}
+	disk, derr := config.Load()
+	if derr != nil {
+		return "", errors.New("설정 파일을 읽지 못해 로그인을 이어 가지 못했습니다. 잠시 후 다시 시도해 주세요")
+	}
+	same := disk.Server == cfg.Server && disk.EmployeeNo == cfg.EmployeeNo
+	if !same && (disk.Server != "" || disk.EmployeeNo != "") {
+		// 그사이 다른 서버나 다른 사람으로 로그인이 바뀌었다. 지금 설정으로는 이어 갈 수 없다.
+		return "", ErrExpired
+	}
+	if same {
+		fresh := disk.ExpiresAt == 0 || now().Unix() < disk.ExpiresAt-margin
+		if (rejected == "" && fresh) || (rejected != "" && cur != rejected) {
+			cfg.ExpiresAt, cfg.KeepUntil = disk.ExpiresAt, disk.KeepUntil
+			return cur, nil
+		}
+	}
+
+	rt, err := keychain.Get(keepName)
+	if err != nil || rt == "" {
+		saveTimes(cfg, cfg.ExpiresAt, 0)
+		return "", ErrExpired
+	}
+	var res loginResult
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err = noRedirect(cfg.Server, 30*time.Second).Do(ctx, http.MethodPost, "/api/v1/auth/refresh", nil, map[string]string{"refreshToken": rt}, &res)
+	if err != nil {
+		if api.IsCode(err, "A011") {
+			// 유지 기한이 지났거나 서버에서 지워졌다. 쓸 수 없는 값은 남기지 않고, 유지된다고 보이지도 않게 한다.
+			if v, gerr := keychain.Get(keepName); gerr == nil && v == rt {
+				_ = keychain.Delete(keepName)
+			}
+			saveTimes(cfg, cfg.ExpiresAt, 0)
+			return "", ErrExpired
+		}
+		return "", err
+	}
+	if res.AccessToken == "" {
+		return "", errors.New("서버에서 새 로그인 정보를 받지 못했습니다. 잠시 후 다시 시도해 주세요")
+	}
+	kept, err := store(&res)
+	if err != nil {
+		return "", err
+	}
+	if !kept {
+		res.RefreshToken = ""
+	}
+	exp, keep := until(&res)
+	saveTimes(cfg, exp, keep)
+	return res.AccessToken, nil
+}
+
+// saveTimes 는 만료 시각과 유지 기한을 메모리와 설정 파일에 적는다. 잠금을 잡은 채 부른다.
+// 다른 stela 가 그사이 바꾼 설정(작업 중인 캔버스 등)을 덮지 않도록, 파일을 지금 다시 읽어 시각만 고쳐 쓴다.
+// 그사이 다른 서버나 다른 사람으로 로그인이 바뀌었으면 파일은 건드리지 않는다.
+func saveTimes(cfg *config.Config, expiresAt, keepUntil int64) {
+	cfg.ExpiresAt, cfg.KeepUntil = expiresAt, keepUntil
+	disk, err := config.Load()
+	if err != nil {
+		_ = cfg.Save()
+		return
+	}
+	if disk.Server == cfg.Server && disk.EmployeeNo == cfg.EmployeeNo {
+		disk.ExpiresAt, disk.KeepUntil = expiresAt, keepUntil
+		_ = disk.Save()
 	}
 }
 
@@ -199,6 +373,8 @@ func Explain(err error) string {
 		msg = "가입이 거절되었습니다. telescope 화면에서 같은 사번으로 다시 가입 신청할 수 있습니다"
 	case "A009":
 		msg = "이용이 중지된 계정입니다. telescope 화면에서 같은 사번으로 다시 가입 신청할 수 있습니다"
+	case "A011":
+		return ErrExpired.Error() + " (A011)"
 	case "A010":
 		msg = "지금 회원 상태에서는 할 수 없는 작업입니다"
 	case "":
