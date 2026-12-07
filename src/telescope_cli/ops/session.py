@@ -171,7 +171,8 @@ def _run_state(ws: Workspace, config: Config | None) -> dict[str, Any]:
     out: dict[str, Any] = {"run_id": None, "stage": None, "stop_reason": None, "usage": None,
                            "limits": ws.settings.limits.model_dump(), "warning": machine.internal_warning(ws)}
     if rids:
-        rid = rids[-1]
+        # 자연어 해석만 남긴 실행(단계 사건이 없다)은 건너뛰고 루프를 돈 마지막 실행을 보인다
+        rid = runlog.last_loop_run(ws) or rids[-1]
         ends = runlog.events(ws, rid, "run_end")
         out.update(run_id=rid, stage=runlog.last_stage(ws, rid),
                    stop_reason=ends[-1]["stop_reason"] if ends else None,
@@ -464,14 +465,186 @@ def run_interpreted(ws: Workspace, op: dict[str, Any], text: str, *, config: Con
                     make_llm: Any = None) -> Any:
     """확인받은 해석 하나를 실행한다: 해당 `ops` 함수 하나를 부르고 `user_op`(`interpreted_from`)를 남긴다.
     권한, 한도, 승인 대기는 명령으로 했을 때와 같다(같은 함수를 부른다)."""
-    from .. import runlog
     _, call = _plan_op(ws, op, config, make_llm)
     result = call()
+    record_interpreted(ws, op, text, config=config)
+    return result
+
+
+def record_interpreted(ws: Workspace, op: dict[str, Any], text: str, *, config: Config | None = None) -> None:
+    """해석해서 실행한 조작의 기록(`user_op`, `interpreted_from`). 대화 화면이 같은 명령을 따로 실행했을 때 쓴다."""
+    from .. import runlog
     rids = runlog.run_ids(ws)
     if rids:
         runlog.open_run(ws, rids[-1], config).user_op(op["op"], {k: v for k, v in op.items() if k != "read"},
                                                       interpreted_from=text)
-    return result
+
+
+# ---------------------------------------------------------------- 대화 화면: 모델 설정 점검과 오류 풀이
+
+
+def open_workspace(path: Path | str) -> Workspace:
+    """폴더 하나를 워크스페이스로 연다. tele.toml이 없으면 WorkspaceError."""
+    from ..workspace import find_workspace
+    return find_workspace(explicit=path)
+
+
+def report_text(report: dict[str, Any]) -> str:
+    """보고를 터미널 글로(`tele report`와 같은 모양)."""
+    from ..report import render
+    return render.to_terminal(report)
+
+
+def model_aliases(config: Config | None = None) -> list[str]:
+    """사용자 설정에 등록된 모델 별칭. 설정을 읽지 못하면 ConfigError."""
+    config = config if config is not None else load_config()
+    return sorted(config.models)
+
+
+def model_check(ws: Workspace, config: Config | None = None) -> list[str]:
+    """모델을 부르기 전에 네트워크 없이 볼 수 있는 설정 문제를 고칠 방법과 함께 한 줄씩 낸다. 없으면 빈 목록."""
+    import os
+    import shutil
+    try:
+        config = config if config is not None else load_config()
+    except ConfigError as e:
+        return [f"사용자 설정을 읽지 못했다: {e}. 파일: {config_path()}"]
+    s = ws.settings
+    used = sorted(s.aliases())
+    out: list[str] = []
+    for a in used:
+        if a not in config.models:
+            out.append(f"모델 별칭 {a}가 사용자 설정에 없다. tele init --alias {a} --base-url <주소> --model <모델 이름>"
+                       f" 으로 등록한다(설정 파일: {config_path()})")
+            continue
+        if s.mode == "local" and a != s.internal_model:
+            continue                    # local에서는 internal_model만 부른다
+        conf = config.models[a]
+        if conf.adapter == "openai" and conf.api_key_env and not os.environ.get(conf.api_key_env):
+            out.append(f"별칭 {a}의 키 환경 변수 {conf.api_key_env}가 비었다. export {conf.api_key_env}=<키> 를 한 뒤 다시 연다")
+        if conf.adapter == "command" and conf.command:
+            exe = conf.command[0]
+            if not (shutil.which(exe) or Path(exe).exists()):
+                out.append(f"별칭 {a}의 실행 명령 {exe}를 찾지 못했다. "
+                           f"tele init --alias {a} --adapter command --command <실행 파일> --force 로 고친다")
+    return out
+
+
+def root_target_hint(ws: Workspace, root: str) -> dict[str, Any]:
+    """뿌리 마디에 대상 개체가 있는가와, 없으면 아젠다의 다른 마디들이 가리킨 개체(겹침 없이, 순서대로).
+
+    뿌리에 대상이 없으면 판단의 중심 개체가 없어 밖에서 찾는 선택지(`find_source`)가 어느 마디에도 오르지 않는다
+    (`loop.bounds.may_collect`). 대화 화면은 이것을 보고 사용자에게 대상을 한 번 묻는다. 모델을 부르지 않는다."""
+    from ..agenda import store as agenda_store
+    from ..notes import store as notes_store
+    tree = agenda_store.load(ws)
+    node = tree.need(root)
+    if node.target.entities or node.target.set is not None:
+        return {"has_target": True, "candidates": []}
+    seen: list[str] = []
+    for n in tree.descendants(root):
+        for e in n.target.entities:
+            if e not in seen:
+                seen.append(e)
+    cands = []
+    for e in seen:
+        row = notes_store.get_entity(ws, e)
+        if row is not None:
+            cands.append({"entity_id": e, "name": row["name"], "label": row["label"]})
+    return {"has_target": False, "candidates": cands}
+
+
+def connector_check(ws: Workspace | None, config: Config | None = None) -> list[str]:
+    """연결 장치의 키 환경 변수 가운데 빈 것을 고칠 방법과 함께 한 줄씩 낸다. 모델 점검과 달리 조사를 막지 않는다.
+    키가 없는 장치는 밖에서 찾는 선택지에 오르지 않거나(검색어로 찾는 장치) 찾기가 실패한다."""
+    from ..connectors import base as cbase
+    from ..connectors import registered
+    try:
+        config = config if config is not None else load_config()
+    except ConfigError:
+        return []                       # 설정 문제는 model_check가 알린다
+    out: list[str] = []
+    with cbase.using(ws, config):
+        for conn in registered():
+            for name in conn.missing_keys():
+                out.append(f"연결 장치 {conn.name}의 키 환경 변수 {name}가 비었다. 이 장치로는 밖에서 찾지 않는다. "
+                           f"export {name}=<키> 를 한 뒤 다시 연다")
+    return out
+
+
+def explain_model_error(alias: str, message: str, config: Config | None = None) -> str:
+    """어댑터 오류 글(키와 본문은 들어 있지 않다)을 고칠 방법이 붙은 한 줄로."""
+    import re
+    conf = None
+    try:
+        conf = (config if config is not None else load_config()).models.get(alias)
+    except ConfigError:
+        pass
+    env = getattr(conf, "api_key_env", "") or ""
+    m = re.search(r"HTTP (\d{3})", message)
+    code = int(m.group(1)) if m else None
+    if code in (401, 403):
+        fix = (f"환경 변수 {env}에 든 키가 맞는지 본다" if env
+               else f"tele init --alias {alias} --api-key-env <키가 든 환경 변수 이름> --force 로 키 변수를 적는다")
+        return f"모델 {alias} 인증에 실패했다(HTTP {code}). {fix}"
+    if code == 404:
+        return (f"모델 {alias}의 주소나 모델 이름이 틀렸다(HTTP 404). "
+                f"tele init --alias {alias} --base-url <주소> --model <모델 이름> --force 로 고친다")
+    if code == 429:
+        return f"모델 {alias}가 요청을 막았다(HTTP 429, 사용량 제한). 잠시 뒤 다시 한다"
+    if code is not None:
+        return f"모델 {alias}의 서버가 오류를 냈다(HTTP {code}). 잠시 뒤 다시 하거나 서버 상태를 본다"
+    if "연결 실패" in message or "시간 초과" in message:
+        where = getattr(conf, "base_url", None)
+        return (f"모델 {alias}의 서버{f'({where})' if where else ''}에 연결하지 못했다. "
+                "서버가 켜져 있는지, base_url이 맞는지 본다")
+    if "명령" in message or "종료 코드" in message:
+        return f"모델 {alias}의 실행 명령이 실패했다({message.split(': ', 1)[-1]}). 명령을 터미널에서 직접 돌려 본다"
+    return f"모델 {alias} 호출이 실패했다({message.split(': ', 1)[-1]})"
+
+
+class ModelWatch:
+    """`make_llm` 자리에 넣는 감시자. 어댑터가 낸 오류 글을 모아 두었다가 `problems()`로 한 줄씩 푼다.
+
+    어댑터는 그대로 쓰고(관문, 기록, 재시도는 같다) 예외만 엿본다. 키와 응답 본문은 오류 글에 없다(llm.base).
+    """
+
+    def __init__(self, config: Config | None = None, make_llm: Any = None):
+        self.config = config
+        self._make = make_llm
+        self.errors: list[tuple[str, str]] = []
+
+    def __call__(self, alias: str) -> Any:
+        from ..llm.base import make
+        inner = self._make(alias) if self._make is not None else make(alias, self.config or load_config())
+        return _Watched(inner, self)
+
+    def take(self) -> list[str]:
+        """모은 오류를 풀어 낸 줄(같은 줄은 한 번)을 돌려주고 비운다."""
+        out: list[str] = []
+        for alias, msg in self.errors:
+            line = explain_model_error(alias, msg, self.config)
+            if line not in out:
+                out.append(line)
+        self.errors.clear()
+        return out
+
+
+class _Watched:
+    def __init__(self, inner: Any, watch: ModelWatch):
+        self._inner = inner
+        self._watch = watch
+        self.alias = inner.alias
+        self.external = inner.external
+
+    def complete(self, messages: list[dict[str, str]], schema: dict[str, Any]) -> Any:
+        from ..llm.base import LLMError
+        try:
+            return self._inner.complete(messages, schema)
+        except LLMError as e:
+            if e.kind == "transport":
+                self._watch.errors.append((self.alias, str(e)))
+            raise
 
 
 def _report_files(ws: Workspace) -> list[Path]:
@@ -531,7 +704,9 @@ def recheck(ws: Workspace, report: dict[str, Any]) -> tuple[dict[str, Any], int]
     for cid in list(need):
         need += [o for o in by_id[cid].get("conflicts_with") or [] if o in by_id and o not in need]
     ev = [e for e in ev_all if e["claim_id"] in need]
-    counts = {**(report.get("counts") or {}), "sentences_stale": dropped}
+    old = report.get("counts") or {}
+    # 버린 문장 수에 더해 터미널 보고와 같은 기준으로 센다(규칙 1로 뺀 문장도 버린 문장이다)
+    counts = {**old, "sentences_stale": dropped, "sentences_dropped": int(old.get("sentences_dropped") or 0) + dropped}
     return {**report, "sentences": keep, "evidence": ev, "counts": counts}, dropped
 
 

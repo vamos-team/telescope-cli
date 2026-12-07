@@ -93,8 +93,12 @@ def test_revisited_reruns_when_corpus_changed(env) -> None:
     calls[-1]["corpus_rev"] = "1-deadbeef"           # 그 사이 다른 자료가 적재된 것처럼
     assert registry.signature_for(env.ws, n, "search", {"queries": ["매출"]}) not in \
         registry.executed(env.ws, n.node_id, revisited=True, calls=calls)
-    assert registry.signature_for(env.ws, n, "search", {"queries": ["매출"]}) in \
+    # 다시 열지 않은 마디에서도 문서가 바뀐 뒤의 같은 search는 다시 돌릴 수 있다(부재가 지금 문서의 탐색만 쓰므로)
+    assert registry.signature_for(env.ws, n, "search", {"queries": ["매출"]}) not in \
         registry.executed(env.ws, n.node_id, revisited=False, calls=calls)
+    # 문서가 그대로면 다시 열지 않은 마디에서 같은 search는 걸러진다
+    assert registry.signature_for(env.ws, n, "search", {"queries": ["매출"]}) in \
+        registry.executed(env.ws, n.node_id, revisited=False)
 
 
 def test_actions_do_not_call_models_or_write(env, monkeypatch) -> None:

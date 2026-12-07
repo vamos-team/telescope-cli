@@ -87,13 +87,19 @@ class Config(BaseModel):
             if not ALIAS_RE.match(alias):
                 raise ValueError(f"모델 별칭 이름이 틀렸다: {alias!r}")
         for name, conf in self.connectors.items():
-            env = conf.get("api_key_env", "")
-            if not isinstance(env, str):
-                raise ValueError(f"connectors.{name}.api_key_env는 문자열이어야 한다")
-            try:
-                _check_env_name(env)
-            except ValueError as e:
-                raise ValueError(f"connectors.{name}.api_key_env: {e}") from None
+            # 키가 든 환경 변수의 이름을 적는 열쇠는 모두 `_env`로 끝난다(api_key_env, id_env, secret_env 등)
+            for k, env in conf.items():
+                if not k.endswith("_env"):
+                    continue
+                if not isinstance(env, str):
+                    raise ValueError(f"connectors.{name}.{k}는 문자열이어야 한다")
+                try:
+                    _check_env_name(env)
+                except ValueError as e:
+                    raise ValueError(f"connectors.{name}.{k}: {e}".replace("api_key_env에는", f"{k}에는")) from None
+            search = conf.get("search")
+            if search is not None and (not isinstance(search, str) or not ALIAS_RE.match(search)):
+                raise ValueError(f"connectors.{name}.search에는 검색 공급자의 이름만 적는다(예: \"naver\")")
         return self
 
     def model(self, alias: str) -> ModelAlias:
@@ -108,7 +114,8 @@ class Config(BaseModel):
     def key_env_names(self) -> list[str]:
         """설정에 적힌 모든 api_key_env 이름. 기록에 키가 섞였는지 볼 때 쓴다."""
         names = {m.api_key_env for m in self.models.values() if m.api_key_env}
-        names |= {c.get("api_key_env", "") for c in self.connectors.values() if c.get("api_key_env")}
+        names |= {v for c in self.connectors.values() for k, v in c.items()
+                  if k.endswith("_env") and isinstance(v, str) and v}
         return sorted(names)
 
 

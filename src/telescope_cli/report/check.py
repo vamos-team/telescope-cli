@@ -210,6 +210,28 @@ def fill(text: str, mapping: dict[str, str], ledger, entities: dict) -> str:
     return PLACEHOLDER_RE.sub(sub, text)
 
 
+#: 자리표시 뒤에 이것만 남으면 문장의 끝이다.
+_SENTENCE_TAIL = " \t.。!?\"'”’)」』"
+
+
+def _quote_value_inside(text: str, mapping: dict[str, str], ledger) -> str | None:
+    """수치가 아닌 사실의 `{C.value}`는 인용 문장 전체로 채워진다. 그 자리표시가 문장 끝이 아니면 인용 문장 뒤에
+    글이 이어져 문장이 둘 겹친다("…이다.이다."). 그런 문장은 버린다(`value_not_numeric`). 문장 끝에 둔 것은 받는다."""
+    for m in PLACEHOLDER_RE.finditer(text or ""):
+        if m.group("f") != "value":
+            continue
+        real = mapping.get(m.group("h")) or ""
+        c = ledger.get(real) if real.startswith("c") else None
+        if not c or c.get("kind") != "fact":
+            continue
+        num = c.get("num")
+        if isinstance(num, dict) and num.get("raw"):
+            continue
+        if text[m.end():].strip(_SENTENCE_TAIL):
+            return "value_not_numeric"
+    return None
+
+
 def check_sentence(sentence: dict, ledger, entities: dict) -> tuple[dict | None, str | None]:
     """(통과한 문장 | None, 사유). `sentence`는 `text`(번호 자리표시의 틀), `claims`(실제 주장 번호),
     `handles`(번호 → 실제 식별자), `by`를 가진다. 01의 규칙 1~4와 8을 순서대로 본다."""
@@ -268,6 +290,9 @@ def check_sentence(sentence: dict, ledger, entities: dict) -> tuple[dict | None,
         prefix = (f"{SPEAKER_KO.get(c0.get('speaker'), c0.get('speaker') or '말한 주체')}가 "
                   f"{c0.get('published_date')}에 밝힌 {STATED[c0['nature']]}: ")
         filled = prefix + filled
+    why = _quote_value_inside(text, mapping, ledger)
+    if why is not None:
+        return None, why
     return {"text": filled, "template": text, "claims": refs, "tag": tag, "by": sentence.get("by") or "model",
             "node_id": sentence.get("node_id"), "label": sentence_label(sentence, claims, mapping, entities)}, None
 

@@ -132,12 +132,22 @@ def propagated(ws: Workspace, agenda_tree: Any = None) -> set[str]:
     return out
 
 
+def _free_text(connector: str | None) -> bool:
+    """검색어로 찾는 연결 장치인가. 이런 장치의 탐색은 검색어마다 다르므로 (개체, 연결 장치, 기간)의 한 번 규칙에
+    넣지 않고 마디마다의 서명으로만 반복을 거른다."""
+    from ..connectors import by_name
+    conn = by_name(connector or "")
+    return bool(conn is not None and getattr(conn, "free_text", False))
+
+
 def found_sources(ws: Workspace) -> set[tuple[str, str, str]]:
-    """이미 한 `find_source`의 (개체, 연결 장치, 기간). 반증 탐색은 세지 않는다(T08이 쓴다)."""
+    """이미 한 `find_source`의 (개체, 연결 장치, 기간). 반증 탐색과 검색어로 찾는 장치는 세지 않는다(T08이 쓴다)."""
     out = set()
     for c in jsonl.read(ws.calls_file):
         if c.get("action") == "find_source" and c.get("ok") and c.get("purpose") != "counter":
             a = c.get("args") or {}
+            if _free_text(a.get("connector")):
+                continue
             out.add((a.get("entity") or "", a.get("connector") or "", a.get("period") or ""))
     return out
 
@@ -147,7 +157,8 @@ def cut_option(opt: Any, done_entities: set[str], done_sources: set[tuple[str, s
     args = getattr(opt, "args", {}) or {}
     if opt.action == "neighbors" and args.get("entity") in done_entities:
         return "already_propagated"
-    if opt.action == "find_source" and args.get("purpose") != "counter":
+    if (opt.action == "find_source" and args.get("purpose") != "counter"
+            and not _free_text(args.get("connector"))):
         key = (args.get("entity") or "", args.get("connector") or "", args.get("period") or "")
         if key in done_sources:
             return "already_propagated"

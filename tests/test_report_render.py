@@ -159,3 +159,19 @@ def test_export_rechecks_rule1_and_is_stable(ws, basic_doc, tmp_path):
     js = session.export(ws, "json", out=tmp_path / "r.json")
     assert json.loads((tmp_path / "r.json").read_text())["counts"]["sentences_stale"] == 1
     assert ws.report_file("rp0001").read_bytes() == raw
+
+
+def test_same_fact_under_several_nodes_shows_location_once():
+    """같은 사실이 여러 마디에 붙어도 위치·주소는 처음 한 번만 보이고, 뒤에는 인용과 처음 마디만 보인다."""
+    rep = _rep()
+    rep["nodes"] = [{"node_id": "a0001", "kind": "locate", "status": "answered", "question": "질문", "depth": 0},
+                    {"node_id": "a0002", "kind": "value", "status": "limit", "question": "다른 질문", "depth": 1}]
+    rep["sentences"] = [{"node_id": nid, "text": "문장", "claims": ["c000001"], "tag": "fact", "by": "model",
+                         "template": "{C1.value}"} for nid in ("a0001", "a0002")]
+    rep["evidence"] = [{"claim_id": "c000001", "kind": "fact", "quote": "인용 글", "loc": "web-20261110-00000000#s0001.u001",
+                        "url": "https://news.example.test/x", "fetched_at": "t", "published_date": "2026-11-10"}]
+    text = render.to_terminal(rep)
+    assert text.count("web-20261110-00000000#s0001.u001") == 1 and text.count("https://news.example.test/x") == 1
+    assert text.count("인용 글") == 2 and "위 [a0001]의 같은 근거" in text
+    md = render.render_markdown(rep)
+    assert "위 [a0001]의 같은 근거" in md

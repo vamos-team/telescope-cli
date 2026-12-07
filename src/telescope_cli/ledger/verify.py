@@ -548,14 +548,21 @@ def _absence(ws: Workspace, req: Any, refs: Refs, ctx: Ctx, recheck: bool) -> Pa
     elif basis:
         return Failed(RejectReason.REQUIRED_EMPTY, "not_found에는 구조 근거를 적지 않는다")
     records = [refs.calls[k] for k in req.calls]
+    # 부재의 `corpus_rev`는 근거 탐색의 것이다. 탐색이 서로 다른 문서 묶음에서 돌았거나, 적는 지금의 문서 묶음과
+    # 다르면 최소 탐색 조건을 채우지 못한 것으로 본다(다시 찾게 한다). 다시 확인할 때는 적힌 값과 탐색의 값을 견준다
+    revs = {c.get("corpus_rev") for c in absence.find_calls(records, node_id)}
+    if len(revs) > 1:
+        return Failed(RejectReason.MIN_SEARCH_UNMET, f"근거 탐색의 문서 묶음이 서로 다르다({', '.join(sorted(map(str, revs)))})")
+    rev = next(iter(revs), None)
+    if not recheck and revs and rev != catalog.corpus_rev(ws):
+        return Failed(RejectReason.MIN_SEARCH_UNMET,
+                      f"탐색 뒤 문서가 바뀌었다(탐색 {rev}, 지금 {catalog.corpus_rev(ws)}). 지금 문서로 다시 찾아야 한다")
     missing = absence.check(ws, node_id, records)
     if missing:
         return Failed(RejectReason.MIN_SEARCH_UNMET, "; ".join(missing))
     fields = _common(req)
     fields.update({"type": req.type, "calls": list(req.calls), "structural_basis": basis or None,
-                   "scope_text": absence.scope_text(ws, req.calls, all_calls=records)})
-    if not recheck:
-        fields["corpus_rev"] = catalog.corpus_rev(ws)
+                   "scope_text": absence.scope_text(ws, req.calls, all_calls=records), "corpus_rev": rev})
     return Passed(ClaimKind.ABSENCE, fields)
 
 

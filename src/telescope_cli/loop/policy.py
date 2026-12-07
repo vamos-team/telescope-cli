@@ -14,6 +14,7 @@ from typing import Any, Callable
 from .. import ids, jsonl, labels
 from ..actions import registry
 from ..actions import source as source_actions
+from ..connectors import base as cbase
 from ..connectors import registered as registered_connectors
 from ..agenda.schema import NodeKind
 from ..ingest import shape
@@ -188,7 +189,7 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
                     target_label=node.label))
     # 5'. 밖에서 찾기와 받기(T08). 연결 장치마다 `can_find`를 묻는다. 수집 한도에 닿으면 둘 다 뺀다
     if fetch_left is None or fetch_left > 0:
-        for opt in collect_options(ws, node, calls):
+        for opt in collect_options(ws, node, calls, config):
             push(opt)
     # 6. 반증 탐색
     if node.kind in (NodeKind.ESTIMATE, NodeKind.OPTIONS):
@@ -281,29 +282,56 @@ def _period(node: Any) -> str | None:
     return sc.period_from or sc.period_to
 
 
-def collect_options(ws: Workspace, node: Any, calls: list[dict[str, Any]]) -> list[Option]:
-    """`find_source`(연결 장치 × 대상 개체)와, 이 마디의 탐색이 낸 아직 받지 않은 후보의 `fetch`."""
+def collect_options(ws: Workspace, node: Any, calls: list[dict[str, Any]], config: Any = None) -> list[Option]:
+    """`find_source`(식별자로 찾는 연결 장치 × 대상 개체, 검색어로 찾는 연결 장치)와,
+    이 마디의 탐색이 낸 아직 받지 않은 후보의 `fetch`."""
     out: list[Option] = []
     qs, ql = base_queries(ws, node)
+    conns = registered_connectors()
     for eid in _target_entities(node):
         e = notes_store.get_entity(ws, eid)
         if e is None:
             continue
-        for conn in registered_connectors():
-            if not conn.can_find(e, node.scope):
+        for conn in conns:
+            if conn.free_text or not conn.can_find(e, node.scope):
                 continue
             lab = labels.merge([ql, source_actions.entity_label(e)])
             out.append(Option("find_source", {"connector": conn.name, "entity": eid, "period": _period(node),
                                               "queries": qs, "purpose": "find"},
                               desc=f"{conn.name}에서 목록을 찾는다", label=lab, target=("entity", eid),
                               target_label=e["label"], queries=tuple(qs), query_label=lab))
-    for c in source_actions.node_candidates(calls, node.node_id)[:FETCH_OPTIONS_MAX]:
+    # 검색어로 찾는 장치(T11 뒤, U9): 기준 검색어를 한 줄로 이은 검색과, 모델이 검색어를 정하는 검색.
+    # 검색어의 표시는 재료(마디 질문, 개체 이름과 별칭)의 표시를 합친 값이다. 나갈지 말지는 `actions.source`가 본다
+    for conn in conns:
+        if not conn.free_text:
+            continue
+        with cbase.using(ws, config):
+            if not conn.can_find(None, node.scope):
+                continue
+        if qs:
+            line = " ".join(qs)
+            out.append(Option("find_source", {"connector": conn.name, "entity": None, "period": None,
+                                              "queries": [line], "purpose": "find"},
+                              desc=f"{conn.name}에서 검색어로 찾는다: {line}", label=labels.merge([node.label, ql]),
+                              target_label=node.label, queries=(line,), query_label=ql))
+        out.append(Option("find_source", {"connector": conn.name, "entity": None, "period": None, "purpose": "find"},
+                          blanks=("queries",), desc=f"{conn.name}에서 검색어를 정해 찾는다(검색어 하나가 검색 한 번)",
+                          label=node.label, target_label=node.label))
+    # 다른 마디가 이미 받기를 대기열에 올렸거나 받은 후보는 다시 내지 않는다(같은 주소를 여러 번 받지 않게)
+    from . import permissions
+    queued = permissions.queued_fetch_keys(ws)
+    cands = [(c, lab) for c, lab in source_actions.node_candidates_labelled(calls, node.node_id)
+             if source_actions.candidate_key(c) not in queued]
+    for c, clab in cands[:FETCH_OPTIONS_MAX]:
         args = {k: c.get(k) for k in ("connector", "kind", "ref", "title", "published_date")}
         args["params"] = {k: v for k, v in (c.get("params") or {}).items() if k != "loaded"}
-        desc = f"받기: {c.get('title') or c.get('ref')} ({c.get('kind')}, {c.get('published_date') or '-'})"
-        out.append(Option("fetch", args, desc=desc, label=labels.PUBLIC,
+        pub = (c.get("params") or {}).get("publisher")
+        desc = (f"받기: {c.get('title') or c.get('ref')} ({c.get('kind')}, {c.get('published_date') or '-'}"
+                f"{', ' + pub if pub else ''})")
+        # 설명에 든 제목은 검색어를 되풀이하곤 한다. 표시는 그 후보를 낸 호출의 `query_label`을 합친 값이다
+        out.append(Option("fetch", args, desc=desc, label=clab,
                           target=("candidate", "|".join(source_actions.candidate_key(c))),
-                          target_label=labels.PUBLIC))
+                          target_label=clab))
     return out
 
 

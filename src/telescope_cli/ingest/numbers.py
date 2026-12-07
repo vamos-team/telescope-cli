@@ -204,6 +204,22 @@ def _period_of(m: re.Match) -> str | None:
         return None
 
 
+#: 수 바로 뒤에 붙으면 그 수가 연도, 날짜, 기간, 시각, 차례의 수임을 뜻하는 낱말. 이런 수에는 금액이나 다른 단위를
+#: 붙이지 않는다(`2027년`, `3분기`, `3년`, `1월`). 긴 것부터 본다. 미정: 어휘 목록
+TIME_WORDS = ("개월", "분기", "반기", "주년", "주차", "년도", "회계연도", "년", "월", "일", "시", "분", "초", "차", "회",
+              "번째", "위")
+_TIME_AFTER_RE = re.compile(r"\s?(?:" + "|".join(sorted(TIME_WORDS, key=len, reverse=True)) + ")")
+
+
+def time_word_after(after: str) -> str | None:
+    """수 토큰 바로 뒤의 글(`after`)이 시간·차례 낱말로 시작하면 그 낱말. 아니면 None.
+    `원`, `억원` 같은 단위 낱말로 시작하는 글은 시간 낱말이 아니다(`1일`의 `일`과 `억`을 가르지 않게 단위를 먼저 본다)."""
+    m = _TIME_AFTER_RE.match(after or "")
+    if not m:
+        return None
+    return m.group(0).strip()
+
+
 def find_marks(text: str, lead_digit: bool = False) -> list[tuple[str, str, int, int]]:
     """글 안의 속성 표기. (속성, 값, start, end)의 목록이고 글 안의 위치 순이다.
 
