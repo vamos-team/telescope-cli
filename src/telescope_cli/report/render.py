@@ -58,7 +58,8 @@ def to_terminal(report: dict[str, Any]) -> str:
         lines.append("답하지 못한 질문: " + ", ".join(report["unanswered"]))
     c = report.get("counts") or {}
     lines.append(f"걸음 {c.get('steps', 0)}  걸음 실패 {c.get('steps_failed', 0)}  대조 탈락 {c.get('rejected', 0)}  "
-                 f"버린 문장 {c.get('sentences_dropped', 0)}  한도 마디 {c.get('nodes_limit', 0)}")
+                 f"버린 문장 {c.get('sentences_dropped', 0)}  한도 마디 {c.get('nodes_limit', 0)}"
+                 + (f"  문장에 쓰지 않은 주장 {c['uncited_claims']}" if c.get("uncited_claims") else ""))
     rows = [r for r in b.get("boundary") or [] if r.get("cut")]
     if rows:
         lines.append("보류된 확장 후보: " + ", ".join(f"{r['rule']}" for r in rows))
@@ -480,7 +481,8 @@ def render_markdown(report: dict[str, Any], public_only: bool = False) -> str:
     c = rep.get("counts") or {}
     lines += ["", "## 집계", "",
               f"- 걸음 {c.get('steps', 0)}, 걸음 실패 {c.get('steps_failed', 0)}, 대조 탈락 {c.get('rejected', 0)}, "
-              f"버린 문장 {c.get('sentences_dropped', 0)}, 한도에 닿은 마디 {c.get('nodes_limit', 0)}"]
+              f"버린 문장 {c.get('sentences_dropped', 0)}, 한도에 닿은 마디 {c.get('nodes_limit', 0)}"
+              + (f", 문장에 쓰지 않은 주장 {c['uncited_claims']}" if c.get("uncited_claims") else "")]
     if c.get("sentences_stale"):
         lines.append(f"- 내보내기 전 다시 본 규칙 1로 뺀 문장 {c['sentences_stale']}")
     if public_only:

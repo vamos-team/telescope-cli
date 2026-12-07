@@ -64,6 +64,9 @@ class Baseline:
     label: str = labels.PUBLIC
     sources: dict[str, str] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
+    base_item: str | None = None              # 기준치 주장의 항목, 인용, 발행일(보고의 기준선 줄)
+    base_quote: str | None = None
+    base_published: str | None = None
 
     def event(self) -> dict[str, Any]:
         """02의 `bound` 사건의 필드."""
@@ -76,6 +79,7 @@ class Baseline:
 
     def block(self) -> dict[str, Any]:
         out = self.event()
+        out.update(base_item=self.base_item, base_quote=self.base_quote, base_published=self.base_published)
         out["calibrated"] = False
         return out
 
@@ -185,12 +189,44 @@ def baseline(ws: Workspace, root: Any, view: LedgerView | None = None) -> Baseli
     M = pct * v
     out.status = "set"
     out.base, out.account, out.base_value = c["claim_id"], acct, v
+    out.base_item, out.base_quote, out.base_published = c.get("item"), c.get("quote"), c.get("published_date")
     out.M, out.PM, out.CT = M, M * Decimal(b.pm_ratio), M * Decimal(b.ct_ratio)
     out.fallback = acct == b.base_order[-1]
     out.assumed = bool(c.get("assumed")) or c.get("kind") == ClaimKind.PREMISE
     out.label = labels.merge([*lab, c.get("label") or labels.INTERNAL])
     out.sources = src
     return out
+
+
+def relative_to_base(expr: str, inputs: dict[str, str], base: str | None) -> bool:
+    """크기 재기의 산식이 기준치에 대비한 크기인가: `x / B`, `x / B * 100`(상수 곱은 어느 쪽이든)이고 분모가
+    기준치 주장 하나이며 분자에 기준치가 없다. 기준치가 분자인 비율(`B / x`)이나 증감률(`(x - B) / B`)은 아니다."""
+    import ast
+    if not base:
+        return False
+    try:
+        tree = ast.parse(expr or "", mode="eval").body
+    except SyntaxError:
+        return False
+
+    def strip(t: ast.AST) -> ast.AST:
+        while isinstance(t, ast.BinOp) and isinstance(t.op, ast.Mult):
+            if isinstance(t.right, ast.Constant):
+                t = t.left
+            elif isinstance(t.left, ast.Constant):
+                t = t.right
+            else:
+                break
+        return t
+
+    t = strip(tree)
+    if not (isinstance(t, ast.BinOp) and isinstance(t.op, ast.Div)):
+        return False
+    den = strip(t.right)
+    if not (isinstance(den, ast.Name) and inputs.get(den.id) == base):
+        return False
+    num_names = {x.id for x in ast.walk(t.left) if isinstance(x, ast.Name)}
+    return bool(num_names) and all(inputs.get(x) != base for x in num_names)
 
 
 # ---------------------------------------------------------------- 관측 노출과 약화 표시

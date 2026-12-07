@@ -150,6 +150,20 @@ def scale_word(scale: Any) -> str:
     return _SCALE_WORDS.get(key, f"(×{scale})")
 
 
+def num_text(num: dict) -> str:
+    """수치 사실(전제)의 값: 원문 표기에 배수 낱말과 단위를 붙인다(계산 값과 같은 모양, 예: 40%, 5,000백만원).
+    원문 표기가 이미 단위로 끝나거나 단위나 배수가 `unknown`이면 붙이지 않는다(배수만큼 틀린 수를 보이지 않는다)."""
+    raw = str(num.get("raw"))
+    unit = num.get("unit")
+    if unit in (None, "", "unknown") or num.get("scale") == "unknown":
+        return raw
+    unit = str(unit)
+    sw = scale_word(num.get("scale"))
+    if raw.endswith(unit) or (sw and raw.endswith(sw)):
+        return raw
+    return f"{raw}{sw}{unit}"
+
+
 def claim_field(claim: dict, field: str | None) -> str:
     """자리표시를 채울 값. 값이 없으면 "미확인"."""
     kind = claim.get("kind")
@@ -157,7 +171,7 @@ def claim_field(claim: dict, field: str | None) -> str:
         if kind == "fact":
             num = claim.get("num")
             if isinstance(num, dict) and num.get("raw"):
-                return str(num["raw"]) if field else (claim.get("item") or str(num["raw"]))
+                return num_text(num) if field else (claim.get("item") or num_text(num))
             return claim.get("quote") or "미확인" if field else (claim.get("item") or claim.get("quote") or "미확인")
         if kind == "calc":
             r = claim.get("result") or {}
@@ -174,7 +188,7 @@ def claim_field(claim: dict, field: str | None) -> str:
             return str(v.get("label") or "미확인")
         if kind == "premise":
             num = claim.get("num")
-            return str(num.get("raw")) if isinstance(num, dict) and num.get("raw") else (claim.get("text") or "미확인")
+            return num_text(num) if isinstance(num, dict) and num.get("raw") else (claim.get("text") or "미확인")
         return claim.get("item") or claim.get("text") or claim.get("scope_text") or "미확인"
     if field == "period":
         return claim.get("period") or (claim.get("target_time") if kind == "estimate" else None) or "기간 미확인"
@@ -284,4 +298,4 @@ def template_for(claim: dict, entity_id: str | None) -> dict:
 
 
 __all__ = ["allowed_from", "check_step_text", "FIELDS", "PLACEHOLDER_RE", "REAL_RE", "check_text", "placeholders",
-           "to_real", "check_sentence", "sentence_label", "claim_field", "fill", "group_of", "tag_of", "template_for"]
+           "to_real", "check_sentence", "sentence_label", "claim_field", "num_text", "fill", "group_of", "tag_of", "template_for"]

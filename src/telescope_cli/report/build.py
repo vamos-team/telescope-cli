@@ -143,10 +143,12 @@ def _next_report_id(ws: Workspace) -> str:
 
 def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None, *,
           drafts: dict[str, list[dict[str, Any]]] | None = None, stop_reason: str | None = None,
-          bounds: dict[str, Any] | None = None, write: bool = True) -> dict[str, Any]:
+          bounds: dict[str, Any] | None = None, write: bool = True,
+          pre_dropped: dict[str, int] | None = None) -> dict[str, Any]:
     """보고 하나. `drafts`는 마디 → 모델이 쓴 문장 후보(번호 자리표시의 틀, `handles`)다.
 
     `bounds`는 부르는 쪽(`loop`, `ops`)이 `loop.bounds.bounds_block`으로 만든 블록이다(`report`는 `loop`를 부르지 않는다).
+    `pre_dropped`는 종합 단계가 검사 전에 버린 문장 후보의 사유별 수다(버린 문장 수에 더한다).
     """
     drafts = drafts or {}
     tree = agenda_store.load(ws)
@@ -161,10 +163,15 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
     unanswered: list[str] = []
     status_lines: list[dict[str, Any]] = []
 
-    def note_drop(why: str | None) -> None:
+    def note_drop(why: str | None, k: int = 1) -> None:
         nonlocal dropped
-        dropped += 1
-        drop_reasons[why or "?"] = drop_reasons.get(why or "?", 0) + 1
+        dropped += k
+        drop_reasons[why or "?"] = drop_reasons.get(why or "?", 0) + k
+
+    for why, k in (pre_dropped or {}).items():
+        if k:
+            note_drop(why, k)
+    uncited: list[str] = []
 
     # 모델 문장을 먼저 모두 검사한다. 위 마디는 아래 마디보다 먼저 돌므로, 자식의 주장으로 닫힌 위 마디가
     # 자식에서 이미 쓰인 주장에 틀 문장을 다시 붙이지 않게 통과한 문장의 주장을 미리 안다(규칙 6)
@@ -200,6 +207,27 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
             ok, why = check.check_sentence({**check.template_for(c, subj), "node_id": n.node_id}, view, entities)
             if ok is None:
                 note_drop(why)
+            else:
+                node_sents.append(ok)
+                used.add(cid)
+        # 마디의 현재 판 주장(붙은 것 포함) 가운데 통과한 문장이 하나도 가리키지 않은 것: 틀 문장(규칙 6의 모양).
+        # 재검토·기각 표시가 있거나 틀 문장을 쓸 수 없는 종류(추정, 제안: 글이 모델의 것이다)는 쓰지 않은 주장으로 센다
+        attached = set(n.attached or [])
+        for c in view.current():
+            cid = c["claim_id"]
+            if (c.get("node_id") != n.node_id and cid not in attached) or cid in used or c.get("kind") == "absence":
+                continue
+            st = view.marks_of(cid)
+            if st.review_needed or st.rejected or c.get("kind") in ("estimate", "proposal"):
+                if cid not in uncited:
+                    uncited.append(cid)
+                continue
+            subj = c.get("subject") if c.get("subject") in entities else None
+            ok, why = check.check_sentence({**check.template_for(c, subj), "node_id": n.node_id}, view, entities)
+            if ok is None:
+                note_drop(why)
+                if cid not in uncited:
+                    uncited.append(cid)
             else:
                 node_sents.append(ok)
                 used.add(cid)
@@ -244,9 +272,14 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         ends = runlog.events(ws, run_id, "run_end")
         stop_reason = ends[-1]["stop_reason"] if ends else None
     rejected = [r for r in jsonl.read(ws.rejected_file) if run_id and r.get("run_id") == run_id]
+    models = dict(start.get("roles") or {})
+    # 표시나 전송 모드로 `internal_model`에 간 걸음이 있으면 그 별칭도 보인다(역할 표에 없는 별칭)
+    im = ws.settings.internal_model
+    if im and im not in models.values() and any(st.get("model") == im for st in steps):
+        models["internal_model"] = im
     report = {
         "report_id": None, "run_id": run_id, "root": root, "as_of": ws.settings.as_of,
-        "generated_at": jsonl.now_utc(), "models": start.get("roles") or {}, "prompt_hashes": start.get("prompt_hashes") or {},
+        "generated_at": jsonl.now_utc(), "models": models, "prompt_hashes": start.get("prompt_hashes") or {},
         "mode": ws.settings.mode, "stop_reason": stop_reason,
         "contains_internal": any((s.get("label") or labels.INTERNAL) == labels.INTERNAL for s in sentences)
                              or any(labels.INTERNAL == (view.get(c) or {}).get("label") for c in claim_ids)
@@ -263,7 +296,9 @@ def build(ws: Workspace, run_id: str | None, root: str, node: str | None = None,
         "unanswered": unanswered,
         "counts": {"steps": len(steps), "steps_failed": sum(1 for s in steps if s.get("outcome") in ("failed", "aborted")),
                    "rejected": len(rejected), "sentences_dropped": dropped,
-                   "nodes_limit": sum(1 for n in order if n.status == "limit")},
+                   "nodes_limit": sum(1 for n in order if n.status == "limit"),
+                   "uncited_claims": len(uncited)},
+        "uncited_claims": uncited,
         "dropped_reasons": drop_reasons,
         "bounds": bounds if bounds is not None else {"stop_kind": None, "cuts": len(cuts)},
     }

@@ -57,13 +57,14 @@ def test_discrepancy_ct_only_for_aligned_facts(ws, ingest_fixture, monkeypatch) 
     assert len(kids) == 1
 
 
-def test_same_calc_on_same_node_not_written_twice(ws, ingest_fixture) -> None:
+def test_same_calc_on_same_node_not_written_twice(ws, ingest_fixture, monkeypatch) -> None:
     from telescope_cli.actions import record
     ent = resolve.ensure(ws, "가상회사", "company", None, "public")
     a = ingest_fixture("match/source_a.xml", date="2026-03-01", entity="가상회사").doc_id
     n = agenda_store.add_node(ws, parent=None, kind="value", question="가상회사의 원가율", origin="user",
                               label="public", approved=True, target={"entities": [ent]})
     x, y = _fact(ws, ent, _cell(ws, a, 2), n.node_id), _fact(ws, ent, _cell(ws, a, 1), n.node_id)
+    monkeypatch.setattr(baseline_mod, "baseline", lambda *_a, **_k: baseline_mod.Baseline(status="set", base=y))
     sig_before = record._sig_compute(ws, n)
     req = {"kind": "calc", "expr": "a / b * 100", "inputs": {"a": x, "b": y}, "subject": ent, "item": "원가율"}
     assert store.append(ws, req, Ctx(node_id=n.node_id)).ok
@@ -110,7 +111,7 @@ def test_synthesize_split_keeps_public_sentences_public(ws, ingest_fixture) -> N
     internal = store.get(ws, _fact(ws, ent, _cell(ws, b, 2), n.node_id))
     parts = synthesize.split(n, [pub, internal], [])
     assert [([c["claim_id"] for c in p], only) for p, _, only in parts] == [
-        ([pub["claim_id"]], False), ([pub["claim_id"], internal["claim_id"]], True)]
+        ([pub["claim_id"]], False), ([internal["claim_id"]], True)]
     # public 재료만 넣은 묶음은 public이다(문장 표시 = 가리킨 주장 + 걸음 표시)
     assert synthesize.build(ws, n, claims=parts[0][0]).label == labels.PUBLIC
     assert synthesize.build(ws, n, claims=parts[1][0]).label == labels.INTERNAL

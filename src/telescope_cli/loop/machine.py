@@ -1219,8 +1219,8 @@ class Machine:
             if r.ok:
                 added_claims.append(r.claim)
                 self._after_append(node, r, pend_after)
-                if req.get("kind") == "calc" and req.get("as_size") and ctx.node_id:
-                    # 크기 재기(T09 요구 13): 결과 단위가 배나 %일 때만 장부가 받는다
+                if req.get("kind") == "calc" and req.get("as_size") and ctx.node_id and self.size_ok(r.claim):
+                    # 크기 재기(T09 요구 13): 결과 단위가 배나 %일 때만 장부가 받고, 분모가 기준치일 때만 붙인다
                     agenda_store.update(ws, ctx.node_id, size={"claim_id": r.claim_id,
                                                                "ratio": r.claim["result"]["value"]})
             else:
@@ -1383,6 +1383,8 @@ class Machine:
                 # 크기 재기는 장부와 같은 단위 검사(배나 %)를 거친 뒤에만 그 계산을 마디의 크기로 붙인다
                 if (same.get("result") or {}).get("unit") not in ("배", "%"):
                     return False
+                if not self.size_ok(same):
+                    return True     # 같은 계산은 이미 있다. 기준치 대비가 아니면 크기로 붙이지 않는다
                 agenda_store.update(self.ws, ctx.node_id, size={"claim_id": same["claim_id"],
                                                                  "ratio": same["result"]["value"]})
             return True
@@ -1431,6 +1433,14 @@ class Machine:
                     conflict.link_premise(self.ws, pid, c["claim_id"])
                 except (ValueError, KeyError):
                     continue
+
+    def size_ok(self, calc: dict[str, Any]) -> bool:
+        """크기로 붙일 계산인가: 기준선이 정해졌고 산식이 기준치에 대비한 크기(분모가 기준치)다. 기준치가 분자인
+        비율이나 기준선이 없을 때의 비율은 크기로 붙이지 않는다(계산 주장은 장부에 남는다)."""
+        bl = baseline_mod.baseline(self.ws, agenda_store.get(self.ws, self.root))
+        if bl.status != "set":
+            return False
+        return baseline_mod.relative_to_base(calc.get("expr") or "", calc.get("inputs") or {}, bl.base)
 
     def absence_due(self, node: Any) -> bool:
         """부재 기록을 아직 해 보지 않았고 해 볼 수 있는 마디인가."""
@@ -1543,9 +1553,10 @@ class Machine:
         nodes = [top, *tree.descendants(top.node_id)]
         drafts: dict[str, list[dict[str, Any]]] = {}
         passed: dict[str, list[tuple[str, str]]] = {}
+        self._synth_dropped: dict[str, int] = {}
         for n in sorted(nodes, key=lambda x: -x.depth):
             view = ledger_store.view(self.ws)
-            own = [c for c in view.current() if c.get("node_id") == n.node_id]
+            own = synth_step.own_claims(view.current(), n)     # 이 마디에서 적힌 것과 붙은(`attached`) 것
             kids = [s for k in tree.children(n.node_id) for s in passed.get(k.node_id, [])]
             if not own and not kids:
                 continue
@@ -1553,7 +1564,7 @@ class Machine:
                 self._synth_part(n, part_claims, part_kids, internal_only, view, drafts, passed)
         blk = self.bounds_for(stop_reason, top.node_id)
         report = report_build.build(self.ws, self.run_id, self.root, node, drafts=drafts, stop_reason=stop_reason,
-                                    bounds=blk)
+                                    bounds=blk, pre_dropped=self._synth_dropped)
         self.stage("done", "report_written")
         return report
 
@@ -1572,7 +1583,9 @@ class Machine:
         entities = {e: v for e, v in b.handles.as_dict().items()}
         for cand in synth_step.to_requests(r, b):
             if internal_only and all((view.get(c) or {}).get("label") == labels.PUBLIC for c in cand["claims"]):
-                continue    # public 주장만 가리키는 문장은 public 재료만 넣은 호출이 쓴다
+                # public 주장만 가리키는 문장은 public 재료만 넣은 호출이 쓴다. 버린 문장으로 센다
+                self._synth_dropped["public_in_internal_call"] = self._synth_dropped.get("public_in_internal_call", 0) + 1
+                continue
             mapping = {h: b.handles.resolve(h) for h, _ in report_check.placeholders(cand["text"])
                        if b.handles.resolve(h) is not None}
             # 걸음 묶음의 표시: 문장이 가리키지 않은 internal 항목이나 NOTES.md를 본 걸음이면 internal(02)

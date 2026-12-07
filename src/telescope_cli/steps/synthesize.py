@@ -44,7 +44,7 @@ def build(ws: Workspace, node: Any, *, child_sentences: list[tuple[str, str]] = 
     b = Bundle()
     add_node_full(b, node, wv, focus=True, with_cards=False)
     if claims is None:
-        claims = [c for c in wv.claims if c.get("node_id") == node.node_id]
+        claims = own_claims(wv.claims, node)
     claim_handles = {}
     for c in claims:
         claim_handles[add_claim(b, c, state=wv.view.marks_of(c["claim_id"]), with_cards=False)] = c
@@ -57,6 +57,12 @@ def build(ws: Workspace, node: Any, *, child_sentences: list[tuple[str, str]] = 
     b.add("수치와 날짜는 {C1.value}, {C1.period}처럼 자리표시로만 쓰고 개체 이름은 {E1}로 쓴다", labels.PUBLIC)
     b.meta.update(claims=claim_handles)
     return b
+
+
+def own_claims(current: list[dict[str, Any]], node: Any) -> list[dict[str, Any]]:
+    """마디의 현재 판 주장: 그 마디에서 적힌 것과, 다른 마디에서 적혀 이 마디에 붙은 것(`attached`)."""
+    attached = set(getattr(node, "attached", None) or [])
+    return [c for c in current if c.get("node_id") == node.node_id or c["claim_id"] in attached]
 
 
 def to_requests(result: StepResult, bundle: Bundle) -> list[dict[str, Any]]:
@@ -78,14 +84,21 @@ def split(node: Any, claims: list[dict[str, Any]], kids: list[tuple[str, str]]
     """종합 호출의 나눔: (넣을 주장, 넣을 하위 문장, internal 주장을 가리키는 문장만 받는가)의 목록.
 
     마디 줄이 public이고 public 재료와 internal 재료가 섞여 있으면 두 번 부른다. 첫 호출은 public 재료만 넣어
-    걸음 표시가 public이 되게 하고(02: 문장 표시 = 가리킨 주장 + 걸음 표시), 둘째 호출은 모두 넣되 internal
-    주장을 하나 이상 가리키는 문장만 받는다. 섞이지 않았으면 한 번이다."""
+    걸음 표시가 public이 되게 하고(02: 문장 표시 = 가리킨 주장 + 걸음 표시), 둘째 호출은 internal 재료(주장과
+    하위 문장)만 넣고 internal 주장을 하나 이상 가리키는 문장만 받는다. 둘째 호출에 public 주장을 넣으면 문장
+    자리(최대 6)를 public 주장에 쓰고 그 문장이 버려져 internal 주장이 보고에서 빠진다. internal 주장이 없으면
+    둘째 호출은 없다(문장은 주장을 하나 이상 가리켜야 한다). 섞이지 않았으면 한 번이다."""
     pub_c = [c for c in claims if c.get("label") == labels.PUBLIC]
     pub_k = [k for k in kids if k[1] == labels.PUBLIC]
     mixed = len(pub_c) < len(claims) or len(pub_k) < len(kids)
     if node.label != labels.PUBLIC or not mixed or not (pub_c or pub_k):
         return [(claims, kids, False)]
-    return [(pub_c, pub_k, False), (claims, kids, True)]
+    int_c = [c for c in claims if c.get("label") != labels.PUBLIC]
+    int_k = [k for k in kids if k[1] != labels.PUBLIC]
+    parts = [(pub_c, pub_k, False)]
+    if int_c:
+        parts.append((int_c, int_k, True))
+    return parts
 
 
-__all__ = ["SPEC", "Sentence", "SynthOut", "TAGS", "build", "split", "to_requests"]
+__all__ = ["SPEC", "Sentence", "SynthOut", "TAGS", "build", "own_claims", "split", "to_requests"]
