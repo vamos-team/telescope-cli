@@ -61,3 +61,8 @@ def test_parent_closed_by_child_claims_gets_no_duplicate_template(tmp_path):
     tpl = [s for s in rep["sentences"] if cid in s["claims"] and s["by"] == "code" and s["tag"] != "absence"
            and "이후 자료" not in s["text"]]
     assert len(tpl) == 1 and tpl[0]["node_id"] == kid.node_id
+
+
+def test_stale_note_without_published_date() -> None:
+    note = report_build.stale_note({"kind": "absence", "published_date": None, "at": "2026-12-07T04:00:00.000000Z"})
+    assert note.startswith("2026-12-07 기준") and "None" not in note

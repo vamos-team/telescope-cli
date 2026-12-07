@@ -385,6 +385,7 @@ def _plan_op(ws: Workspace, op: dict[str, Any], config: Config | None, make_llm:
     from . import notes as notes_ops
     name, t, text, value = op["op"], op.get("target"), op.get("text"), op.get("value")
     table: dict[str, tuple[str, Any]] = {
+        "chat": ("tele --help", lambda: {"guide": guide("help")}),
         "status": ("tele status", lambda: status(ws, config)),
         "agenda_show": (f"tele agenda show {t or ''}".rstrip(), lambda: agenda_ops.show(ws, t)),
         "pending": ("tele pending", lambda: pending(ws)),
@@ -586,6 +587,9 @@ def explain_model_error(alias: str, message: str, config: Config | None = None) 
     if code in (401, 403):
         fix = (f"환경 변수 {env}에 든 키가 맞는지 본다" if env
                else f"tele init --alias {alias} --api-key-env <키가 든 환경 변수 이름> --force 로 키 변수를 적는다")
+        shape = key_shape_hint(env) if env else None
+        if shape:
+            fix += f". {shape}"
         return f"모델 {alias} 인증에 실패했다(HTTP {code}). {fix}"
     if code == 404:
         return (f"모델 {alias}의 주소나 모델 이름이 틀렸다(HTTP 404). "
@@ -763,3 +767,184 @@ def bounds_view(ws: Workspace) -> dict[str, Any]:
     return {"report_id": (rep or {}).get("report_id"), "stop_kind": b.get("stop_kind"), "head": head,
             "graph": render.graph_text(b) if b else ["(보고가 없다. tele report를 먼저 한다)"],
             "boundary": list(b.get("boundary") or []), "held_out": list(b.get("held_out") or [])}
+
+
+# ---------------------------------------------------------------- 대화 화면: 처음 쓰기(설정, 기본 워크스페이스, 안내)
+
+#: 처음 쓰기에서 모델 키가 든 환경 변수의 기본 이름. 키 값은 묻지도 적지도 않는다.
+DEFAULT_LLM_KEY_ENV = "TELE_LLM_KEY"
+DEFAULT_API_URL = "https://api.openai.com/v1"
+DEFAULT_LOCAL_URL = "http://localhost:8000/v1"
+#: 처음 쓰기의 공급자 선택지: 이름 → (별칭, 어댑터, 외부 전송)
+PROVIDERS = {"api": ("main", "openai", True), "server": ("local", "openai", False), "command": ("local", "command", False)}
+
+
+def version() -> str:
+    from .. import __version__
+    return __version__
+
+
+def needs_setup(config: Config | None = None) -> bool:
+    """등록된 모델 별칭이 하나도 없으면 참. 설정 파일이 깨졌으면 ConfigError."""
+    config = config if config is not None else load_config()
+    return not config.models
+
+
+def env_name_ok(name: str) -> bool:
+    """환경 변수 이름 규칙에 맞는가. 맞지 않으면 키 값을 쓴 것일 수 있어 받지 않는다(값은 어디에도 남기지 않는다)."""
+    from ..config import ENV_NAME_RE
+    return name == "" or bool(ENV_NAME_RE.match(name))
+
+
+def env_is_set(name: str) -> bool:
+    import os
+    return bool(name) and bool(os.environ.get(name))
+
+
+def setup(*, provider: str, base_url: str | None = None, model: str | None = None, command: list[str] | None = None,
+          api_key_env: str = "", naver: tuple[str, str] | None = None, dart_key_env: str | None = None,
+          path: Path | None = None) -> dict[str, Any]:
+    """처음 쓰기: 모델 별칭 하나와 연결 장치의 키 변수 이름을 사용자 설정에 적는다. 키 값은 받지 않는다.
+
+    `provider`: `api`(외부 OpenAI 호환 API), `server`(외부 전송이 아닌 OpenAI 호환 서버), `command`(외부 명령)."""
+    if provider not in PROVIDERS:
+        raise ConfigError(f"공급자는 {', '.join(PROVIDERS)} 가운데 하나다: {provider!r}")
+    alias, adapter, external = PROVIDERS[provider]
+    out = init(alias=alias, adapter=adapter, base_url=base_url if adapter == "openai" else None,
+               model=model if adapter == "openai" else None, command=command if adapter == "command" else None,
+               api_key_env=api_key_env if adapter == "openai" else "", external=external, force=True, path=path)
+    path = path or config_path()
+    data = load_config(path).model_dump(exclude_none=True)
+    if naver is not None:
+        data["connectors"]["web"] = {"search": "naver", "id_env": naver[0], "secret_env": naver[1]}
+    if dart_key_env:
+        data["connectors"]["dart"] = {"api_key_env": dart_key_env}
+    save_config(parse_config(data, source="처음 쓰기 설정"), path)
+    missing = [n for n in [api_key_env if adapter == "openai" else "", *(naver or ()), dart_key_env or ""]
+               if n and not env_is_set(n)]
+    return {"config": out["config"], "alias": alias, "external": external, "missing_env": missing}
+
+
+def key_shape_hint(env_name: str) -> str | None:
+    """키 값의 모양만 본다(앞뒤 공백, 끝의 `$`·따옴표). 값은 내보내지 않고 길이와 붙은 글자의 종류만 말한다."""
+    import os
+    v = os.environ.get(env_name or "") or ""
+    if not v:
+        return None
+    probs = []
+    if v != v.strip():
+        probs.append("앞뒤에 공백이나 줄바꿈")
+    s = v.strip()
+    if s and s[-1] in "$'\"`\\":
+        probs.append(f"끝에 {s[-1]!r} 글자")
+    if s and s[0] in "'\"`":
+        probs.append("앞에 따옴표")
+    if not probs:
+        return None
+    return (f"환경 변수 {env_name}의 값(길이 {len(v)})에 {', '.join(probs)}가 붙어 있다. "
+            f"export {env_name}='<키>' 로 다시 넣는다")
+
+
+def default_workspace_path() -> Path:
+    """워크스페이스 밖에서 `tele`을 열 때 쓰는 기본 워크스페이스: `$XDG_DATA_HOME/telescope-cli/default`
+    (없으면 `~/.local/share/telescope-cli/default`)."""
+    import os
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(base) / "telescope-cli" / "default"
+
+
+def _default_aliases(config: Config) -> tuple[str, str | None]:
+    """기본 모델(외부 전송 별칭이 있으면 그것, 없으면 첫 별칭)과 내부 자료용 별칭(외부 전송이 아닌 첫 별칭)."""
+    names = sorted(config.models)
+    if not names:
+        raise ConfigError("등록된 모델이 없다")
+    ext = [a for a in names if config.models[a].external]
+    local = [a for a in names if not config.models[a].external]
+    model = (ext or names)[0]
+    return model, (None if not config.models[model].external else (local[0] if local else None))
+
+
+def quick_workspace(folder: Path | str, *, config: Config | None = None) -> dict[str, Any]:
+    """대화 화면의 `/new`와 기본 워크스페이스: 묻지 않고 만든다(기준 시점 오늘, 전송 모드 external, 권한 수준 collect)."""
+    config = config if config is not None else load_config()
+    model, internal = _default_aliases(config)
+    out = new(folder, model=model, mode="external", internal_model=internal, config=config)
+    ws = open_workspace(out["workspace"])
+    level(ws, "collect", config=config)
+    return {**out, "permission": "collect"}
+
+
+def default_workspace(config: Config | None = None) -> dict[str, Any]:
+    """기본 워크스페이스를 열거나(없으면) 만든다. 이미 있으면 기준 시점을 오늘로 앞당긴다(뒤로는 옮기지 않는다)."""
+    path = default_workspace_path()
+    created, moved = False, None
+    if not (path / "tele.toml").exists():
+        quick_workspace(path, config=config)
+        created = True
+    ws = open_workspace(path)
+    s = ws.settings
+    today = dt.date.today().isoformat()
+    if s.as_of < today:
+        ws.save_settings(s.model_copy(update={"as_of": today}))
+        _user_op(ws, "as_of", {"from": s.as_of, "to": today}, config)
+        moved = s.as_of
+    return {"workspace": str(ws.root), "created": created, "as_of_from": moved}
+
+
+def header(ws: Workspace, config: Config | None = None) -> dict[str, Any]:
+    """대화 화면 머리 패널의 재료. 모델을 부르지 않는다."""
+    s = ws.settings
+    return {"version": version(), "workspace": str(ws.root), "mode": s.mode, "permission": s.permission,
+            "as_of": s.as_of, "model": s.model_for("investigate"), "internal_model": s.internal_model}
+
+
+#: 그냥 쓴 글 가운데 코드가 모델 없이 안내로 답하는 것(인사, 사용법). 이 글은 장부와 아젠다에 닿지 않는다.
+#: 글 전체가 아래 낱말과 같을 때만 고른다. "감사보고서", "하이가나"처럼 앞머리만 같은 질문은 해석 걸음으로 간다.
+_GREET = frozenset({"안녕", "안녕하세요", "안녕하십니까", "반가워", "반가워요", "반갑습니다", "고마워", "고마워요",
+                    "고맙습니다", "감사합니다", "감사해요", "ㅎㅇ", "하이", "hello", "hi", "hey", "thanks",
+                    "thank you", "good morning"})
+#: 사용법 묻기는 글이 이 말로 시작하고 뒤에 짧은 어미만 붙을 때다(`뭘 할 수 있어`, `넌 누구야`).
+_HELP = ("뭘 할 수 있", "뭐 할 수 있", "무엇을 할 수 있", "뭘 할 줄", "사용법", "어떻게 사용", "어떻게 물어",
+         "도움말", "help", "what can you do", "넌 뭐", "너는 뭐", "넌 누구", "너는 누구", "당신은 누구")
+_HELP_TAILS = frozenset({"알려줘", "알려 줘", "좀 알려줘", "보여줘", "보여 줘", "알려주세요", "알려 주세요"})
+
+
+def small_talk(text: str) -> str | None:
+    """인사(`greet`)나 사용법 묻기(`help`)면 그 종류, 아니면 None. 규칙만 쓰고 글 전체가 맞을 때만 고른다.
+    나머지는 해석 걸음(`chat` 조작이 있다)에 넘긴다."""
+    t = " ".join(text.strip().lower().split()).rstrip("!?.~ ")
+    if not t or len(t) > 25:
+        return None
+    if t in _GREET:
+        return "greet"
+    for h in _HELP:
+        if t.startswith(h):
+            rest = t[len(h):]
+            # 띄어쓰기 없는 짧은 어미(어, 야, 나요…)나 정해진 꼬리만 받는다. "help desk 매출"은 받지 않는다
+            if (len(rest) <= 4 and " " not in rest) or rest.strip() in _HELP_TAILS:
+                return "help"
+    return None
+
+
+def guide(kind: str = "help") -> list[str]:
+    """안내 글(되묻기·사용 안내는 장부의 대상이 아니다. 00). 회사나 사실에 관한 내용은 넣지 않는다."""
+    lines = []
+    if kind == "greet":
+        lines.append("안녕하세요. 공시·IR·뉴스와 넣어 준 자료를 찾아 읽고, 근거 번호가 붙은 답을 드립니다.")
+    lines += [
+        "이렇게 물으면 된다:",
+        "  · <회사>의 최근 분기 매출과 영업이익은 얼마인가",
+        "  · <회사>의 주요 매출처는 어디이고 비중은 얼마인가",
+        "  · <회사>의 차입 약정 조건을 지금 수치에 대면 여유가 얼마인가",
+        "질문을 쓰면 질문 나무(아젠다)를 보이고, Enter 한 번이면 조사해 근거가 붙은 보고를 낸다.",
+        "사실은 저장한 원문에서만 가져온다. 모델이 기억으로 아는 내용은 답으로 내지 않는다.",
+        "/add <파일>로 내부 자료를 넣고, /help로 명령을 본다.",
+    ]
+    return lines
+
+
+def report_markdown(report: dict[str, Any]) -> str:
+    """보고를 Markdown 글로(`tele export`와 같은 모양). 화면이 꾸며 보일 때 쓴다."""
+    from ..report import render
+    # 줄 끝에 두 칸을 붙여 줄바꿈을 지킨다(Markdown은 홑 줄바꿈을 이어 붙인다). 글자는 바꾸지 않는다
+    return "\n".join(line + "  " if line.strip() else line for line in render.render_markdown(report).splitlines())
