@@ -15,6 +15,7 @@ def _isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """테스트마다 사용자 설정을 임시 경로로 돌린다. 실제 ~/.config는 건드리지 않는다."""
     path = tmp_path / "cfg" / "config.toml"
     monkeypatch.setenv("TELE_CONFIG", str(path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))   # 기본 워크스페이스도 임시 경로로
     return path
 
 

@@ -36,34 +36,44 @@ ripgrep(`rg`)이 경로에 있어야 한다(`brew install ripgrep`).
 ## 시작하기
 
 ```bash
-# 1. 모델을 한 번 등록한다(설정 파일: ~/.config/telescope-cli/config.toml, TELE_CONFIG로 바꾼다)
-#    키는 적지 않는다. 키가 든 환경 변수의 이름만 --api-key-env로 적고, 키는 export로 넣는다.
-tele init --alias api-a --base-url https://api.example.invalid/v1 --model big --external --api-key-env MY_API_KEY_ENV
-export MY_API_KEY_ENV=<키>
-
-# 2. 조사 한 건마다 워크스페이스를 만든다(기준 시점 이후 자료는 근거로 쓰지 않는다)
-tele new ./ws-sample --as-of 2026-12-05
-cd ./ws-sample
-
-# 3. 대화 화면을 열고 질문을 그냥 쓴다
+brew install --formula ./telescope-cli.rb   # 위 "설치"의 formula 파일
+export TELE_LLM_KEY=<키>          # 키는 환경 변수로만 넣는다(설정 파일에는 변수 이름만 적힌다)
 tele
 ```
 
+처음 `tele`을 치면 화면 안에서 몇 가지만 묻는다. Enter는 기본값이다.
+
 ```
-[external] ws-sample › /add ./sample-report.xml --date 2026-11-14 --label public
-[external] ws-sample › 가나상사의 2026년 3분기 주요 매출처는 어디인가
-해석: tele ask '가나상사의 2026년 3분기 주요 매출처는 어디인가'
-이 질문으로 조사를 시작할까? [Y/n]
-(아젠다 초안을 보이고, Enter면 조사 → 진행 줄 → 근거가 붙은 보고 → 승인 대기를 y/n으로 정한다)
-[external] ws-sample › /export md
+╭─ telescope-cli · 처음 설정 ─╮
+  1) OpenAI 호환 API(외부 전송)   2) 사내·로컬 OpenAI 호환 서버   3) 외부 명령
+어느 쪽을 쓸까? [1]
+API 주소 [https://api.openai.com/v1]
+모델 이름 [gpt-4o-mini]
+키가 든 환경 변수 이름(-=키 없음) [TELE_LLM_KEY]
+웹·뉴스 검색에 네이버 검색 API를 쓸까? [y/N]
+DART 공시 키가 든 환경 변수(-=쓰지 않음) [TELE_DART_KEY]
 ```
 
+- 설정은 `~/.config/telescope-cli/config.toml`(`TELE_CONFIG`로 바꾼다)에 적힌다. 키 값은 묻지 않고 적지 않는다. 변수가 비었으면 무엇을 `export`할지 알려 주고, 그 전에도 둘러보기와 명령은 쓸 수 있다.
+- 워크스페이스 밖에서 열면 묻지 않고 기본 워크스페이스 `~/.local/share/telescope-cli/default`(`XDG_DATA_HOME`을 따른다)를 연다. 기준 시점은 오늘, 전송 모드는 `external`, 권한 수준은 `collect`다. 조사 건마다 따로 두려면 `/new <폴더>`, 옮기려면 `/open <폴더>`. 워크스페이스 안에서 열면 그 워크스페이스를 연다.
+
+```
+[external] default › 안녕
+(안내: 무엇을 어떻게 물으면 되는지. 장부에는 아무것도 적지 않는다)
+[external] default › 가나상사의 2026년 3분기 주요 매출처는 어디인가
+해석: tele ask '가나상사의 2026년 3분기 주요 매출처는 어디인가'
+(아젠다 초안 → Enter 한 번이면 조사 → 진행 줄 → 근거 번호가 붙은 보고 → 승인 대기를 y/n으로 정한다. e는 아젠다 고치기)
+[external] default › /add ./sample-report.xml --date 2026-11-14 --label internal
+[external] default › /export md
+```
+
+- 사실은 저장한 원문에서만 가져와 주장 번호와 인용을 붙인다. 모델이 기억으로 아는 내용은 답으로 내지 않는다.
 - 프롬프트 앞의 `[external]`·`[local]`이 지금의 전송 모드다. `/mode local`로 바꾼다.
 - `/help`가 명령 목록이다. `/status`, `/agenda`, `/pending`, `/claim c000001`, `/report` 등은 같은 이름의 `tele` 하위 명령과 같다.
-- 조사 중 Ctrl-C 한 번은 다음 걸음에서 멈추고, 두 번은 걸음을 중단한다. `/run`으로 이어 간다. `/quit`이나 Ctrl-D로 끝낸다.
-- 워크스페이스 밖에서 `tele`을 치면 새로 만들지 묻는다. 모델 키가 비었거나 서버에 닿지 않으면 고칠 방법을 한 줄로 알려 준다.
-- 내부 자료를 함께 쓰려면 온프레미스 별칭을 더 등록하고 `tele new ... --internal-model <별칭>`을 준다.
-- 화면 없이 쓰려면 하위 명령(`tele ask "<질문>" --yes`, `tele run`, `tele report`, `tele export`)을 그대로 쓴다.
+- 조사 중 Ctrl-C 한 번은 다음 걸음에서 멈추고, 두 번은 걸음을 중단한다. `/run`으로 이어 간다. `exit`, `/quit`, Ctrl-D로 끝낸다.
+- 모델 키가 틀렸거나(HTTP 401) 서버에 닿지 않으면 고칠 방법을 한 줄로 알려 준다.
+- 내부 자료를 함께 쓰려면 온프레미스 별칭을 더 등록하고(`tele init --alias … --base-url …`) `tele new … --internal-model <별칭>`을 준다.
+- 화면 없이 쓰려면 하위 명령(`tele init`, `tele new`, `tele ask "<질문>" --yes`, `tele run`, `tele report`, `tele export`)을 그대로 쓴다.
 
 예시의 회사, 주소, 수치는 지어낸 것이다.
 

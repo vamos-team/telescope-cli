@@ -1167,8 +1167,16 @@ def _chat(ctx: typer.Context) -> None:
             _fail(WorkspaceError(f"{ctx.obj['workspace']}에 tele.toml이 없다"))
         ws = None
     tty = sys.stdin.isatty()
+    console = None
+    write = print
+    if tty and sys.stdout.isatty():
+        from rich.console import Console
+        console = Console(highlight=False)
+
+        def write(line: str) -> None:
+            console.print(line, markup=False, highlight=False)
     chat = Chat(ws, dispatch=lambda argv: _dispatch(chat.ws.root, argv),
-                read=readline_input(default_history()) if tty else _plain_input)
+                read=readline_input(default_history()) if tty else _plain_input, write=write, console=console)
     raise typer.Exit(chat.run())
 
 
