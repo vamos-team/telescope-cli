@@ -19,7 +19,7 @@ def _conn() -> DartConnector:
 
 def test_only_protocol_functions_are_public():
     public = {n for n in vars(DartConnector) if not n.startswith("_")}
-    assert public <= {"name", "transport", "can_find", "find", "accepts", "fetch", "lookup", "lookup_types", "missing_keys"}
+    assert public <= {"name", "transport", "can_find", "find", "accepts", "fetch", "lookup", "lookup_types", "missing_keys", "core"}
 
 
 def test_report_table_and_period():
@@ -154,10 +154,18 @@ def test_fetch_broken_zip_and_xml(monkeypatch):
         zf.writestr("20261114000123.xml", b"<DOCUMENT><P>ok</P></DOCUMENT>")
         zf.writestr("20261114000123_1.xml", b"<DOCUMENT><P>broken")
     bad_xml = buf.getvalue()
-    for body in (b"PK\x03\x04garbage", bad_xml):
-        install(monkeypatch, FakeDart(fail=lambda r, b=body: httpx.Response(200, content=b)))
-        with pytest.raises(ConnectorError):
-            _conn().fetch(cbase.Candidate("dart", "filing", "20261114000123"))
+    install(monkeypatch, FakeDart(fail=lambda r: httpx.Response(200, content=b"PK\x03\x04garbage")))
+    with pytest.raises(ConnectorError):
+        _conn().fetch(cbase.Candidate("dart", "filing", "20261114000123"))
+    # 실제 공시 원문은 형식이 어긋난 곳이 있다. 닫히지 않은 태그와 짝 없는 &는 읽을 수 있는 만큼 읽는다
+    install(monkeypatch, FakeDart(fail=lambda r: httpx.Response(200, content=bad_xml)))
+    assert len(_conn().fetch(cbase.Candidate("dart", "filing", "20261114000123"))) == 2
+
+
+def test_dart_xml_with_bare_ampersand_is_read():
+    from telescope_cli.ingest import xml_dart
+    doc = xml_dart.parse("<DOCUMENT><TITLE>가</TITLE><P>연구 & 개발 비용은 10이다.</P></DOCUMENT>".encode())
+    assert doc.sections
 
 
 def test_fetch_financials(dart):

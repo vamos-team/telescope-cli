@@ -31,7 +31,7 @@ _IGNORED_IN_TABLE = {"colgroup", "col"}
 _BREAKING = {"br", "p", "div", "tr", "td", "th", "li", "table"}
 
 
-def _parser() -> etree.XMLParser:
+def _parser(recover: bool = False) -> etree.XMLParser:
     return etree.XMLParser(
         resolve_entities=False,
         no_network=True,
@@ -39,8 +39,8 @@ def _parser() -> etree.XMLParser:
         dtd_validation=False,
         remove_comments=True,
         remove_pis=True,
-        huge_tree=False,
-        recover=False,
+        huge_tree=recover,
+        recover=recover,
     )
 
 
@@ -226,11 +226,12 @@ class _Builder:
         self.sections[index] = sec
 
 
-def parse(data: bytes) -> ParsedDoc:
+def parse(data: bytes, *, recover: bool = False) -> ParsedDoc:
+    """`recover`면 형식이 어긋난 곳(짝 없는 `&`, 닫히지 않은 태그)을 건너뛰고 읽을 수 있는 만큼 읽는다."""
     if not data:
         raise IngestError("빈 파일이다")
     try:
-        root = etree.fromstring(data, parser=_parser())
+        root = etree.fromstring(data, parser=_parser(recover))
     except etree.XMLSyntaxError as e:
         line = e.lineno if e.lineno is not None else "?"
         raise IngestError(f"XML을 읽지 못했다({line}번째 줄): {e.msg}") from None

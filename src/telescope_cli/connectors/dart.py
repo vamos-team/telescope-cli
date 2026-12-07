@@ -334,6 +334,42 @@ class DartConnector(Connector):
                                       "loaded": False}))
         return out[:CANDIDATES_MAX]
 
+    def core(self, query: FindQuery) -> list[Candidate]:
+        """기본 자료: 요청 기간의 정기보고서(사업·반기·분기)와 그 재무제표 수치. 조사 전에 코드가 받는다.
+
+        재무제표 수치가 앞이고 원문이 뒤다. 새 것부터. 정정 보고서가 있으면 같은 기간의 앞선 것을 뺀다."""
+        corp = query.entity_code or dict(query.codes).get("corp_code")
+        if not corp or not CORP_CODE_RE.fullmatch(corp):
+            return []
+        today = query.as_of or dt.date.today().isoformat()
+        p_from = _period_bounds(query.period_from, False)
+        p_to = _period_bounds(query.period_to, True)
+        end = today
+        if p_to is not None:
+            end = min(end, (dt.date.fromisoformat(p_to) + dt.timedelta(days=FILING_LAG_DAYS)).isoformat())
+        begin = p_from or dt.date.fromisoformat(end).replace(year=dt.date.fromisoformat(end).year - 2).isoformat()
+        if begin > end:
+            return []
+        rows = [r for r in self._list(corp, begin, end, "A") if _in_period(r, p_from, p_to)]
+        loaded = self._loaded_refs()
+        seen: set[str] = set()
+        nums: list[Candidate] = []
+        docs: list[Candidate] = []
+        for r in sorted(rows, key=lambda x: str(x.get("rcept_no") or ""), reverse=True):
+            rc = str(r.get("rcept_no") or "")
+            title = str(r.get("report_nm") or "").strip() or None
+            period = period_of(title)
+            if not RCEPT_RE.fullmatch(rc) or report_kind(title) not in _REGULAR or not period or period in seen:
+                continue
+            seen.add(period)
+            base = {"entity": r.get("corp_name"), "entity_code": corp, "period": period}
+            if reprt_code(period):
+                nums.append(Candidate(self.name, "financials", rc, f"재무제표 수치 {period}", _date(rc),
+                                      {**base, "loaded": False}))
+            docs.append(Candidate(self.name, "filing", rc, title, _date(rc),
+                                  {**base, "amended": is_amended(title), "loaded": rc in loaded}))
+        return nums + docs
+
     def _list(self, corp: str, begin: str, end: str, ty: str | None) -> list[dict[str, Any]]:
         """공시 목록을 쪽 나눔 끝까지 받는다. `ty`가 있으면 그 공시 유형만."""
         rows: list[dict[str, Any]] = []

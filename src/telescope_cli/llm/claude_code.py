@@ -105,6 +105,35 @@ class ClaudeCodeAdapter:
             "--disable-slash-commands", "--output-format", "json",
         ]
 
+    #: 폴더 안의 파일을 읽고 찾는 도구를 쓸 수 있다(`loop.dig`가 본다)
+    can_browse = True
+
+    def browse(self, system: str, user: str, cwd: str, *, timeout: float = 900.0) -> Reply:
+        """`cwd` 안에서 읽기·찾기 도구만 쓰게 하고 마지막 글을 돌려준다. 쓰기와 실행 도구는 주지 않는다."""
+        argv = [EXECUTABLE, "-p", "--model", self._model, "--tools", "Read,Grep,Glob",
+                "--allowedTools", "Read,Grep,Glob", "--system-prompt", system, "--setting-sources", "",
+                "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands",
+                "--output-format", "json"]
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(  # noqa: S603 - 셸 없이 목록으로 실행한다
+                argv, input=user.encode("utf-8"), capture_output=True, timeout=timeout, shell=False, check=False,
+                env=clean_env(), cwd=cwd)
+        except subprocess.TimeoutExpired:
+            raise LLMError("transport", f"{self.alias}: 시간 초과") from None
+        except OSError as e:
+            raise LLMError("transport", f"{self.alias}: 명령을 실행하지 못했다({type(e).__name__})") from None
+        data = _parse(proc.stdout)
+        if proc.returncode != 0 or not isinstance(data, dict) or data.get("is_error"):
+            raise LLMError("transport", f"{self.alias}: 종료 코드 {proc.returncode}")
+        text = data.get("result") if isinstance(data.get("result"), str) else ""
+        if not text.strip():
+            raise LLMError("empty", f"{self.alias}: 빈 출력")
+        usage = data.get("usage")
+        return Reply(text=text, tokens_in=_count(usage, ("input_tokens", "cache_creation_input_tokens",
+                                                         "cache_read_input_tokens")),
+                     tokens_out=_count(usage, ("output_tokens",)), seconds=time.monotonic() - started)
+
     def complete(self, messages: list[dict[str, str]], schema: dict[str, Any]) -> Reply:
         system = _message(messages, "system")
         user = _message(messages, "user")

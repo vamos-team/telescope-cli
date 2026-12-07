@@ -530,6 +530,9 @@ class Machine:
                 if any(p.get("status") == "pending" and p.get("node_id") for p in permissions.waiting(self.ws)):
                     return "waiting_user"
                 return "all_closed"
+            if self.can_dig(node):
+                self.dig(node)
+                continue
             self.cycle(node)
             if self.run_idle >= idle_run:
                 return "no_new_claims"
@@ -751,6 +754,202 @@ class Machine:
             permissions.enqueue(ws, {"kind": "code", "detail": {"need": "list", "entities": need, "candidates": []},
                                      "label": labels.PUBLIC, "node_id": None, "run_id": self.run_id})
         return out
+
+    # ---- 직접 찾기(도구를 쓸 수 있는 모델이 적재된 문서를 직접 뒤진다)
+
+    DIG_KINDS = ("locate", "value", "criterion")
+
+    def _browser(self) -> Any:
+        """근거 고르기 역할의 별칭이 폴더를 읽고 찾을 수 있는 어댑터면 그것을, 아니면 None."""
+        s = self.ws.settings
+        if self.mode != "external":
+            return None
+        alias = s.model_for("extract")
+        conf = self.io.config.models.get(alias)
+        if conf is None or conf.adapter != "claude":
+            return None
+        if not hasattr(self, "_browser_cache"):
+            ad = None
+            try:
+                if self.io.make_llm is not None:
+                    ad = self.io.make_llm(alias)
+                if not getattr(ad, "can_browse", False):
+                    # 화면이 어댑터를 감싸 넘기면(오류 지켜보기) 폴더 읽기 기능이 가려진다. 설정의 어댑터를 직접 만든다
+                    from ..llm.base import make
+                    ad = make(alias, self.io.config)
+            except Exception:  # noqa: BLE001
+                ad = None
+            self._browser_cache = ad if getattr(ad, "can_browse", False) else None
+        return self._browser_cache
+
+    def can_dig(self, node: Any) -> bool:
+        if node.kind not in self.DIG_KINDS or node.origin == "code" and node.kind != "value":
+            return False
+        if agenda_store.load(self.ws).children(node.node_id):
+            return False
+        if self._browser() is None:
+            return False
+        rev = catalog.corpus_rev(self.ws)
+        if rev.startswith("0-"):
+            return False
+        dug = getattr(self, "_dug", None)
+        if dug is None:
+            dug = self._dug = {(c.get("node_id"), c.get("corpus_rev")) for c in jsonl.read(self.ws.calls_file)
+                               if c.get("action") == "read" and (c.get("args") or {}).get("dig")}
+        return (node.node_id, rev) not in dug
+
+    def dig(self, node: Any) -> None:
+        """마디 하나를 직접 찾는다. 모델은 위치만 내고, 사실은 장부의 대조를 통과한 것만 들어간다."""
+        from ..llm.base import LLMError
+        from ..notes import store as notes_store
+        from . import dig as dig_mod
+        ws, s = self.ws, self.ws.settings
+        ad = self._browser()
+        alias = s.model_for("extract")
+        rev = catalog.corpus_rev(ws)
+        self._dug.add((node.node_id, rev))
+        before = self.snapshot()
+        out = _Pending()
+        step_id = self.next_step_id()
+        view, n_docs = dig_mod.build_view(ws, public_only=True)
+        tree = agenda_store.load(ws)
+        anc, cur = [], node
+        while cur.parent is not None:
+            cur = tree.need(cur.parent)
+            if cur.label == labels.PUBLIC:
+                anc.append(cur.question)
+        root = tree.need(self.root)
+        subject = node.target.entity or root.target.entity
+        ent = notes_store.get_entity(ws, subject) if subject else None
+        target = ent["name"] if ent and ent.get("label") == labels.PUBLIC else None
+        rec = {**aborted_record(step_id, node.node_id, self.mode), "type": "extract", "role": "extract",
+               "model": alias, "external": True, "prompt_hash": dig_mod.PROMPT_HASH, "label": labels.PUBLIC,
+               "outcome": "failed", "fail_reason": None}
+        call = {"action": "read", "purpose": "find", "args": {"dig": True, "docs": n_docs},
+                "signature": registry.signature(node.node_id, "dig", {"rev": rev}), "hits": [], "results": [],
+                "read": {"chunks": 1, "chunks_failed": 0, "chunks_skipped": 0, "redo": []}, "follow": "failed",
+                "external": True, "query_label": labels.PUBLIC, "approved": "auto", "corpus_rev": rev, "ok": True,
+                "error": None, "node_id": node.node_id, "run_id": self.run_id, "step_id": step_id}
+        failed = True
+        if node.label != labels.PUBLIC or n_docs == 0:
+            rec["fail_reason"] = "blocked_label"
+        else:
+            user = dig_mod.user_text(node.question, list(reversed(anc)), target, str(s.as_of))
+            self.io.say(f"[{self.mode}] {node.node_id} 문서 {n_docs}건에서 직접 찾는 중: {node.question[:60]}")
+            try:
+                reply = ad.browse(dig_mod.SYSTEM, user, str(view))
+                parsed = dig_mod.parse_output(reply.text)
+                rec.update(tokens_in=reply.tokens_in, tokens_out=reply.tokens_out, seconds=reply.seconds,
+                           messages=[{"role": "system", "content": dig_mod.SYSTEM}, {"role": "user", "content": user}])
+                if parsed is None:
+                    rec["fail_reason"] = "not_json"
+                else:
+                    reqs, drops = dig_mod.to_requests(ws, parsed, subject)
+                    ctx = Ctx(node_id=node.node_id, run_id=self.run_id, step_id=step_id, model=alias,
+                              prompt_hash=dig_mod.PROMPT_HASH, bundle_label=labels.PUBLIC)
+                    for req in reqs:
+                        out.claims.append((req, ctx))
+                    for item, why in drops:
+                        out.drops.append((item, why, ctx))
+                    rec.update(output=parsed, outcome="ok" if not drops else "partial")
+                    call.update(follow="ok", results=sorted({r["loc"].rsplit(".", 1)[0] if r["loc"].count(".") > 1
+                                                             else r["loc"] for r in reqs})[:50],
+                                hits=[{"query": str(q)[:60], "count": 0} for q in (parsed.get("searched") or [])[:5]
+                                      if isinstance(q, str)])
+                    failed = False
+            except LLMError as e:
+                rec["fail_reason"] = e.kind
+                call.update(ok=False, error=str(e)[:200])
+        out.steps.append(rec)
+        if out.claims:
+            self._attrs(node, out)
+
+        class _AR:  # 행동 결과의 모양만 맞춘다(호출 기록 하나)
+            pending = None
+            skipped = None
+            node_requests: list = []
+            data: dict = {}
+        ar = _AR()
+        ar.call = call
+        self.finish(node, out, before, added=None, new_keys=None, failed=failed, picked=None, ar=ar)
+
+    def seed(self) -> int:
+        """기본 자료 받기: 뿌리 대상에 외부 식별자가 있으면, 조사 전에 코드가 기본 자료(연결 장치의 `core`)를 받아 적재한다.
+
+        모델을 부르지 않는다. 기간은 질문 글의 연도(없으면 기준 시점의 전해)와 그 전해다. 수치 자료는 두 해 모두,
+        원문은 질문의 해만 받는다. 권한 수준 `collect` 이상, 전송 모드 `external`일 때만 한다. 수집 한도를 센다."""
+        from ..connectors import base as cbase
+        from ..notes import store as notes_store
+        ws, s = self.ws, self.ws.settings
+        if self.mode != "external" or not s.allow_external or not permissions.allowed("collect", s.permission):
+            return 0
+        root = agenda_store.get(ws, self.root)
+        if root is None:
+            return 0
+        as_of_year = int(str(s.as_of)[:4])
+        years = sorted({int(p[:4]) for p in bounds.question_periods(root.question) if int(p[:4]) <= as_of_year})
+        years = years or [as_of_year - 1]
+        q_from, q_to = str(years[0]), str(years[-1])
+        got = 0
+        for e in policy._target_entities(root):
+            ent = notes_store.get_entity(ws, e)
+            if ent is None or not ent.get("codes"):
+                continue
+            for conn in cbase.registered():
+                core = getattr(conn, "core", None)
+                if not callable(core):
+                    continue
+                done = any(c.get("action") == "find_source" and c.get("ok") and (c.get("args") or {}).get("seed")
+                           and (c.get("args") or {}).get("entity") == e and (c.get("args") or {}).get("connector") == conn.name
+                           and (c.get("args") or {}).get("period") == f"{years[0] - 1}/{q_to}"
+                           for c in jsonl.read(ws.calls_file))
+                if done:
+                    continue
+                base_call = {"purpose": "find", "signature": registry.signature(root.node_id, "seed", {"entity": e, "connector": conn.name, "to": q_to}),
+                             "hits": [], "read": None, "follow": None,
+                             "external": True, "query_label": labels.PUBLIC, "approved": "auto", "node_id": root.node_id,
+                             "run_id": self.run_id, "step_id": None}
+                started = time.monotonic()
+                try:
+                    with cbase.using(ws, self.io.config):
+                        cands = core(cbase.FindQuery(codes=tuple(sorted(ent["codes"].items())), period_from=str(years[0] - 1),
+                                                     period_to=q_to, as_of=str(s.as_of)))
+                    ok, err = True, None
+                except cbase.ConnectorError as ex:
+                    cands, ok, err = [], False, str(ex)[:300]
+                registry.log_call(ws, {**base_call, "action": "find_source",
+                                       "args": {"connector": conn.name, "entity": e, "seed": True,
+                                                "period": f"{years[0] - 1}/{q_to}"},
+                                       "results": [source_actions.candidate_dict(c) for c in cands],
+                                       "corpus_rev": catalog.corpus_rev(ws), "ok": ok, "error": err,
+                                       "seconds": time.monotonic() - started})
+                if not ok:
+                    self.io.say(f"[{self.mode}] 기본 자료 목록을 받지 못했다({conn.name}): {err}")
+                    continue
+                self.io.say(f"[{self.mode}] 기본 자료 {len(cands)}건을 받는다({conn.name}, {years[0] - 1}~{q_to})")
+                for c in cands:
+                    if c.kind == "filing" and (c.params.get("period") or "")[:4] < q_from:
+                        continue                         # 원문은 질문의 해만. 전해는 수치 자료로 견준다
+                    if self.counters().exceeded(s.limits) is not None:
+                        break
+                    cd = source_actions.candidate_dict(c)
+                    started = time.monotonic()
+                    try:
+                        out = source_actions.load(ws, c, self.io.config)
+                        call = {"ok": True, "error": None, "results": [d["doc_id"] for d in out["docs"]]}
+                        n = out["new"]
+                    except cbase.ConnectorError as ex:
+                        call, n = {"ok": False, "error": str(ex)[:300], "results": []}, 0
+                    call_id = registry.log_call(ws, {**base_call, "action": "fetch", "purpose": None, "args": cd, **call,
+                                                     "corpus_rev": catalog.corpus_rev(ws),
+                                                     "seconds": time.monotonic() - started})
+                    self.run.action(None, "fetch", call_id, None, fetched=n)
+                    mark = "받음" if call["ok"] else f"실패: {call['error']}"
+                    self.io.say(f"[{self.mode}]   {c.title} ({c.published_date}) {mark}")
+                    got += n
+        if got:
+            self.reset_idle()
+        return got
 
     def settle_open(self) -> None:
         """자식이 모두 열림이 아닌데 열려 있는 마디를 아래에서 위로 다시 판정한다."""
@@ -1833,6 +2032,7 @@ def resume(ws: Workspace, io: LoopIO, *, node: str | None = None, max_steps: int
         else:
             m.stage("investigate", "resume")
         m.identify()
+        m.seed()
         m.baseline_node()
         if revisit:
             m.revisit("user", node)
