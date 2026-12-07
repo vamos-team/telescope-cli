@@ -864,7 +864,7 @@ def pack_show(ctx: typer.Context, name: str = typer.Argument(...), as_json: bool
 
 
 @pack_app.command("add")
-def pack_add(ctx: typer.Context, path: Path = typer.Argument(...), use: bool = typer.Option(False, "--use"),
+def pack_add(ctx: typer.Context, path: Path = typer.Argument(..., help="묶음 파일, 또는 함께 설치된 묶음의 이름(예: example)"), use: bool = typer.Option(False, "--use"),
              as_json: bool = typer.Option(False, "--json")) -> None:
     """묶음 파일을 검사해 워크스페이스에 넣는다."""
     from . import packs as packs_mod

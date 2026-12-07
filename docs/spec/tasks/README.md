@@ -17,7 +17,7 @@
 | [T11](T11-connector-web-pdf.md) | 웹과 PDF 연결 장치 | T08 | 완료 |
 | [T12](T12-notes-packs.md) | 관계, 경로 조회, 지식 묶음 | T10 | 완료 |
 | [T13](T13-export-tui.md) | 보고서 내보내기와 터미널 화면 | T11, T12 | 완료 |
-| [T14](T14-brew.md) | brew 배포 | T13 | 대기 |
+| [T14](T14-brew.md) | brew 배포 | T13 | 완료 |
 
 ### 첫 버전 뒤의 과제 (00의 "첫 버전 뒤의 과제")
 

@@ -228,9 +228,13 @@ def pack_add(ws: Workspace, path: Any, *, use: bool = False) -> dict[str, Any]:
     import shutil
     from pathlib import Path
     from .. import packs
-    p = packs.read_pack(Path(path))
+    from ..config import bundled_packs_dir
+    src = Path(path)
+    if not src.exists() and (bundled_packs_dir() / f"{path}.yaml").is_file():
+        src = bundled_packs_dir() / f"{path}.yaml"     # 함께 설치된 예시 묶음의 이름(T14)
+    p = packs.read_pack(src)
     ws.packs_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(Path(path), ws.pack_file(p.name))
+    shutil.copy(src, ws.pack_file(p.name))
     if use:
         pack_use(ws, p.name)
     return {"name": p.name, "label": p.label, "used": p.name in ws.settings.packs}

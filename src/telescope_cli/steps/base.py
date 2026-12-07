@@ -20,15 +20,15 @@ from typing import Any, Callable
 from pydantic import BaseModel, ValidationError
 
 from .. import jsonl, labels
-from ..config import Config, ConfigError
+from ..config import Config, ConfigError, prompt_bundle_dir, prompts_root
 from ..llm import gate
 from ..llm.base import LLM, LLMError, Reply, make
 from ..llm.json_repair import extract_json
 from ..workspace import Settings, Workspace
 from .bundle import Bundle, Handles, budget
 
-#: 프롬프트 묶음의 뿌리. 레포의 `prompts/`다. 테스트는 `StepCtx.prompts_root`로 바꾼다.
-PROMPTS_ROOT = Path(__file__).resolve().parents[3] / "prompts"
+#: 프롬프트 묶음의 뿌리. `config.data_dir()/prompts`다. 테스트는 `StepCtx.prompts_root`로 바꾼다.
+PROMPTS_ROOT = prompts_root()
 #: 재시도 사유가 될 수 있는 실패. 전송 오류와 관문 차단은 다시 부르지 않는다.
 RETRYABLE = ("empty", "not_json", "schema", "bad_handle", "out_of_list", "bad_text", "repeat")
 OUTCOMES = ("ok", "partial", "failed", "aborted")
@@ -121,9 +121,9 @@ class StepResult:
 
 
 def load_prompt(alias: str, type_: str, config: Config, root: Path | None = None) -> tuple[str, str]:
-    """`prompts/<묶음>/<type>.md`. 해시는 파일 sha256의 앞 6자리다(02)."""
+    """`prompts/<묶음>/<type>.md`. 묶음이 절대 경로면 그 폴더다. 해시는 파일 sha256의 앞 6자리다(02)."""
     bundle_name = config.model(alias).prompts
-    path = (root or PROMPTS_ROOT) / bundle_name / f"{type_}.md"
+    path = prompt_bundle_dir(bundle_name, root or PROMPTS_ROOT) / f"{type_}.md"
     try:
         raw = path.read_bytes()
     except FileNotFoundError:

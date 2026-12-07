@@ -27,7 +27,7 @@ from ..actions import source as source_actions
 from ..agenda import close, expand, priority
 from ..agenda import store as agenda_store
 from ..agenda.schema import SLOT, Status
-from ..config import Config
+from ..config import Config, check_prompts
 from ..ledger import store as ledger_store
 from ..ledger.schema import Ctx, RejectReason
 from ..notes import resolve
@@ -171,9 +171,11 @@ def aborted_record(step_id: str, node_id: str | None = None, mode: str | None = 
 
 def open_run(ws: Workspace, io: LoopIO, root: str | None, resumed_from: str | None = None) -> runlog.Run:
     """새 실행을 연다. 앞선 실행에 마지막으로 적힌 모드와 지금 모드가 다르면 `run_start` 바로 뒤에 `mode`를 쓴다."""
+    s = ws.settings
+    # 실행 전에 프롬프트 묶음을 확인한다. 빠진 파일이 있으면 설정 오류로 끝낸다(T14).
+    check_prompts(io.config, [a for a in s.aliases() if a in io.config.models], io.prompts_root)
     prev = runlog.run_ids(ws)
     mark_aborted(ws, io.config)
-    s = ws.settings
     run = runlog.start_run(ws, root=root, roles={r: s.model_for(r) for r in ROLES},
                            prompt_hashes=_prompt_hashes(ws, io), resumed_from=resumed_from, config=io.config)
     if prev:

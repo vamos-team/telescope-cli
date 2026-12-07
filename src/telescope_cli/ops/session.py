@@ -30,7 +30,15 @@ def init(
     force: bool = False,
     path: Path | None = None,
 ) -> dict[str, Any]:
-    """사용자 설정에 모델 별칭 하나를 더한다. 파일이 없으면 만든다. 키는 묻지 않는다."""
+    """사용자 설정에 모델 별칭 하나를 더한다. 파일이 없으면 만든다. 키는 묻지 않는다.
+
+    ripgrep 실행 파일이 경로에 없으면 설치 방법 한 줄과 함께 설정을 쓰지 않고 끝낸다(T14).
+    """
+    from ..search.rg import RgNotFound, rg_path
+    try:
+        rg_path()
+    except RgNotFound as e:
+        raise ConfigError(str(e)) from None
     path = path or config_path()
     config = load_config(path)
     if alias in config.models and not force:
