@@ -111,3 +111,14 @@ def test_calc_and_estimate_value_keep_scale() -> None:
            "unit": "원", "scale": "100000000"}
     assert claim_field(est, "value") == "30억원"
     assert claim_field({**est, "unit": "unknown", "scale": "unknown"}, "value") == "30"
+
+
+def test_quote_value_must_end_the_sentence(tmp_path) -> None:
+    """수치가 아닌 사실의 `{C.value}`는 인용 문장 전체다. 그 뒤에 글이 이어지면 문장이 겹치므로 버린다."""
+    env, n, actual, _ = _ledger_env(tmp_path)
+    ok, why = _check(env, "항목의 값은 {C1.value}이다.", {"C1": actual}, [actual])
+    assert ok is None and why == "value_not_numeric"
+    ok, why = _check(env, "{E1}: {C1.value}", {"C1": actual, "E1": env.ent_a}, [actual])
+    assert why is None and ok["text"].endswith("다.") and not ok["text"].endswith(".이다.")
+    ok, why = _check(env, "근거 문장은 {C1.value}", {"C1": actual}, [actual])
+    assert why is None

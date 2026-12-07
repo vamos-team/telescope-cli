@@ -332,6 +332,22 @@ def node_facts(ws: Workspace, node: Any) -> list[str]:
             and (c.get("node_id") == node.node_id or c["claim_id"] in basis)]
 
 
+def found_facts(ws: Workspace, node: Any) -> list[str]:
+    """이 마디의 읽기가 고른 현재 판 사실: 이 마디에 적힌 것과, 같은 위치의 사실이 이미 있어 이 마디에 붙은 것
+    (`attached`). 재검토·기각 표시가 붙은 것은 세지 않는다."""
+    view = ledger_store.view(ws)
+    attached = set(getattr(node, "attached", None) or [])
+    out = []
+    for c in view.current():
+        if c.get("kind") != ClaimKind.FACT or (c.get("node_id") != node.node_id and c["claim_id"] not in attached):
+            continue
+        st = view.marks_of(c["claim_id"])
+        if st.review_needed or st.rejected:
+            continue
+        out.append(c["claim_id"])
+    return out
+
+
 def _pre_match(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
     facts = node_facts(ws, node)
     if len(facts) < 2:
@@ -393,6 +409,10 @@ def _pre_absence(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Act
         return f"{node.kind} 마디는 부재로 닫지 않는다"
     if not absence.find_calls(absence_calls(ws, node), node.node_id):
         return "이 마디의 탐색(purpose find)이 하나도 없다"
+    if (args is None or args["kind"] == "not_found") and NodeKind(node.kind) != NodeKind.MATCH and found_facts(ws, node):
+        # 읽기에서 고른 사실(이 마디에 적혔거나, 다른 마디에 이미 있어 이 마디에 붙은 것)이 있으면 찾은 것이다.
+        # 대응 마디는 왼쪽 사실이 있어도 상대를 찾지 못할 수 있어 막지 않는다
+        return "이 마디에서 읽어 고른 사실이 있다(찾지 못함이 아니다)"
     if args is not None and args["kind"] == "not_separable" and not args["refs"]:
         return "not_separable에는 구조 근거(refs)가 있어야 한다"
     return None

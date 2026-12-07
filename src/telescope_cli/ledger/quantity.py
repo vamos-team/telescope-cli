@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from .. import ids
 from ..ingest import shape
-from ..ingest.numbers import CURRENT, PRIOR, find_marks
+from ..ingest.numbers import CURRENT, PRIOR, find_marks, time_word_after
 from ..ingest.shape import LocError
 from ..workspace import Workspace
 from .schema import UNKNOWN, ClaimKind, RejectReason, numeric_attrs
@@ -140,6 +140,9 @@ def find_attrs(ws: Workspace, loc: ids.Loc | str) -> Found:
     values: dict[str, Any] = {k: UNKNOWN for k in ATTRS}
     src: dict[str, str | None] = {k: None for k in SRC_ATTRS}
     settled: set[str] = set()
+    if time_token(ws, loc):
+        # 연도·기간·차례의 수(`2027년`, `3분기`)에는 단위를 붙이지 않는다. 문장의 다른 수의 단위를 가져오지 않는다
+        settled.add("unit")
     restated_src = None
     for tier in tiers(ws, loc):
         per: dict[str, dict[Any, str]] = {}
@@ -190,6 +193,64 @@ def find_attrs(ws: Workspace, loc: ids.Loc | str) -> Found:
     else:
         values["restated"], src["restated"] = "not_marked", None   # 미정: U26. `no`는 쓰지 않는다
     return Found(values, src)
+
+
+def _number_token(ws: Workspace, loc: ids.Loc) -> tuple[str, dict, dict] | None:
+    """수치 토큰 위치의 (구역 텍스트, 문장 단위, 토큰). 수치 토큰이 아니거나 없으면 None."""
+    if loc.kind != "number":
+        return None
+    try:
+        text = shape.load_text(ws, loc.doc_id, loc.section)
+        unit = next(u for u in shape.load_units(ws, loc.doc_id, loc.section) if u["unit_id"] == loc.unit)
+        tok = next(n for n in unit.get("numbers", []) if n["n"] == loc.number)
+    except (LocError, StopIteration, KeyError, OSError):
+        return None
+    return text, unit, tok
+
+
+def time_token(ws: Workspace, loc: ids.Loc | str) -> bool:
+    """수치 토큰 바로 뒤가 연도·기간·차례 낱말(`년`, `월`, `분기`, `일` 등)인가. 그런 수에는 단위를 붙이지 않는다."""
+    if isinstance(loc, str):
+        loc = ids.parse_loc(loc)
+    got = _number_token(ws, loc)
+    if got is None:
+        return False
+    text, unit, tok = got
+    return time_word_after(text[tok["end"]:unit["end"]]) is not None
+
+
+def unit_allowed(ws: Workspace, loc: ids.Loc | str, where: str | None, value: tuple) -> str | None:
+    """수치 토큰에 단위 (단위, 배수)를 `where` 위치의 표기로 붙여도 되는가. 안 되면 사유 글.
+
+    - 토큰 바로 뒤가 연도·기간·차례 낱말이면 단위를 붙이지 않는다(`2027년`의 2027은 금액이 아니다).
+    - 그 단위 표기가 토큰과 같은 문장에 있으면, 같은 문장의 다른 수 바로 뒤에 붙은 표기(그 수의 단위)는 세지 않는다
+      (`3분기 매출은 850억원`의 `억원`은 850의 것이다).
+    칸이나 다른 위치는 `mark_at`이 표기의 있음만 본다."""
+    if isinstance(loc, str):
+        loc = ids.parse_loc(loc)
+    got = _number_token(ws, loc)
+    if got is None:
+        return None
+    text, unit, tok = got
+    if time_word_after(text[tok["end"]:unit["end"]]) is not None:
+        return f"수 바로 뒤가 기간·차례 낱말이다: {time_word_after(text[tok['end']:unit['end']])}"
+    if where is None:
+        return None
+    try:
+        wl = ids.parse_loc(where, doc_id=loc.doc_id)
+    except ValueError:
+        return None
+    if wl.kind == "unit" and wl.section == loc.section and wl.unit == loc.unit:
+        sentence = _without_other_units(text[unit["start"]:unit["end"]], unit, tok)
+        u, sc = value
+        marks = find_marks(sentence)
+        for a, v, s0, e0 in marks:
+            if a == "unit" and v == u:
+                got_sc = next((v2 for a2, v2, s2, e2 in marks if a2 == "scale" and (s2, e2) == (s0, e0)), "1")
+                if Decimal(got_sc) == Decimal(sc):
+                    return None
+        return f"같은 문장의 {u} 표기는 다른 수의 것이다"
+    return None
 
 
 def _text_of(ws: Workspace, doc_id: str, short: str) -> str:
@@ -249,6 +310,10 @@ def check_num(ws: Workspace, loc: ids.Loc | str, num: dict[str, Any]) -> tuple[s
             return RejectReason.LOC_NOT_FOUND.value, f"{attr}의 위치 {where}가 없다: {e}"
         if not ok:
             return RejectReason.VALUE_MISMATCH.value, f"{where}에 {attr}={v}의 표기가 없다"
+        if attr in ("unit", "currency"):
+            why = unit_allowed(ws, loc, where, (num.get("unit"), num.get("scale", "1")))
+            if why is not None:
+                return RejectReason.VALUE_MISMATCH.value, f"{attr}={v}: {why}"
     return None
 
 
@@ -331,4 +396,4 @@ def align(claims: Iterable[dict[str, Any]], op: str = "add") -> Aligned | str:
 
 
 __all__ = ["ATTRS", "Aligned", "Found", "align", "base_value", "check_num", "find_attrs", "mark_at", "same_period",
-           "usable", "value_of"]
+           "time_token", "unit_allowed", "usable", "value_of"]

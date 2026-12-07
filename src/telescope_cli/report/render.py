@@ -59,6 +59,7 @@ def to_terminal(report: dict[str, Any]) -> str:
     for s in report.get("sentences") or []:
         by_node.setdefault(s.get("node_id") or "", []).append(s)
     status = {x["node_id"]: x for x in report.get("status_lines") or []}
+    shown_at: dict[str, str] = {}
     for n in report.get("nodes") or []:
         indent = "  " * int(n.get("depth") or 0)
         lines.append(f"{indent}[{n['node_id']}] {n['kind']} | {n['status']}"
@@ -70,7 +71,12 @@ def to_terminal(report: dict[str, Any]) -> str:
                 continue
             for cid in s["claims"]:
                 e = ev.get(cid)
+                if e and e.get("kind") == "fact" and cid in shown_at:
+                    # 같은 사실이 여러 마디에 붙었으면 위치·주소·주석은 처음 한 번만 보이고 뒤에는 인용만 다시 보인다
+                    lines.append(f"{indent}      인용: \"{e.get('quote')}\" (위 [{shown_at[cid]}]의 같은 근거)")
+                    continue
                 if e and e.get("kind") == "fact":
+                    shown_at[cid] = n["node_id"]
                     lines.append(f"{indent}      인용: \"{e.get('quote')}\" ({e.get('loc')}, 발행 {e.get('published_date')})")
                     if e.get("url"):
                         # 웹 사본은 인용 문구와 주소, 받은 시각만 보인다(사본의 글은 내지 않는다. 미정: U11)
@@ -473,6 +479,7 @@ def render_markdown(report: dict[str, Any], public_only: bool = False) -> str:
         by_node.setdefault(s.get("node_id") or "", []).append(s)
     tables = {t["node_id"]: t for t in rep.get("compare_tables") or []}
     lines += ["", "## 아젠다와 문장", ""]
+    shown_at: dict[str, str] = {}
     for n in rep.get("nodes") or []:
         indent = "  " * int(n.get("depth") or 0)
         lines.append(f"{indent}- **[{n['node_id']}] {n.get('kind')} | {_status_text(n)}** {_question(n, public_only)}")
@@ -485,6 +492,10 @@ def render_markdown(report: dict[str, Any], public_only: bool = False) -> str:
             for cid in s.get("claims") or []:
                 e = ev.get(cid)
                 if e and e.get("kind") == "fact" and s.get("template") is not None:
+                    if cid in shown_at:
+                        lines.append(f"{indent}    - 인용: \"{e.get('quote')}\" (위 [{shown_at[cid]}]의 같은 근거)")
+                        continue
+                    shown_at[cid] = n["node_id"]
                     lines.append(f"{indent}    - 인용: \"{e.get('quote')}\" ({e.get('loc')})")
         t = tables.get(n["node_id"])
         if t:

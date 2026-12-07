@@ -222,3 +222,55 @@ def test_with_subject_prefixes_each_query_without_name(tmp_path) -> None:
     args = {"connector": "web", "entity": None, "period": None, "queries": ["A사", "영향", "수치"], "purpose": "find"}
     out, lab = source_actions.with_subject(env.ws, a, args)
     assert out["queries"] == ["A사", "A사 영향", "A사 수치"] and lab == "public"
+
+
+def test_existing_fact_picked_in_other_node_is_found_not_absent(tmp_path) -> None:
+    """다른 마디에 이미 있는 사실을 이 마디의 읽기가 고르면: 다시 적지 않고 이 마디에 붙이고(`claims` 사건의 `reused`),
+    이 마디의 새 근거로 세며(idle 0), 이 마디를 부재로 닫지 않는다."""
+    from telescope_cli.ledger.schema import Ctx
+    from tests.t06env import add_fact
+
+    env = make_env(tmp_path)
+    root, a, b = _tree(env)
+    loc = f"{env.pub_doc}#s0002.u003"
+    cid = add_fact(env, a.node_id, loc, subject=env.ent_a)
+    m = _machine(env, root.node_id)
+    log_search(env, b.node_id, [f"{env.pub_doc}#s0002"], query="고객")
+    log_search(env, b.node_id, [f"{env.pub_doc}#s0002"], query="고객 거래처")
+    out = machine._Pending()
+    out.claims.append(({"kind": "fact", "loc": loc, "subject": env.ent_a, "speaker": "party", "nature": "actual"},
+                       Ctx(node_id=b.node_id, run_id=m.run_id)))
+    m.finish(agenda_store.get(env.ws, b.node_id), out, m.snapshot(), added=None, new_keys=None, failed=False,
+             picked=None, ar=None)
+    cur = agenda_store.get(env.ws, b.node_id)
+    assert cid in cur.attached and cur.counters.idle == 0
+    ev = runlog.events(env.ws, m.run_id, "claims")[-1]
+    assert ev["added"] == [] and ev["reused"] == [cid]
+    # 찾은 사실이 있으니 모델 없는 부재 기록도, 고른 부재 기록도 하지 않는다
+    assert not m.absence_due(cur)
+    ar = registry.execute(env.ws, cur, "record_absence", {"kind": "not_found", "refs": []}, "ask")
+    assert not ar.claim_requests
+
+
+def test_approved_query_consumes_queued_option_signature(tmp_path, monkeypatch) -> None:
+    """나갈 인자가 올릴 때 다듬어져(대상 이름 더하기) 실행한 인자의 서명이 달라도, 승인해 실행한 호출은 대기에 올린
+    선택지의 서명으로 남는다. 그래야 같은 선택지가 다시 나와 같은 승인 요청이 되풀이되지 않는다."""
+    env = make_env(tmp_path)
+    root, a, _ = _tree(env)
+    args = {"connector": "web", "entity": None, "period": None, "queries": ["A사 매출"], "purpose": "find"}
+    rid = permissions.enqueue(env.ws, {"kind": "external_query", "label": "public", "node_id": a.node_id,
+                                       "detail": {"action": "find_source", "query": "web: A사 매출", "args": args,
+                                                  "signature": "deadbeef"}})
+    permissions.decide(env.ws, rid, True)
+    m = _machine(env, root.node_id)
+
+    def fake_execute(ws, node, name, a_, level, ctx=None):
+        call = registry.base_call(ws, node, name, "0badf00d", a_, ctx)
+        return ActionResult(call={**call, "external": True, "results": []})
+
+    monkeypatch.setattr(registry, "execute", fake_execute)
+    assert m.run_approved() == [rid]
+    last = jsonl.read(env.ws.calls_file)[-1]
+    assert last["signature"] == "deadbeef"
+    assert "deadbeef" in registry.executed(env.ws, a.node_id)
+    assert permissions.fold(env.ws)[rid]["status"] == "done"

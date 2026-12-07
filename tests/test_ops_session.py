@@ -78,3 +78,39 @@ def test_cli_commands_registered():
     res = CliRunner().invoke(app, ["--help"])
     for cmd in ("ask", "run", "stop", "switch", "pending", "approve", "deny", "level", "report"):
         assert cmd in res.output
+
+
+def test_nothing_written_after_run_end(tmp_path):
+    """끝난 실행 뒤에는 줄을 쓰지 않는다: 보고 다시 하기는 새 실행을 열어 닫고, 자연어 해석은 뿌리 없는 새 실행에
+    남긴다. 상태는 루프를 돈 마지막 실행을 보이고, 보고의 걸음 수는 조사 걸음과 이번 종합 걸음이다."""
+    from tests.fakes import CapturingAdapter
+
+    env = loop_env(tmp_path)
+    _, _, llms = brains()
+    out = session.ask(env.ws, "A사의 매출은 어디에 적혀 있나", yes=True, config=env.config,
+                      make_llm=lambda a: llms[a])
+    rid = out["run_id"]
+    first = out["report"]
+    n_lines = len(runlog.events(env.ws, rid))
+    rep = session.report(env.ws, config=env.config, make_llm=lambda a: llms[a])
+    assert len(runlog.events(env.ws, rid)) == n_lines
+    new = runlog.run_ids(env.ws)[-1]
+    assert new != rid and rep["run_id"] == new
+    assert runlog.events(env.ws, new, "run_start")[0]["resumed_from"] == rid
+    assert runlog.events(env.ws, new, "run_end")[-1]["stop_reason"] == first["stop_reason"]
+    assert rep["counts"]["steps"] == first["counts"]["steps"]
+    assert rep["evidence"] and all(e["freshness_checked"] for e in rep["evidence"])   # 조사 실행을 이번 실행으로 본다
+    st = session.status(env.ws, env.config)
+    calls = st["usage"]["model_calls"]
+    # 자연어 해석: 끝난 실행 둘 다에 걸음을 붙이지 않는다
+    reply = {"op": "status"}
+    say_llms = {a: CapturingAdapter(a == "api-a", reply, alias=a) for a in ("api-a", "local-a")}
+    session.say(env.ws, "지금 상태 보여 줘", yes=True, config=env.config, make_llm=lambda a: say_llms[a])
+    session.say(env.ws, "지금 상태 보여 줘", yes=True, config=env.config, make_llm=lambda a: say_llms[a])
+    for r in (rid, new):
+        assert not [e for e in runlog.events(env.ws, r, "step") if e["type"] == "interpret"]
+    talk = runlog.run_ids(env.ws)[-1]
+    assert talk not in (rid, new) and runlog.events(env.ws, talk, "run_start")[0]["root"] is None
+    assert [s["type"] for s in runlog.events(env.ws, talk, "step")] == ["interpret", "interpret"]
+    st2 = session.status(env.ws, env.config)
+    assert st2["run_id"] == new and st2["usage"]["model_calls"] == calls

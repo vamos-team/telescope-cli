@@ -171,7 +171,8 @@ def _run_state(ws: Workspace, config: Config | None) -> dict[str, Any]:
     out: dict[str, Any] = {"run_id": None, "stage": None, "stop_reason": None, "usage": None,
                            "limits": ws.settings.limits.model_dump(), "warning": machine.internal_warning(ws)}
     if rids:
-        rid = rids[-1]
+        # 자연어 해석만 남긴 실행(단계 사건이 없다)은 건너뛰고 루프를 돈 마지막 실행을 보인다
+        rid = runlog.last_loop_run(ws) or rids[-1]
         ends = runlog.events(ws, rid, "run_end")
         out.update(run_id=rid, stage=runlog.last_stage(ws, rid),
                    stop_reason=ends[-1]["stop_reason"] if ends else None,

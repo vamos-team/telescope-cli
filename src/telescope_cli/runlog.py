@@ -69,8 +69,9 @@ class Run:
         return self.event("action", **{"step_id": step_id, "name": name, "call_id": call_id, "skipped": skipped,
                                        **extra})
 
-    def claims(self, step_id: str | None, added: list[str], rejected: int) -> dict[str, Any]:
-        return self.event("claims", step_id=step_id, added=list(added), rejected=int(rejected))
+    def claims(self, step_id: str | None, added: list[str], rejected: int, **extra: Any) -> dict[str, Any]:
+        """`reused`(선택): 같은 위치의 사실이 이미 있어 새로 적지 않고 갈음한 주장 번호."""
+        return self.event("claims", step_id=step_id, added=list(added), rejected=int(rejected), **extra)
 
     def node(self, node_id: str, from_: str | None, to: str, reason: str | None, **extra: Any) -> dict[str, Any]:
         return self.event("node", node_id=node_id, **{"from": from_}, to=to, reason=reason, **extra)
@@ -246,6 +247,19 @@ def events(ws: Workspace, run_id: str, name: str | None = None) -> list[dict[str
         return []
     recs = jsonl.read(ws.run_file(run_id))
     return [r for r in recs if name is None or r.get("event") == name]
+
+
+def ended(ws: Workspace, run_id: str) -> bool:
+    """그 실행 기록에 `run_end`가 있는가. 끝난 실행 뒤에는 걸음 줄을 쓰지 않는다."""
+    return bool(events(ws, run_id, "run_end"))
+
+
+def last_loop_run(ws: Workspace) -> str | None:
+    """루프를 돈(단계 사건이 있는) 마지막 실행. 자연어 해석만 남긴 실행(단계 사건이 없다)은 건너뛴다."""
+    for rid in reversed(run_ids(ws)):
+        if events(ws, rid, "stage"):
+            return rid
+    return None
 
 
 def last_stage(ws: Workspace, run_id: str) -> str | None:
