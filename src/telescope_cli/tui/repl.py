@@ -64,6 +64,10 @@ HELP: tuple[tuple[str, str], ...] = (
 )
 
 
+EXIT_WORDS = frozenset({"exit", "quit", "q", ":q", "bye", "종료", "끝", "나가기"})
+"""슬래시 없이 쳐도 대화 화면을 끝내는 낱말. 모델에 보내지 않는다."""
+
+
 def _plain_query(d: dict[str, Any]) -> str:
     """승인 대기의 나갈 검색어를 사람이 읽는 글로. JSON 원문(예전 줄)이면 연결 장치와 검색어를 꺼내 보인다."""
     q = d.get("query")
@@ -218,6 +222,8 @@ class Chat:
             line = line.strip()
             if not line:
                 continue
+            if line.lower() in EXIT_WORDS:
+                return 0
             try:
                 if line.startswith("/"):
                     if self.slash(line[1:]) == "quit":

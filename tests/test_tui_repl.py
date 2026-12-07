@@ -156,3 +156,14 @@ def test_root_target_hint_reports_target(tmp_path):
     from telescope_cli.ops import agenda as agenda_ops
     agenda_ops.edit(env.ws, root, target="가상회사")
     assert session.root_target_hint(env.ws, root) == {"has_target": True, "candidates": []}
+
+
+def test_plain_exit_words_quit_without_model(tmp_path):
+    env = loop_env(tmp_path)
+    for word in ("exit", "종료", "Quit"):
+        llms = {"api-a": ChatBrain({"op": "status"}, alias="api-a", external=True),
+                "local-a": ChatBrain({"op": "status"}, alias="local-a", external=False)}
+        code, text, _ = _chat(env, {"op": "status"}, [word, "안 읽힌다"], llms=llms)
+        assert code == 0
+        assert "해석:" not in text
+        assert not llms["api-a"].titles and not llms["local-a"].titles
