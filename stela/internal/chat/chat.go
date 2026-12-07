@@ -197,25 +197,34 @@ func (s *Session) Once(ctx context.Context, text string, live bool) error {
 func (s *Session) Run(live bool) error {
 	st := newStyle(s.Color)
 	s.banner(st)
-	in := bufio.NewReader(s.In)
+	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out}
+	defer ed.restore()
 	resume := ""
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
 	for {
-		fmt.Fprint(s.Out, s.prompt(st))
+		prompt := s.prompt(st)
 		type lineRes struct {
 			text string
 			err  error
 		}
 		ch := make(chan lineRes, 1)
 		go func() {
-			l, err := in.ReadString('\n')
+			var l string
+			var err error
+			if live {
+				l, err = ed.read(prompt)
+			} else {
+				fmt.Fprint(s.Out, prompt)
+				l, err = ed.in.ReadString('\n')
+			}
 			ch <- lineRes{l, err}
 		}()
 		var line string
 		select {
 		case <-sig:
+			ed.restore()
 			fmt.Fprintln(s.Out, "\n다음에 또 만나요.")
 			return nil
 		case r := <-ch:
