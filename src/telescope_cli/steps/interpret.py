@@ -33,6 +33,7 @@ class Op:
 
 #: 01의 조작 표에 대응하는 `ops` 함수. `read`인 것(보기, 찾기, 상태)만 `--yes`로 바로 실행된다.
 OPS: dict[str, Op] = {
+    "chat": Op("인사, 이 도구의 사용법이나 할 수 있는 일을 묻는 말. 회사·사업·수치를 묻는 질문은 ask다", True),
     "status": Op("현재 모드, 단계, 멈춘 이유, 마디 상태별 수를 본다", True),
     "agenda_show": Op("아젠다 나무를 본다(target: 마디, 없으면 전체)", True, "A"),
     "pending": Op("승인 대기를 본다", True),

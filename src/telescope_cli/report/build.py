@@ -49,7 +49,9 @@ def freshness(ws: Workspace, run_id: str | None, claim: dict[str, Any], calls: l
 
 
 def stale_note(claim: dict[str, Any]) -> str:
-    return f"{claim.get('published_date')} 기준. 이후 자료는 확인하지 않았다"
+    # 발행일이 없는 주장(부재 등)은 그 주장을 적은 날을 기준으로 보인다. "None 기준"이 새지 않게 한다.
+    day = claim.get("published_date") or (str(claim.get("at") or "")[:10] or "발행일 없음")
+    return f"{day} 기준. 이후 자료는 확인하지 않았다"
 
 
 def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: list[dict[str, Any]]) -> dict[str, Any]:
