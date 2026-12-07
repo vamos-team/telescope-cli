@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from telescope_cli.config import parse_config
-from telescope_cli.steps import (base, calc, choose, estimate, extract, match, pick_cells, plan, propose, read_attrs,
-                                 relate, resolve, synthesize)
+from telescope_cli.steps import (base, calc, choose, estimate, extract, interpret, match, pick_cells, plan, propose,
+                                 read_attrs, relate, resolve, synthesize)
 from telescope_cli.steps.bundle import budget
 
 FIELDS = {
@@ -21,6 +21,7 @@ FIELDS = {
     match: ["pick", "rejected", "cand", "reason"],
     resolve: ["pick", "type"],
     relate: ["type", "type_label", "src", "dst", "attrs", "name", "claim"],
+    interpret: ["op", "target", "text", "value"],
 }
 
 

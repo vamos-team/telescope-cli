@@ -105,6 +105,8 @@ def _node_row(n: Node, tree: store.Tree, claim_counts: dict[str, int], watched: 
         "watched": priority.is_watched(n, watched), "target": n.target.model_dump(mode="json"),
         "scope": n.scope.model_dump(mode="json"), "stamped_from": n.stamped_from, "stamp_slot": n.stamp_slot,
         "children": len(tree.children(n.node_id)),
+        "round": int(getattr(n, "round", 0) or 0), "exposure": (n.bound or {}).get("exposure"),
+        "signals": list((n.bound or {}).get("signals") or []),
     }
 
 
@@ -178,6 +180,45 @@ def add(
             r = expand.stamp(ws, node.node_id, [template], label)
             out.update(node=r.set_node.to_record(), stamped=[n.to_record() for n in r.created], trimmed=r.trimmed)
         return out
+
+
+def find_cut(ws: Workspace, cut_id: str) -> dict[str, Any]:
+    """실행 기록의 `cut` 사건 하나(`<run_id>:cut<4자리>`)."""
+    from .. import runlog
+    for rid in runlog.run_ids(ws):
+        for c in runlog.events(ws, rid, "cut"):
+            if c.get("cut_id") == cut_id:
+                return c
+    raise ValueError(f"없는 cut이다: {cut_id}")
+
+
+def add_cut(ws: Workspace, cut_id: str) -> dict[str, Any]:
+    """보류된 확장 후보(`cut`)를 살린다(`tele agenda add --cut`). 잘렸을 때 만들려던 질문으로 마디를 만들고, 그 마디에는
+    크기 규칙과 신호 규칙을 적용하지 않는다(`bound.override`: `user_cut`). 전파 1회와 횟수 상한은 그대로다.
+    표시는 잘린 후보의 표시와 지금 모드의 표시를 합친다."""
+    from .session import _user_op
+    c = find_cut(ws, cut_id)
+    prop = c.get("proposed") if isinstance(c.get("proposed"), dict) else {}
+    question = (prop.get("question") or "").strip()
+    if not question:
+        raise ValueError(f"{cut_id}에는 만들려던 질문이 없어 살릴 수 없다")
+    kind = NodeKind(prop.get("kind") or NodeKind.LOCATE.value).value
+    parent = c.get("node_id")
+    tgt = {"entities": [prop["target"]]} if isinstance(prop.get("target"), str) else {}
+    label = labels.merge([c.get("label") or labels.INTERNAL, _input_label(ws)])
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        if parent is not None and parent not in tree:
+            parent = None
+        store.check_add(tree, ws.settings.limits, parent, nodes=1)
+        trigger = {"type": "question", "text": question, "doc_id": None} if parent is None else None
+        node = store.add_node(ws, parent=parent, kind=kind, question=question, target=tgt, origin="user",
+                              label=label, approved=True, trigger=trigger)
+        node = store.update(ws, node.node_id, bound={**(node.bound or {}), "override": "user_cut", "cut": cut_id})
+        reopened = close.reopen_ancestors(ws, node.node_id)
+    _user_op(ws, "agenda_add", {"cut": cut_id, "node": node.node_id})
+    return {"node": node.to_record(), "stamped": [], "trimmed": 0, "reopened": [n.node_id for n in reopened],
+            "cut": cut_id}
 
 
 def edit(ws: Workspace, node_id: str, *, question: str | None = None, kind: str | None = None,

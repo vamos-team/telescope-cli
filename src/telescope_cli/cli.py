@@ -551,17 +551,25 @@ def agenda_show(
 @agenda_app.command("add")
 def agenda_add(
     ctx: typer.Context,
-    question: str = typer.Argument(..., help="질문. 집합이면 대상 자리 {대상}을 둔다"),
-    kind: str = typer.Option(..., "--kind", help="locate | value | match | criterion | compare | estimate | options"),
+    question: Optional[str] = typer.Argument(None, help="질문. 집합이면 대상 자리 {대상}을 둔다"),
+    kind: Optional[str] = typer.Option(None, "--kind", help="locate | value | match | criterion | compare | estimate | options"),
     parent: Optional[str] = typer.Option(None, "--parent", help="부모 마디. 없으면 뿌리 마디"),
     target: Optional[str] = typer.Option(None, "--target", help="대상 개체(번호 또는 이름)"),
     target_type: Optional[str] = typer.Option(None, "--target-type", help="이름의 개체 종류. 없으면 종류와 관계없이 풀고 새 개체는 other"),
     set_name: Optional[str] = typer.Option(None, "--set", help="대상 집합의 이름"),
     member: Optional[list[str]] = typer.Option(None, "--member", help="집합의 대상(여러 번)"),
     child_kind: str = typer.Option("value", "--child-kind", help="집합에서 찍어 낼 마디의 종류"),
+    cut: Optional[str] = typer.Option(None, "--cut", help="보류된 확장 후보(cut_id)를 살린다"),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
     """마디를 만든다. 사용자가 만든 마디는 승인된 것이고, 표시는 지금의 전송 모드가 정한다."""
+    if cut is not None:
+        out = _agenda_call(agenda_ops.add_cut, _ws(ctx), cut)
+        n = out["node"]
+        _emit(out, as_json, [f"살림: {cut} → {n['node_id']} [{n['kind']}] {n['label']}  {n['question']}"])
+        return
+    if not question or not kind:
+        _fail(ValueError("질문과 --kind를 준다(또는 --cut)"))
     out = _agenda_call(agenda_ops.add, _ws(ctx), question, kind=kind, parent=parent, target=target,
                        target_type=target_type, set_name=set_name, members=member, child_kind=child_kind)
     n = out["node"]
@@ -947,8 +955,6 @@ def report_cmd(
     _emit(out, as_json, [render.to_terminal(out), f"보고 파일: reports/{out['report_id']}.json"])
 
 
-if __name__ == "__main__":
-    app()
 
 
 # ---------------------------------------------------------------- T09: 값 바꾸기, whatif, 기준선
@@ -1077,3 +1083,71 @@ def bound_whatif_cmd(ctx: typer.Context, assignments: list[str] = typer.Argument
     out = _agenda_call(agenda_ops.bound_whatif, _ws(ctx), _assignments(assignments))
     _emit(out, as_json, ["이전:", *_bound_lines(out["before"]), "이후:", *_bound_lines(out["after"]),
                          f"다시 판정될 마디: {out['would_reopen']}"])
+
+
+# ---------------------------------------------------------------- T13: 내보내기, 자연어, 화면
+
+
+@app.command("export")
+def export_cmd(
+    ctx: typer.Context,
+    fmt: str = typer.Option("md", "--format", help="md | json"),
+    public_only: bool = typer.Option(False, "--public-only", help="internal 주장과 그에 기댄 문장·근거를 뺀다"),
+    report_id: Optional[str] = typer.Option(None, "--report", help="보고 번호. 없으면 가장 최근 보고"),
+    out: Optional[Path] = typer.Option(None, "--out", help="쓸 경로"),
+) -> None:
+    """보고를 파일로 내보낸다. 종합을 다시 돌리지 않는다."""
+    try:
+        res = session.export(_ws(ctx), fmt, public_only=public_only, report_id=report_id, out=out)
+    except ValueError as e:
+        _fail(e)
+    if res["path"] is None:
+        typer.echo(res["text"], nl=False)
+        return
+    typer.echo(f"내보냄: {res['path']}" + (f" (규칙 1로 뺀 문장 {res['sentences_stale']})" if res["sentences_stale"] else ""))
+
+
+@app.command()
+def say(
+    ctx: typer.Context,
+    text: str = typer.Argument(..., help="자연어 입력"),
+    yes: bool = typer.Option(False, "--yes", help="조회 조작이면 확인 없이 실행한다"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """자연어 입력을 명령 하나로 해석해 보여 준 뒤 확인을 받고 실행한다."""
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+
+    def confirm(command: str) -> bool:
+        return typer.confirm(f"실행할까: {command}", default=False)
+
+    try:
+        out = session.say(_ws(ctx), text, yes=yes, confirm=confirm if tty else None, echo=None if as_json else _echo)
+    except Exception as e:  # noqa: BLE001 - 실행한 조작의 오류를 그대로 보인다
+        _fail(e)
+    if as_json:
+        typer.echo(json.dumps({k: v for k, v in out.items()}, ensure_ascii=False, indent=2, default=str))
+        return
+    if out["interpreted"] is None:
+        typer.echo(f"해석하지 못했다({out['outcome']}, {out['fail_reason']}). 아무것도 하지 않았다")
+        typer.echo("쓸 수 있는 조작:")
+        for line in out["commands"]:
+            typer.echo(f"  {line}")
+        raise typer.Exit(1)
+    typer.echo(f"해석한 명령: {out['command']}")
+    if not out["executed"]:
+        typer.echo("거절해서 실행하지 않았다" if out.get("declined") else "터미널이 아니라 실행하지 않았다")
+        return
+    typer.echo(json.dumps(out["result"], ensure_ascii=False, indent=2, default=str))
+
+
+@app.command()
+def ui(ctx: typer.Context) -> None:
+    """워크스페이스를 열어 터미널 화면을 띄운다."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _fail(ValueError("터미널이 아니라 화면을 띄울 수 없다"))
+    from .tui.app import TeleApp
+    TeleApp(_ws(ctx)).run()
+
+
+if __name__ == "__main__":
+    app()

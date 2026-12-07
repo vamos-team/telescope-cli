@@ -99,6 +99,20 @@ def _summary(c: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
+def node_claims(ws: Workspace, node_id: str) -> dict[str, Any]:
+    """마디에 붙은 현재 판 주장의 요약과 표시(재검토, 기각). 화면의 주장 칸이 쓴다."""
+    view = store.view(ws)
+    out = []
+    for c in view.current():
+        if c.get("node_id") != node_id:
+            continue
+        row = _summary(c) or {}
+        st = view.marks_of(c["claim_id"])
+        row.update(review_needed=bool(st.review_needed), rejected=bool(st.rejected))
+        out.append(row)
+    return {"node_id": node_id, "claims": out}
+
+
 def claim_show(ws: Workspace, claim_id: str, *, tree: bool = False) -> dict[str, Any]:
     view = store.view(ws)
     claim = view.get(claim_id)

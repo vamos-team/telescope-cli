@@ -1732,5 +1732,36 @@ def report_now(ws: Workspace, io: LoopIO, *, node: str | None = None) -> dict[st
     return m.synthesize(stop_reason, node=node, reason="report")
 
 
-__all__ = ["LoopIO", "Machine", "RunBusy", "TRANSITIONS", "WARN_INTERNAL", "acquire", "finish_run", "internal_warning",
+def interpret(ws: Workspace, io: LoopIO, text: str, mode: str, *, focus: str | None = None,
+              recent_claims: list[str] | None = None, recent_entities: list[str] | None = None
+              ) -> tuple[dict[str, Any] | None, Any]:
+    """`intake`의 자연어 경로: `interpret` 걸음 한 번. (해석한 조작 또는 None, 걸음 결과).
+
+    `mode`는 부르는 쪽(`ops.session.say`)이 한 번 읽은 값이고, 입력 글의 표시와 `gate.route`에 같은 값을 쓴다.
+    걸음 줄은 마지막 실행 기록에 붙인다. 실행이 하나도 없으면 뿌리 없는 실행(`root: null`)을 새로 열어 거기에
+    남긴다(02: 모델을 부르는 명령은 실행 하나를 연다). 기록 없이 나가는 모델 호출은 없다.
+    """
+    from ..steps import interpret as interpret_step
+    rids = runlog.run_ids(ws)
+    run_id = rids[-1] if rids else open_run(ws, io, None).run_id
+    step_id = None
+    if run_id is not None:
+        n = 0
+        for r in runlog.events(ws, run_id, "step"):
+            try:
+                n = max(n, int(str(r.get("step_id", "")).rsplit(":", 1)[-1]))
+            except ValueError:
+                continue
+        step_id = ids.step_id(run_id, n + 1)
+    s = ws.settings
+    b = interpret_step.build(ws, text, mode, focus=focus, recent_claims=recent_claims, recent_entities=recent_entities)
+    ctx = StepCtx(ws=ws, config=io.config, settings=s, mode=mode, run_id=run_id, step_id=step_id, node_id=focus,
+                  make_llm=io.make_llm, prompts_root=io.prompts_root)
+    res = run_step(interpret_step.SPEC, b, ctx)
+    if run_id is not None:
+        runlog.write_step(ws, run_id, res.record, io.config)
+    return interpret_step.to_op(res), res
+
+
+__all__ = ["LoopIO", "Machine", "interpret", "RunBusy", "TRANSITIONS", "WARN_INTERNAL", "acquire", "finish_run", "internal_warning",
            "mark_aborted", "open_run", "release", "report_now", "resume", "start", "transition_ok"]

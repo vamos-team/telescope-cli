@@ -1,0 +1,496 @@
+{
+ "report_id": "rp0003",
+ "run_id": "r-0002",
+ "root": "a0001",
+ "as_of": "2026-12-05",
+ "generated_at": "2026-12-06T04:00:00.000000Z",
+ "models": {
+  "agenda": "api-a",
+  "extract": "local-a"
+ },
+ "prompt_hashes": {
+  "extract": "3f9c1a",
+  "plan": "a1b2c3"
+ },
+ "contains_internal": true,
+ "mode": "external",
+ "stop_reason": "all_closed",
+ "nodes": [
+  {
+   "node_id": "a0001",
+   "parent": null,
+   "kind": "locate",
+   "question": "가상회사의 매출은 어디에 적혀 있나",
+   "status": "answered",
+   "status_reason": "claims",
+   "depth": 0,
+   "label": "public"
+  },
+  {
+   "node_id": "a0002",
+   "parent": "a0001",
+   "kind": "value",
+   "question": "가상회사의 분기 매출은 얼마인가",
+   "status": "answered",
+   "status_reason": "claims",
+   "depth": 1,
+   "label": "public"
+  },
+  {
+   "node_id": "a0003",
+   "parent": "a0001",
+   "kind": "estimate",
+   "question": "ZQXINTERNALQ 거래의 연간 규모는",
+   "status": "open",
+   "status_reason": null,
+   "depth": 1,
+   "label": "internal"
+  },
+  {
+   "node_id": "a0004",
+   "parent": "a0001",
+   "kind": "options",
+   "question": "가상회사가 할 수 있는 선택은",
+   "status": "hold",
+   "status_reason": "needs_info",
+   "depth": 1,
+   "label": "public"
+  }
+ ],
+ "sentences": [
+  {
+   "node_id": "a0001",
+   "text": "가상회사의 매출은 분기보고서 표에 1,234로 적혀 있다.",
+   "template": "{E1}의 매출은 {C1.value}",
+   "claims": [
+    "c000001"
+   ],
+   "tag": "fact",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0001",
+   "text": "당사자가 2026-11-14에 밝힌 전망: 매출이 늘 것이다.",
+   "template": "{C1.item}",
+   "claims": [
+    "c000002"
+   ],
+   "tag": "fact_stated",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0002",
+   "text": "증가율은 12.18이다.",
+   "template": "{C1.value}",
+   "claims": [
+    "c000005"
+   ],
+   "tag": "calc_assumed",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0002",
+   "text": "두 항목은 같은 것이다.",
+   "template": "{C1.item}",
+   "claims": [
+    "c000004"
+   ],
+   "tag": "match",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0002",
+   "text": "문서 3건에서 검색어 2개로 찾았다.",
+   "template": null,
+   "claims": [
+    "c000003"
+   ],
+   "tag": "absence",
+   "by": "code",
+   "label": "public"
+  },
+  {
+   "node_id": "a0003",
+   "text": "연간 규모는 480000~510000 수준으로 본다.",
+   "template": "{C1.value}",
+   "claims": [
+    "c000006"
+   ],
+   "tag": "estimate",
+   "by": "model",
+   "label": "internal"
+  },
+  {
+   "node_id": "a0004",
+   "text": "설비 계획을 다시 본다.",
+   "template": "x",
+   "claims": [
+    "c000007"
+   ],
+   "tag": "proposal",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0004",
+   "text": "사용자가 준 전제다.",
+   "template": "x",
+   "claims": [
+    "c000008"
+   ],
+   "tag": "premise",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0001",
+   "text": "내부 자료의 금액은 987,654,321이다.",
+   "template": "{C1.value}",
+   "claims": [
+    "c000009"
+   ],
+   "tag": "fact",
+   "by": "model",
+   "label": "internal"
+  },
+  {
+   "node_id": "a0001",
+   "text": "웹 기사에서 매출 증가를 보도했다.",
+   "template": "{C1.item}",
+   "claims": [
+    "c000010"
+   ],
+   "tag": "fact",
+   "by": "model",
+   "label": "public"
+  },
+  {
+   "node_id": "a0001",
+   "text": "2026-08-14 기준. 이후 자료는 확인하지 않았다",
+   "template": null,
+   "claims": [
+    "c000001"
+   ],
+   "tag": "fact",
+   "by": "code",
+   "label": "public"
+  }
+ ],
+ "evidence": [
+  {
+   "claim_id": "c000001",
+   "kind": "fact",
+   "label": "public",
+   "published_date": "2026-08-14",
+   "deps": [],
+   "freshness_checked": false,
+   "quote": "1,234",
+   "loc": "local-20260814-aaaa0001#s0002.r002.c02",
+   "doc_title": "분기보고서",
+   "author_role": "party",
+   "assurance": "reviewed",
+   "url": null,
+   "fetched_at": null,
+   "notes": [
+    "재작성 표기 없음",
+    "2026-08-14 기준. 이후 자료는 확인하지 않았다"
+   ]
+  },
+  {
+   "claim_id": "c000002",
+   "kind": "fact",
+   "label": "public",
+   "published_date": "2026-11-14",
+   "deps": [],
+   "freshness_checked": true,
+   "quote": "매출이 늘 것이다",
+   "loc": "local-20261114-aaaa0002#s0001.u002",
+   "notes": []
+  },
+  {
+   "claim_id": "c000003",
+   "kind": "absence",
+   "label": "public",
+   "published_date": "2026-11-14",
+   "deps": [],
+   "freshness_checked": true,
+   "scope_text": "문서 3건에서 검색어 2개로 찾았다.",
+   "notes": []
+  },
+  {
+   "claim_id": "c000004",
+   "kind": "match",
+   "label": "public",
+   "published_date": "2026-11-14",
+   "deps": [
+    "c000001",
+    "c000002"
+   ],
+   "freshness_checked": true,
+   "notes": []
+  },
+  {
+   "claim_id": "c000005",
+   "kind": "calc",
+   "label": "public",
+   "published_date": "2026-11-14",
+   "deps": [
+    "c000001",
+    "c000008"
+   ],
+   "freshness_checked": true,
+   "expr": "(a - b) / b * 100",
+   "inputs": {
+    "a": "c000001",
+    "b": "c000008"
+   },
+   "result": {
+    "value": "12.18",
+    "unit": "%"
+   },
+   "notes": []
+  },
+  {
+   "claim_id": "c000006",
+   "kind": "estimate",
+   "label": "internal",
+   "published_date": "2026-11-14",
+   "deps": [
+    "c000001"
+   ],
+   "freshness_checked": true,
+   "premises": [
+    "4분기 계절성이 전년과 같다"
+   ],
+   "falsifier": "4분기 매출이 줄면 틀렸다고 본다",
+   "counter_scope": "문서 3건에서 반증 검색어 2개",
+   "notes": []
+  },
+  {
+   "claim_id": "c000007",
+   "kind": "proposal",
+   "label": "public",
+   "published_date": "2026-11-14",
+   "deps": [
+    "c000011"
+   ],
+   "freshness_checked": true,
+   "unverified": [],
+   "notes": [
+    "확인하지 못한 것을 적지 않았다"
+   ]
+  },
+  {
+   "claim_id": "c000008",
+   "kind": "premise",
+   "label": "public",
+   "published_date": null,
+   "deps": [],
+   "freshness_checked": true,
+   "notes": []
+  },
+  {
+   "claim_id": "c000009",
+   "kind": "fact",
+   "label": "internal",
+   "published_date": "2026-11-20",
+   "deps": [],
+   "freshness_checked": true,
+   "quote": "ZQXCANARYQUOTE 987,654,321",
+   "loc": "local-20261120-bbbb0001#s0001.u001",
+   "doc_title": "zqxcanaryfile",
+   "notes": []
+  },
+  {
+   "claim_id": "c000010",
+   "kind": "fact",
+   "label": "public",
+   "published_date": "2026-11-01",
+   "deps": [],
+   "freshness_checked": true,
+   "quote": "매출 증가",
+   "loc": "web-20261101-cccc0001#s0001.u001",
+   "url": "https://news.example.invalid/a",
+   "fetched_at": "2026-11-02T01:00:00Z",
+   "notes": []
+  },
+  {
+   "claim_id": "c000011",
+   "kind": "estimate",
+   "label": "public",
+   "published_date": "2026-11-14",
+   "deps": [
+    "c000009"
+   ],
+   "freshness_checked": true,
+   "premises": [
+    "c000009"
+   ],
+   "falsifier": "-",
+   "counter_scope": "-",
+   "notes": []
+  }
+ ],
+ "compare_tables": [],
+ "unanswered": [
+  "a0003",
+  "a0004"
+ ],
+ "counts": {
+  "steps": 41,
+  "steps_failed": 2,
+  "rejected": 5,
+  "sentences_dropped": 1,
+  "nodes_limit": 1
+ },
+ "bounds": {
+  "stop_kind": "frontier",
+  "baseline": {
+   "status": "set",
+   "decision_entity": "e000001",
+   "base": "c000009",
+   "base_item": "pretax_income",
+   "M": "49382716.05",
+   "PM": "37037037.04",
+   "CT": "2469135.80",
+   "fallback": false,
+   "sources": {
+    "pct": "default"
+   },
+   "calibrated": false,
+   "label": "internal"
+  },
+  "residual": {
+   "R": "0.4",
+   "undetermined_because": null,
+   "may_change": false
+  },
+  "size_scope": {
+   "size_nodes": 2,
+   "all_nodes": 4
+  },
+  "boundary": [
+   {
+    "node_id": "a0003",
+    "round": 1,
+    "rule": "faded_out",
+    "exposure": "1500.5",
+    "threshold": "CT",
+    "exempt": false
+   },
+   {
+    "cut": "r-0002:cut0001",
+    "rule": "no_signal",
+    "node_id": "a0001",
+    "proposed": {
+     "kind": "value",
+     "question": "공개 가지"
+    },
+    "basis": [
+     "c000001"
+    ],
+    "label": "public"
+   },
+   {
+    "cut": "r-0002:cut0002",
+    "rule": "below_trivial",
+    "node_id": "a0001",
+    "proposed": {
+     "kind": "value",
+     "question": "ZQXCUTQ"
+    },
+    "basis": [
+     "c000009"
+    ],
+    "label": "internal"
+   },
+   {
+    "entity": "e000002",
+    "rule": "tail_share",
+    "share": "0.17",
+    "count": 9,
+    "label": "public"
+   }
+  ],
+  "held_out": [
+   "r-0002:cut0001",
+   "r-0002:cut0002"
+  ],
+  "rounds": [
+   {
+    "round": 0,
+    "nodes": 2,
+    "exposure_sum": null
+   },
+   {
+    "round": 1,
+    "nodes": 2,
+    "exposure_sum": "1500.5"
+   }
+  ],
+  "leakage": {
+   "out_of_scope_share": "0.08",
+   "claims": [
+    "c000001"
+   ]
+  },
+  "unmeasured": [
+   "a0004"
+  ],
+  "sufficiency_off_docs": 0,
+  "defaults_only": true,
+  "notes": [
+   "멈춤 기준은 보정되지 않은 기본값이다"
+  ],
+  "graph": {
+   "entities": [
+    {
+     "entity_id": "e000001",
+     "name": "가상회사",
+     "round": 0,
+     "label": "public"
+    },
+    {
+     "entity_id": "e000002",
+     "name": "가상공급사",
+     "round": 1,
+     "label": "public"
+    },
+    {
+     "entity_id": "e000003",
+     "name": "ZQXCANARYENT",
+     "round": 1,
+     "label": "internal"
+    }
+   ],
+   "relations": [
+    {
+     "rel_id": "x000001",
+     "type": "supplies",
+     "src": "e000002",
+     "dst": "e000001",
+     "ratio": "0.12",
+     "claims": [
+      "c000004"
+     ],
+     "label": "public"
+    },
+    {
+     "rel_id": "x000002",
+     "type": "owns",
+     "src": "e000001",
+     "dst": "e000003",
+     "ratio": null,
+     "claims": [
+      "c000009"
+     ],
+     "label": "internal"
+    }
+   ]
+  }
+ }
+}

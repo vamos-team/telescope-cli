@@ -55,7 +55,7 @@ def stale_note(claim: dict[str, Any]) -> str:
 def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: list[dict[str, Any]]) -> dict[str, Any]:
     c = view.get(cid) or {}
     ev: dict[str, Any] = {"claim_id": cid, "kind": c.get("kind"), "label": c.get("label"),
-                          "published_date": c.get("published_date"),
+                          "published_date": c.get("published_date"), "deps": list(c.get("deps") or []),
                           "freshness_checked": freshness(ws, run_id, c, calls), "notes": []}
     if c.get("kind") == "fact":
         meta = {}
@@ -78,6 +78,7 @@ def _evidence(ws: Workspace, view: Any, cid: str, run_id: str | None, calls: lis
     elif c.get("kind") == "absence":
         ev.update(scope_text=c.get("scope_text"))
     elif c.get("kind") == "proposal":
+        ev.update(unverified=list(c.get("unverified") or []))
         if not c.get("unverified"):
             ev["notes"].append("확인하지 못한 것을 적지 않았다")
     if not ev["freshness_checked"]:
