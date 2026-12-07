@@ -44,6 +44,7 @@ class Origin(StrEnum):
     USER = "user"
     MODEL = "model"
     PACK = "pack"
+    CODE = "code"
 
 
 class TriggerType(StrEnum):
@@ -59,7 +60,10 @@ REASONS: dict[str, frozenset[str]] = {
     Status.ANSWERED: frozenset({"claims"}),
     Status.NOT_FOUND: frozenset({"absence"}),
     Status.HOLD: frozenset({"user_hold", "user_drop", "pending", "ask_user", "needs_info"}),
-    Status.LIMIT: frozenset({"node_steps", "no_new_claims", "step_failures", "no_options", "blocked_label"}),
+    Status.LIMIT: frozenset({"node_steps", "no_new_claims", "step_failures", "no_options", "blocked_label",
+                             # 멈춤 기준(02의 status_reason). T07에서는 생기지 않고 읽기만 한다
+                             "saturated", "below_trivial", "faded_out", "ratio_unknown", "unmeasured", "no_signal",
+                             "budget_share", "material_unresolved"}),
 }
 
 #: 사용자가 손으로 둔 보류. `reopen`이 함께 연다.
@@ -205,6 +209,7 @@ class Node(_Model):
     templates: list[Template] | None = None
     origin: Origin
     basis_claims: list[str] = Field(default_factory=list)
+    attached: list[str] = Field(default_factory=list)  # 다른 마디에 이미 적힌 같은 위치의 사실(다시 적지 않고 이 마디에 센다)
     approved: bool
     scope: Scope = Field(default_factory=Scope)
     size: Size | None = None
@@ -212,6 +217,8 @@ class Node(_Model):
     depth: StrictInt = Field(ge=0)
     label: str
     counters: Counters = Field(default_factory=Counters)
+    round: StrictInt = Field(default=0, ge=0)        # 01의 "라운드". 이전 줄에 없으면 0
+    bound: dict[str, Any] | None = None              # 멈춤 기준의 마디 측정값(T09, T12가 채운다)
     trigger: Trigger | None = None
     run_id: str | None = None
     at: str | None = None
@@ -222,7 +229,7 @@ class Node(_Model):
                         (self.stamped_from, "집합 마디")):
             _id(v, NODE_ID_RE, what)
         _id(self.run_id, RUN_ID_RE, "실행 번호")
-        for c in (*self.closed_by, *self.basis_claims):
+        for c in (*self.closed_by, *self.basis_claims, *self.attached):
             _id(c, CLAIM_ID_RE, "주장 번호")
         if not self.question.strip():
             raise ValueError("마디의 질문이 비었다")

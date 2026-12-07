@@ -20,15 +20,15 @@ from typing import Any, Callable
 from pydantic import BaseModel, ValidationError
 
 from .. import jsonl, labels
-from ..config import Config, ConfigError
+from ..config import Config, ConfigError, prompt_bundle_dir, prompts_root
 from ..llm import gate
 from ..llm.base import LLM, LLMError, Reply, make
 from ..llm.json_repair import extract_json
 from ..workspace import Settings, Workspace
 from .bundle import Bundle, Handles, budget
 
-#: 프롬프트 묶음의 뿌리. 레포의 `prompts/`다. 테스트는 `StepCtx.prompts_root`로 바꾼다.
-PROMPTS_ROOT = Path(__file__).resolve().parents[3] / "prompts"
+#: 프롬프트 묶음의 뿌리. `config.data_dir()/prompts`다. 테스트는 `StepCtx.prompts_root`로 바꾼다.
+PROMPTS_ROOT = prompts_root()
 #: 재시도 사유가 될 수 있는 실패. 전송 오류와 관문 차단은 다시 부르지 않는다.
 RETRYABLE = ("empty", "not_json", "schema", "bad_handle", "out_of_list", "bad_text", "repeat")
 OUTCOMES = ("ok", "partial", "failed", "aborted")
@@ -95,6 +95,8 @@ class StepCtx:
     make_llm: Callable[[str], LLM] | None = None
     prompts_root: Path | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    #: 이 걸음이 쓸 수 있는 모델 호출 수(실행 한도의 남은 수). 다시 시키기 전에 본다. None이면 보지 않는다.
+    calls_left: int | None = None
 
     def llm(self, alias: str) -> LLM:
         return self.make_llm(alias) if self.make_llm is not None else make(alias, self.config)
@@ -119,9 +121,9 @@ class StepResult:
 
 
 def load_prompt(alias: str, type_: str, config: Config, root: Path | None = None) -> tuple[str, str]:
-    """`prompts/<묶음>/<type>.md`. 해시는 파일 sha256의 앞 6자리다(02)."""
+    """`prompts/<묶음>/<type>.md`. 묶음이 절대 경로면 그 폴더다. 해시는 파일 sha256의 앞 6자리다(02)."""
     bundle_name = config.model(alias).prompts
-    path = (root or PROMPTS_ROOT) / bundle_name / f"{type_}.md"
+    path = prompt_bundle_dir(bundle_name, root or PROMPTS_ROOT) / f"{type_}.md"
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -283,7 +285,7 @@ def _record(spec: StepSpec, ctx: StepCtx, **fields: Any) -> dict[str, Any]:
     rec = {
         "event": "step", "step_id": ctx.step_id, "type": spec.step_type, "role": spec.role, "node_id": ctx.node_id,
         "model": None, "external": False, "prompt_hash": None, "label": None, "mode": ctx.mode, "masked": False,
-        "masked_count": 0, "options_blocked": None, "handles": {}, "messages": [], "output": None,
+        "masked_count": 0, "options_blocked": None, "options_cut": None, "handles": {}, "messages": [], "output": None,
         "tokens_in": None, "tokens_out": None, "seconds": 0.0, "retried": False, "outcome": "failed",
         "fail_reason": None,
     }
@@ -312,6 +314,8 @@ def run_step(spec: StepSpec, bundle: Bundle, ctx: StepCtx) -> StepResult:
                       label=bundle.label, seconds=time.monotonic() - started)
         return StepResult("failed", e.reason, [], [], 0, None, None, rec)
     conf = ctx.config.model(rt.alias)
+    # 뜻 검사가 가림 보기 여부를 알게 한다(가림 보기에서 보이지 않던 선택지를 고르면 out_of_list)
+    ctx = dataclasses.replace(ctx, extra={**ctx.extra, "masked": rt.masked})
     view = bundle.masked_view() if rt.masked else bundle
     prompt, prompt_hash = load_prompt(rt.alias, spec.type, ctx.config, ctx.prompts_root)
     # 미정: U41 — 외부 전송 별칭으로 가는 호출에는 NOTES.md를 붙이지 않는다
@@ -332,6 +336,8 @@ def run_step(spec: StepSpec, bundle: Bundle, ctx: StepCtx) -> StepResult:
     parsed: _Parsed | None = None
     messages: list[dict[str, str]] = []
     for attempt in (1, 2):
+        if attempt == 2 and ctx.calls_left is not None and calls >= ctx.calls_left:
+            break       # 모델 호출 한도: 다시 시키지 않는다
         content = user if attempt == 1 or parsed is None else user + "\n\n" + _retry_note(parsed)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
         try:
@@ -368,7 +374,8 @@ def run_step(spec: StepSpec, bundle: Bundle, ctx: StepCtx) -> StepResult:
                               output=parsed.output, raw_items=parsed.raw_items)
     assert parsed is not None
     rec = _record(spec, ctx, outcome="failed", fail_reason=parsed.fail_reason, handles=handles.as_dict(),
-                  messages=messages, output=parsed.output, tokens_in=tokens_in, tokens_out=tokens_out, retried=True,
+                  messages=messages, output=parsed.output, tokens_in=tokens_in, tokens_out=tokens_out,
+                  retried=calls >= 2,
                   seconds=time.monotonic() - started, **base_fields)
     return StepResult("failed", parsed.fail_reason, [], parsed.dropped, calls, rt.alias, prompt_hash, rec,
                       output=parsed.output)

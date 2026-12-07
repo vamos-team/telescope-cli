@@ -50,6 +50,45 @@ class Absence(BaseModel):
     min_read_hits: int = Field(default=3, ge=1)
 
 
+class Bounds(BaseModel):
+    """02의 `[bounds]`. T07이 쓰는 것은 `forward_quarters`와 `max_rounds`뿐이다. 나머지 키는 받기만 한다(T09, T12)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    forward_quarters: int = Field(default=8, ge=1)
+    max_rounds: int = Field(default=2, ge=0)
+    # T09의 기준선(01의 "중요성 기준선"). 숫자는 03의 A30 등급의 기본값이다
+    enabled: bool = True
+    decision_entity: str = ""
+    base_claim: str = ""
+    base_order: list[str] = Field(default_factory=lambda: ["pretax_income", "revenue", "equity", "assets"])
+    pct: dict[str, str] = Field(default_factory=lambda: {"pretax_income": "0.05", "revenue": "0.01",
+                                                         "equity": "0.01", "assets": "0.01"})
+    pm_ratio: str = "0.75"
+    ct_ratio: str = "0.05"
+    flag_factor: str = "0.5"
+    event_ratio: str = "0.10"
+    measure_steps: int = Field(default=3, ge=0)
+    # T10: 두 단계 훑기와 가지별 예산 몫(01의 "두 단계 훑기와 확장 신호"). 03의 A30의 설계값이다
+    pass1_steps: int = Field(default=4, ge=1)
+    pass1_share: str = "0.3"
+    budget_floor: str = "0.25"
+    branch_growth: str = "0.5"
+    # T12: 파급 감쇠와 페이드아웃(01의 "파급 감쇠와 페이드아웃"). 03의 A30의 설계값이다
+    round_theta: str = "0.05"
+    max_unknown_hops: int = Field(default=1, ge=0)
+    cum_share: str = "0.8"
+
+
+class Sufficiency(BaseModel):
+    """02의 `[sufficiency]`(T10의 독립 확인)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    independent_sources: int = Field(default=2, ge=2)
+    strong_single: str = "audited"
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -63,6 +102,8 @@ class Settings(BaseModel):
     roles: dict[str, str] = Field(default_factory=dict)
     limits: Limits = Field(default_factory=Limits)
     absence: Absence = Field(default_factory=Absence)
+    bounds: Bounds = Field(default_factory=Bounds)
+    sufficiency: Sufficiency = Field(default_factory=Sufficiency)
 
     @field_validator("as_of")
     @classmethod

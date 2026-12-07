@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 from .. import ids, jsonl, labels
 from ..actions import registry
+from ..actions import source as source_actions
+from ..connectors import registered as registered_connectors
 from ..agenda.schema import NodeKind
 from ..ingest import shape
 from ..llm import gate
@@ -24,7 +26,8 @@ from ..workspace import Workspace
 MAX_OPTIONS = 16
 QUERIES_MAX = 5
 #: 뒤따를 걸음과 그 역할(표시 검사로 막힐 선택지를 미리 뺄 때 쓴다).
-FOLLOW_ROLE = {"extract": "extract", "estimate": "synthesize", "propose": "synthesize"}
+FOLLOW_ROLE = {"extract": "extract", "pick_cells": "extract", "calc": "investigate", "estimate": "synthesize",
+               "propose": "synthesize", "match": "investigate", "relate": "extract", "resolve": "extract"}
 CLOSE_KINDS = ("answered", "not_found")
 NODE_KINDS = tuple(k.value for k in NodeKind)
 
@@ -69,23 +72,11 @@ class OptionList(list):
 
 
 def base_queries(ws: Workspace, node: Any) -> tuple[list[str], str]:
-    """기준 검색어(마디 질문의 명사, 대상 개체의 이름과 별칭)와 그 표시(재료마다의 표시를 합친 값)."""
-    qs: list[str] = []
-    parts = [node.label]
-    for q in nouns(node.question)[:3]:
-        qs.append(q)
-    for eid in node.target.entities:
-        e = notes_store.get_entity(ws, eid)
-        if e is None:
-            continue
-        qs.append(e["name"])
-        parts.append(e["label"])
-        for alias, v in sorted(notes_store.load_aliases(ws).items()):
-            if v.get("entity_id") == eid:
-                qs.append(alias)
-                parts.append(v["label"])
-    out = list(dict.fromkeys(q.strip() for q in qs if q.strip()))[:QUERIES_MAX]
-    return out, labels.merge(parts)
+    """기준 검색어(마디 질문의 명사, 대상 개체의 이름과 별칭)와 그 표시(재료마다의 표시를 합친 값).
+    부재의 최소 탐색 조건과 같은 함수(`ledger.absence.baseline_queries`)를 쓴다(T10 요구 9)."""
+    from ..ledger import absence
+    pairs = absence.baseline_queries(ws, node, limit=QUERIES_MAX)
+    return [q for q, _ in pairs], labels.merge([node.label, *(lab for _, lab in pairs)])
 
 
 def _doc_label(ws: Workspace, doc_id: str) -> str:
@@ -125,7 +116,7 @@ def _blocked(step: str, target_label: str, mode: str | None, settings: Any, conf
 
 def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked: bool = False,
             mode: str | None = None, settings: Any = None, config: Any = None, run_id: str | None = None,
-            revisited: bool = False) -> OptionList:
+            revisited: bool = False, fetch_left: int | None = None) -> OptionList:
     """지금 가능한 선택지를 `O1`부터 최대 16개. `mode`, `settings`, `config`를 주면 표시 검사로 막힐 선택지를 뺀다."""
     limits = limits or ws.settings.limits
     calls = jsonl.read(ws.calls_file)
@@ -167,8 +158,9 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
         lab = _doc_label(ws, ids.parse_loc(loc).doc_id)
         if not pre("read", {"target": loc}):
             continue
-        push(Option("read", {"target": loc}, desc="구역 읽기", label=lab, target=("section", loc),
-                    target_label=lab, follow="extract"))
+        from ..actions.local import is_table
+        push(Option("read", {"target": loc}, desc="표 읽기" if is_table(ws, loc) else "구역 읽기", label=lab,
+                    target=("section", loc), target_label=lab, follow="pick_cells" if is_table(ws, loc) else "extract"))
     # 3. 새 검색어
     push(Option("search", {"purpose": "find"}, blanks=("queries",), desc="검색어를 정해 워크스페이스를 찾는다",
                 label=node.label, target_label=node.label))
@@ -194,10 +186,46 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     else:
         push(Option("recall", {}, blanks=("queries",), desc="장부의 기존 주장을 찾는다", label=node.label,
                     target_label=node.label))
+    # 5'. 밖에서 찾기와 받기(T08). 연결 장치마다 `can_find`를 묻는다. 수집 한도에 닿으면 둘 다 뺀다
+    if fetch_left is None or fetch_left > 0:
+        for opt in collect_options(ws, node, calls):
+            push(opt)
     # 6. 반증 탐색
     if node.kind in (NodeKind.ESTIMATE, NodeKind.OPTIONS):
         push(Option("search", {"purpose": "counter"}, blanks=("queries",), desc="반증 탐색(뒤집을 근거를 찾는다)",
                     label=node.label, target_label=node.label))
+    # 6'. 계산(T09). 쓸 수 있는 수치 주장이 있을 때만. 크기 재기는 value·estimate 마디에서 크기가 없을 때
+    if pre("compute"):
+        push(Option("compute", {"as_size": False}, desc="수치 주장으로 계산한다", label=node.label,
+                    target_label=node.label, follow="calc"))
+        if node.kind in (NodeKind.VALUE, NodeKind.ESTIMATE) and node.size is None:
+            push(Option("compute", {"as_size": True}, desc="크기를 잰다(결과는 배나 %)", label=node.label,
+                        target_label=node.label, follow="calc"))
+    # 6''. 대응(T10). 마디에 사실이 2개 이상일 때만. match 마디와 불일치 해소 마디는 코드가 후보를 채운다
+    if pre("try_match"):
+        from ..actions.record import node_facts
+        facts = node_facts(ws, node)
+        basis = [c for c in (getattr(node, "basis_claims", None) or []) if c in facts]
+        if node.kind == NodeKind.MATCH or basis:
+            left = basis[0] if basis else facts[0]
+            cands = [c for c in facts if c != left][:6]
+            push(Option("try_match", {"refs": [left, *cands]}, desc=f"대응: 왼쪽 사실 1개와 후보 {len(cands)}개",
+                        label=node.label, target_label=node.label, follow="match"))
+        push(Option("try_match", {}, blanks=("refs",), desc="대응: 왼쪽 사실 하나와 후보를 고른다(refs 첫째가 왼쪽)",
+                    label=node.label, target_label=node.label, follow="match"))
+    # 6-4. 관계 노트(T12). 관계로 아직 오르지 않은 사실, 대상 개체의 이웃
+    if pre("note_relation"):
+        from ..actions.record import relation_candidates
+        from ..ledger import store as ledger_store
+        view = ledger_store.view(ws)
+        for cid in relation_candidates(ws, node):
+            lab = view.get(cid)["label"]
+            push(Option("note_relation", {"refs": [cid]}, desc="사실에서 관계를 관계 노트에 적는다", label=lab,
+                        target=("claim", cid), target_label=lab, follow="relate"))
+    if ent is not None and notes_store.get_entity(ws, ent) is not None and pre("neighbors", {"entity": ent}):
+        elab = notes_store.get_entity(ws, ent)["label"]
+        push(Option("neighbors", {"entity": ent}, desc="관계 노트의 이웃(파급 경로)", label=elab,
+                    target=("entity", ent), target_label=elab))
     # 7~8. 초안
     if pre("draft_estimate"):
         push(Option("draft_estimate", {}, desc="추정 초안", label=node.label, target_label=node.label,
@@ -205,6 +233,13 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     if pre("draft_proposal"):
         push(Option("draft_proposal", {}, desc="제안 초안", label=node.label, target_label=node.label,
                     follow="propose"))
+    # 8'. 부재(T10). 탐색이 있고 부재로 닫을 수 있는 마디만
+    if pre("record_absence"):
+        push(Option("record_absence", {"kind": "not_found", "refs": []}, desc="찾지 못했다고 기록한다(범위는 코드가 쓴다)",
+                    label=node.label, target_label=node.label))
+        push(Option("record_absence", {"kind": "not_separable"}, blanks=("refs",),
+                    desc="구조상 따로 드러날 수 없다고 기록한다(refs: 합산 구조를 보이는 사실)",
+                    label=node.label, target_label=node.label))
     # 9. 닫기 제안
     push(Option("propose_close", {}, blanks=("kind",), desc="마디를 닫자고 제안한다", label=node.label,
                 target_label=node.label, kinds=CLOSE_KINDS))
@@ -229,11 +264,56 @@ def options(ws: Workspace, node: Any, level: str, limits: Any = None, *, masked:
     return result
 
 
+FETCH_OPTIONS_MAX = 5
+
+
+def _target_entities(node: Any) -> list[str]:
+    ents = list(node.target.entities)
+    if node.target.set is not None:
+        ents += [m for m in (node.target.set.members or []) if m not in ents]
+    return ents
+
+
+def _period(node: Any) -> str | None:
+    sc = node.scope
+    if sc.period_from and sc.period_to:
+        return sc.period_from if sc.period_from == sc.period_to else None   # 미정: 범위 기간을 한 기간으로 바꾸지 않는다
+    return sc.period_from or sc.period_to
+
+
+def collect_options(ws: Workspace, node: Any, calls: list[dict[str, Any]]) -> list[Option]:
+    """`find_source`(연결 장치 × 대상 개체)와, 이 마디의 탐색이 낸 아직 받지 않은 후보의 `fetch`."""
+    out: list[Option] = []
+    qs, ql = base_queries(ws, node)
+    for eid in _target_entities(node):
+        e = notes_store.get_entity(ws, eid)
+        if e is None:
+            continue
+        for conn in registered_connectors():
+            if not conn.can_find(e, node.scope):
+                continue
+            lab = labels.merge([ql, source_actions.entity_label(e)])
+            out.append(Option("find_source", {"connector": conn.name, "entity": eid, "period": _period(node),
+                                              "queries": qs, "purpose": "find"},
+                              desc=f"{conn.name}에서 목록을 찾는다", label=lab, target=("entity", eid),
+                              target_label=e["label"], queries=tuple(qs), query_label=lab))
+    for c in source_actions.node_candidates(calls, node.node_id)[:FETCH_OPTIONS_MAX]:
+        args = {k: c.get(k) for k in ("connector", "kind", "ref", "title", "published_date")}
+        args["params"] = {k: v for k, v in (c.get("params") or {}).items() if k != "loaded"}
+        desc = f"받기: {c.get('title') or c.get('ref')} ({c.get('kind')}, {c.get('published_date') or '-'})"
+        out.append(Option("fetch", args, desc=desc, label=labels.PUBLIC,
+                          target=("candidate", "|".join(source_actions.candidate_key(c))),
+                          target_label=labels.PUBLIC))
+    return out
+
+
 def default_choice(opts: list[Option], node: Any) -> Option | None:
     """`text`, `kind`, `refs`가 필요 없는 첫 선택지. `queries`가 필요하면 마디 질문의 명사 앞 5개를 쓴다.
+    그 검색어로 채운 서명이 이미 실행한 것이면 그 선택지를 건너뛴다.
 
     이 검색어의 표시는 그 마디의 `label`이다.
     """
+    done = getattr(opts, "executed", frozenset()) or frozenset()
     for opt in opts:
         if set(opt.blanks) & {"text", "kind", "refs"}:
             continue
@@ -241,9 +321,12 @@ def default_choice(opts: list[Option], node: Any) -> Option | None:
             qs = nouns(node.question)[:QUERIES_MAX]
             if not qs:
                 continue
-            return dataclasses.replace(opt, args={**opt.args, "queries": qs}, blanks=(), query_label=node.label)
+            args = {**opt.args, "queries": qs}
+            if opt.signer is not None and opt.sign(args) in done:
+                continue        # 같은 검색어로 이미 실행했다. 채워 넣으면 반복이다
+            return dataclasses.replace(opt, args=args, blanks=(), query_label=node.label)
         return opt
     return None
 
 
-__all__ = ["MAX_OPTIONS", "Option", "OptionList", "base_queries", "default_choice", "options"]
+__all__ = ["MAX_OPTIONS", "Option", "OptionList", "base_queries", "collect_options", "default_choice", "options"]

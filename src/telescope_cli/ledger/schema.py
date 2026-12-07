@@ -158,6 +158,12 @@ class RejectReason(StrEnum):
     MIN_SEARCH_UNMET = "min_search_unmet"
     AMBIGUOUS_MATCH = "ambiguous_match"
     BAD_EXPR = "bad_expr"
+    OUT_OF_HORIZON = "out_of_horizon"
+    # 걸음이 항목 단위로 뺀 것(T05의 dropped). T07이 `reject_item`으로 남긴다
+    SCHEMA = "schema"
+    OUT_OF_LIST = "out_of_list"
+    BAD_TEXT = "bad_text"
+    REPEAT = "repeat"
 
 
 class CallPurpose(StrEnum):
@@ -242,6 +248,31 @@ def period_within(value: str, start: str | None, end: str | None) -> bool:
     if end is not None and hi > period_bounds(end)[1]:
         return False
     return True
+
+
+FORWARD_QUARTERS = 8   # 02의 `[bounds].forward_quarters` 기본값
+
+
+def horizon_end(as_of: str, quarters: int = FORWARD_QUARTERS) -> str:
+    """앞쪽 시계의 끝: `as_of`에서 `quarters`분기 뒤의 날짜(01의 "시계")."""
+    import datetime as _dt
+    d = _dt.date.fromisoformat(as_of)
+    month = d.month - 1 + 3 * quarters
+    year = d.year + month // 12
+    month = month % 12 + 1
+    day = min(d.day, 28)
+    return _dt.date(year, month, day).isoformat()
+
+
+def beyond_horizon(period: str | None, as_of: str, quarters: int = FORWARD_QUARTERS) -> bool:
+    """기간의 첫날이 시계의 끝보다 뒤면 참. 과거 쪽은 제한하지 않는다. 형식이 아니면 거짓."""
+    if not period:
+        return False
+    try:
+        lo, _ = period_bounds(period)
+    except ValueError:
+        return False
+    return lo > horizon_end(as_of, quarters)
 
 
 def is_period(value: Any) -> bool:
@@ -372,10 +403,20 @@ class _RequestBase(_Model):
 
 
 class FactNumIn(_Model):
-    """사실 요청에 붙는 기대값. 속성은 받지 않는다(속성 확인은 T09)."""
+    """사실 요청에 붙는 기대값. 속성을 주면 코드가 `src` 위치에 그 표기가 있는지 본다(`quantity.check_num`).
+
+    주지 않은 속성은 코드가 규칙으로 찾는다(`quantity.find_attrs`). 저장되는 `num`의 모양은 02 그대로다.
+    """
 
     raw: str | None = None
     value: str | None = None
+    unit: str | None = None
+    scale: str | None = None
+    currency: str | None = None
+    basis: str | None = None
+    period: str | None = None
+    restated: str | None = None
+    src: dict[str, str | None] | None = None
 
     @field_validator("value")
     @classmethod
@@ -413,7 +454,7 @@ class RejectedCandidate(_Model):
 
 
 class MatchRequest(_RequestBase):
-    """확인은 T10이 채운다. 그때까지 `verify.check`는 받지 않는다."""
+    """`decision`은 코드가 정한다(`ledger.match.recompute`). 요청에는 넣지 않는다."""
 
     kind: Literal["match"] = "match"
     left: str
@@ -425,7 +466,7 @@ class MatchRequest(_RequestBase):
 
 
 class AbsenceRequest(_RequestBase):
-    """확인은 T10이 채운다. `scope_text`와 `corpus_rev`는 코드가 만든다."""
+    """`scope_text`와 `corpus_rev`는 코드가 만든다."""
 
     kind: Literal["absence"] = "absence"
     type: AbsenceType
@@ -457,6 +498,8 @@ class CalcRequest(_RequestBase):
     expr: str
     inputs: dict[str, str]
     test: CalcTestIn | None = None
+    expect_value: str | None = None      # 다시 확인할 때만: 저장된 result.value(다르면 recompute_mismatch)
+    as_size: bool = False                # 크기 재기. 저장하지 않는다(결과 단위가 배나 %여야 한다)
 
     @field_validator("inputs")
     @classmethod
@@ -609,14 +652,14 @@ ClaimRequest = Annotated[
 ]
 _REQUEST = TypeAdapter(ClaimRequest)
 
-#: 확인이 아직 없는 종류. `verify.check`는 이 종류를 받지 않는다(T09, T10).
-UNVERIFIED_KINDS = frozenset({ClaimKind.MATCH, ClaimKind.CALC, ClaimKind.ABSENCE})
+#: 확인이 아직 없는 종류. T10부터 모든 종류를 확인한다.
+UNVERIFIED_KINDS: frozenset[ClaimKind] = frozenset()
 
 
 def parse_request(data: Any) -> Any:
     """요청 dict 또는 모델을 요청 모델로 바꾼다. 모양이 틀리면 ValueError."""
     if isinstance(data, BaseModel):
-        data = data.model_dump(mode="json", exclude_unset=False)
+        data = data.model_dump(mode="json", exclude_unset=True)
     if not isinstance(data, dict):
         raise ValueError("주장 요청은 객체다")
     return _REQUEST.validate_python(data)
@@ -765,7 +808,7 @@ class CalcTest(_Model):
     op: CalcOp
     threshold: str
     satisfied: bool
-    headroom: str
+    headroom: str | None       # 기준값이 0이면 null
 
 
 class CalcClaim(_ClaimBase):

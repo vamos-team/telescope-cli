@@ -34,14 +34,15 @@ def test_fact_unit_range(ws, basic_doc) -> None:
     assert r.ok and r.claim["quote"] == "당기 매출은 1,200억원이다. 전기 대비 3.5% 늘었다!"
 
 
-def test_fact_number_token_attrs_unknown(ws, basic_doc) -> None:
+def test_fact_number_token_attrs_from_rules(ws, basic_doc) -> None:
+    """T09: 수치 토큰 바로 뒤의 낱말에서 단위·배수·통화를 찾고 그 위치를 src에 남긴다. 못 찾은 속성은 unknown."""
     r = store.append(ws, fact(f"{basic_doc}#s0002.u004.n1", num={"value": "1200"}))
     assert r.ok
     n = r.claim["num"]
     assert r.claim["quote"] == "1,200" and n["raw"] == "1,200" and n["value"] == "1200"
-    for k in ("unit", "scale", "currency", "basis", "period", "restated"):
-        assert n[k] == UNKNOWN
-    assert all(v is None for v in n["src"].values())
+    assert (n["unit"], n["scale"], n["currency"]) == ("원", "100000000", "KRW")
+    assert n["src"]["unit"] == "#s0002.u004" and n["restated"] == "not_marked"
+    assert n["basis"] == UNKNOWN and n["src"]["basis"] is None
 
 
 def test_fact_cell_item_from_row_label(ws, table_doc) -> None:
@@ -159,15 +160,14 @@ def test_check_writes_nothing(ws, basic_doc) -> None:
 
 @pytest.mark.parametrize("req", [
     {"kind": "match", "left": "c000001", "right": "c000002"},
-    {"kind": "calc", "expr": "a + b", "inputs": {"a": "c000001", "b": "c000002"}},
     {"kind": "absence", "type": "not_found", "calls": ["k000001"]},
 ])
-def test_unverified_kinds_write_nothing(ws, req) -> None:
-    with pytest.raises(NotImplementedError):
-        verify.check(ws, req)
-    with pytest.raises(NotImplementedError):
-        store.append(ws, req)
-    assert not ws.claims_file.exists() and not ws.rejected_file.exists()
+def test_match_absence_missing_refs_rejected(ws, req) -> None:
+    """T10부터 대응과 부재도 확인한다. 없는 주장과 호출을 가리키면 탈락이다."""
+    r = verify.check(ws, req)
+    assert not r.ok and r.reason == "ref_missing"
+    assert not store.append(ws, req).ok
+    assert not ws.claims_file.exists() and ws.rejected_file.exists()
 
 
 # ---------------------------------------------------------------- 추정과 제안
@@ -210,7 +210,8 @@ def test_estimate_passes(ws, base) -> None:
 def test_estimate_like_copies_attrs(ws, base) -> None:
     r = store.append(ws, est(base, value={"num": "1500"}, like=base["b"]))
     assert r.ok and r.claim["like"] == base["b"] and base["b"] in r.claim["deps"]
-    assert r.claim["unit"] == UNKNOWN   # 사실의 속성이 unknown이므로 그대로 복사된다
+    b = store.get(ws, base["b"])
+    assert r.claim["unit"] == b["num"]["unit"]   # 사실의 속성이 그대로 복사된다
     # 수치가 아닌 주장은 like가 될 수 없다
     assert store.append(ws, est(base, value={"num": "1"}, like=base["a"])).reason == "ref_missing"
 

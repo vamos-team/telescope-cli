@@ -30,7 +30,6 @@ def test_request_refuses_code_filled_fields(field: str) -> None:
     {"period": "2026Q5"},
     {"supersedes": "c1"},
     {"num": {"value": "1,234"}},
-    {"num": {"value": "12", "unit": "원"}},   # 속성은 받지 않는다(T09)
     {"unknown_field": 1},
 ])
 def test_bad_request_is_value_error(bad) -> None:
@@ -71,7 +70,9 @@ def test_enums_match_spec_lists() -> None:
     assert {r.value for r in S.RejectReason} == {
         "bad_handle", "loc_not_found", "quote_mismatch", "value_mismatch", "not_fact_eligible", "after_as_of",
         "attr_unknown", "not_aligned", "recompute_mismatch", "ref_missing", "ref_not_current", "required_empty",
-        "min_search_unmet", "ambiguous_match", "bad_expr"}
+        "min_search_unmet", "ambiguous_match", "bad_expr", "out_of_horizon",
+        # 걸음 검사가 항목 단위로 뺀 것(T07, 03의 변경 기록)
+        "schema", "out_of_list", "bad_text", "repeat"}
     assert {d.value for d in S.Decision} == {"confirmed", "ambiguous"}
     assert {t.value for t in S.AbsenceType} == {"not_found", "not_separable"}
     assert {c.value for c in S.CriterionName} == {"amount", "period", "counterparty", "name"}

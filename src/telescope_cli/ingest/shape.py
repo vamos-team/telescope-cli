@@ -49,6 +49,8 @@ class ParsedSection:
 @dataclass
 class ParsedDoc:
     sections: list[ParsedSection]
+    fact_eligible: bool = True                  # 글자 층이 없는 PDF는 False(02의 `fact_eligible`)
+    ineligible_reason: str | None = None
 
     @property
     def text(self) -> str:

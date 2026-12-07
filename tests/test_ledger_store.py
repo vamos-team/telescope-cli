@@ -217,3 +217,15 @@ def test_lock_does_not_leak_when_open_fails(ws, monkeypatch) -> None:
     with store._ledger_lock(ws):
         pass
     assert calls      # 다음 쓰기는 다시 파일 잠금을 잡는다
+
+
+def test_estimate_beyond_horizon_rejected(ws, basic_doc, counter_call) -> None:
+    """시계(01): as_of + forward_quarters분기를 넘는 추정은 rejected.jsonl에 out_of_horizon으로 남는다."""
+    f = store.append(ws, fact(f"{basic_doc}#s0002.u004")).claim_id
+    req = {"kind": "estimate", "text": "t", "based_on": [f], "premises": ["p"], "value": {"label": "증가"},
+           "target_time": "2031", "falsifier": "f", "counter": {"calls": [counter_call()]}}
+    r = store.append(ws, req)
+    assert not r.ok
+    rej = jsonl.read(ws.rejected_file)
+    assert rej[-1]["reason"] == "out_of_horizon"
+    assert store.append(ws, {**req, "target_time": "2028Q2"}).ok

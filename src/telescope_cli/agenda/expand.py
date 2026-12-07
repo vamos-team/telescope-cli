@@ -102,18 +102,25 @@ class Table:
 
 
 def collect(ws: Workspace, set_node_id: str) -> Table:
-    """행은 대상, 열은 틀(`stamp_slot`). 칸은 하위 마디의 번호, 상태, 사유, `closed_by`.
+    """행은 대상, 열은 틀(`stamp_slot`). 칸은 하위 마디의 번호, 상태, 사유, `closed_by`와 그 값.
 
-    닫히지 않은 칸은 `closed_by` 없이 상태만 가진다. 찍지 않은 칸은 None이다. 칸의 값 표기는 T10이다.
+    닫히지 않았거나 `not_found`인 칸은 값 없이 상태와 이유만 가진다. 찍지 않은 칸은 None이다.
+    한 열의 수치가 `quantity.align`으로 정렬되지 않으면 그 열에 `basis_differs`를 표시하고 환산하지 않는다.
+    표는 저장하지 않고 매번 접어 만든다.
     """
+    from ..ledger import quantity
+    from ..ledger import store as ledger_store
     tree = store.load(ws)
     node = tree.need(set_node_id)
     if node.target.set is None:
         raise ValueError(f"{set_node_id}는 대상이 집합인 마디가 아니다")
+    view = ledger_store.view(ws)
     tpls = node.templates or []
-    columns = [{"slot": i, "kind": t.kind, "question": t.question} for i, t in enumerate(tpls, 1)]
+    columns = [{"slot": i, "kind": t.kind, "question": t.question, "basis_differs": False}
+               for i, t in enumerate(tpls, 1)]
     stamped = {(k.target.entity, k.stamp_slot): k for k in tree.children(set_node_id) if k.stamped_from == set_node_id}
     rows = []
+    col_nums: dict[int, list[dict[str, Any]]] = {}
     for m in node.target.set.members:
         e = notes_store.get_entity(ws, m)
         cells = []
@@ -122,12 +129,45 @@ def collect(ws: Workspace, set_node_id: str) -> Table:
             if k is None:
                 cells.append(None)
                 continue
-            cell = {"node_id": k.node_id, "status": k.status, "status_reason": k.status_reason}
+            cell = {"node_id": k.node_id, "status": k.status, "status_reason": k.status_reason,
+                    "claim_id": None, "value": None}
             if k.status in (Status.ANSWERED, Status.NOT_FOUND):
                 cell["closed_by"] = list(k.closed_by)
+            if k.status == Status.ANSWERED:
+                for cid in k.closed_by:
+                    c = view.get(cid)
+                    if c is None:
+                        continue
+                    v = quantity.value_of(c)
+                    cell["claim_id"] = cid
+                    cell["value"] = v if v is not None else (c.get("quote") or c.get("text"))
+                    if v is not None:
+                        cell["unit"] = (c.get("num") or c.get("result") or {}).get("unit")
+                        col_nums.setdefault(col["slot"], []).append(c)
+                    break
             cells.append(cell)
         rows.append({"entity_id": m, "name": e["name"] if e else None, "cells": cells})
+    for col in columns:
+        nums = col_nums.get(col["slot"]) or []
+        if len(nums) >= 2 and isinstance(quantity.align(nums, "sub"), str):
+            col["basis_differs"] = True     # 기준 다름: 환산하지 않는다
     return Table(set_node_id=set_node_id, columns=columns, rows=rows)
 
 
-__all__ = ["StampResult", "Table", "collect", "stamp"]
+def table_sentences(table: Table) -> list[str]:
+    """보고에 넣을 칸마다의 틀 문장(`by: code`). 빈 칸은 하위 마디의 상태와 이유를 적는다."""
+    out = []
+    for r in table.rows:
+        for col, cell in zip(table.columns, r["cells"]):
+            q = col["question"].replace(SLOT, r["name"] or r["entity_id"])
+            if cell is None:
+                out.append(f"{q}: 찍지 않음")
+            elif cell.get("claim_id"):
+                tag = " (기준 다름)" if col.get("basis_differs") else ""
+                out.append(f"{q}: {cell['value']}{tag} [{cell['claim_id']}]")
+            else:
+                out.append(f"{q}: {cell['status']}({cell.get('status_reason') or '-'})")
+    return out
+
+
+__all__ = ["StampResult", "Table", "collect", "stamp", "table_sentences"]

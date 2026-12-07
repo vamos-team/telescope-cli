@@ -13,8 +13,11 @@ from .. import ids, jsonl
 from ..ingest import shape
 from ..ingest.shape import LocError
 from ..workspace import Workspace
-from . import absence
+from . import absence, quantity
+from . import calc as calc_mod
 from .schema import (
+    beyond_horizon,
+    horizon_end,
     read_claims,
     read_marks,
     UNKNOWN,
@@ -98,10 +101,21 @@ def check(ws: Workspace, request: Any, ctx: Ctx | None = None, refs: Refs | None
         result = _premise(req, refs, ctx)
     elif kind == ClaimKind.ESTIMATE:
         result = _estimate(req, refs)
+        if isinstance(result, Passed):
+            # 시계(01): target_time이 as_of + forward_quarters분기를 넘으면 탈락. tele.toml로 직접 판정한다
+            st = ws.settings
+            q = st.bounds.forward_quarters
+            if beyond_horizon(req.target_time, st.as_of, q):
+                result = Failed(RejectReason.OUT_OF_HORIZON,
+                                f"target_time {req.target_time}이 시계의 끝 {horizon_end(st.as_of, q)}보다 뒤다")
     elif kind == ClaimKind.PROPOSAL:
         result = _proposal(req, refs)
+    elif kind == ClaimKind.CALC:
+        result = _calc(req, refs)
+    elif kind == ClaimKind.MATCH:
+        result = _match(ws, req, refs)
     else:
-        raise NotImplementedError(f"{kind} 주장의 확인은 아직 없다(대응·부재는 T10, 계산은 T09)")
+        result = _absence(ws, req, refs, ctx, recheck)
     if isinstance(result, Failed):
         return result
     if kind in (ClaimKind.ESTIMATE, ClaimKind.PROPOSAL):
@@ -213,8 +227,9 @@ def _fact(ws: Workspace, req: Any, ctx: Ctx) -> Passed | Failed:
                 return Failed(RejectReason.VALUE_MISMATCH, f"원문 표기는 {raw!r}다. 요청은 {expected.raw!r}다")
             if expected.value is not None and jsonl.to_decimal(expected.value) != jsonl.to_decimal(value):
                 return Failed(RejectReason.VALUE_MISMATCH, f"원문의 값은 {value}다. 요청은 {expected.value}다")
-        # 속성은 확인하지 않고 unknown으로 둔다. 속성 확인은 T09다.
-        num = Num(raw=raw, value=value, src=NumSrc()).model_dump(mode="json")
+        num = _num_attrs(ws, loc, raw, value, expected)
+        if isinstance(num, Failed):
+            return num
     elif req.num is not None:
         what = "수로 읽히지 않는 칸" if loc.kind == "cell" else "수치 토큰이 아닌 위치"
         return Failed(RejectReason.VALUE_MISMATCH, f"{what}에 수치를 요청했다. 수치는 수치 토큰이나 칸을 가리킨다")
@@ -231,9 +246,84 @@ def _fact(ws: Workspace, req: Any, ctx: Ctx) -> Passed | Failed:
         if isinstance(label, str) and label.strip():
             fields["item"] = label.strip()[:40]
     if fields["period"] is None:
-        fields["period"] = meta.get("period")
+        np_ = (num or {}).get("period")
+        fields["period"] = np_ if np_ not in (None, UNKNOWN) else meta.get("period")
     fields.update({"loc": ids.format_loc(loc), "quote": quote, "speaker": req.speaker, "nature": req.nature, "num": num})
     return Passed(ClaimKind.FACT, fields, meta, user_text=user_text)
+
+
+_GIVEN = ("unit", "scale", "currency", "basis", "period", "restated")
+
+
+def _num_attrs(ws: Workspace, loc: ids.Loc, raw: str, value: str, expected: Any) -> dict[str, Any] | Failed:
+    """수치 사실의 속성. 요청이 준 속성은 `src` 위치에 그 표기가 있어야 받고, 주지 않은 속성은 규칙으로 찾는다."""
+    found = quantity.find_attrs(ws, loc)
+    vals = dict(found.values)
+    src = dict(found.src)
+    if expected is not None:
+        given = expected.model_fields_set & set(_GIVEN)
+        esrc = expected.src or {}
+        for k in given:
+            vals[k] = getattr(expected, k)
+            if k != "scale":
+                src[k] = esrc.get(k)
+        if "unit" in given and "scale" not in given:
+            vals["scale"] = UNKNOWN if vals["unit"] == UNKNOWN else vals["scale"]
+    if vals.get("restated") is None:
+        vals["restated"] = "not_marked"
+    candidate = {"value": value, **vals, "src": src}
+    if expected is not None and expected.model_fields_set & set(_GIVEN):
+        bad = quantity.check_num(ws, loc, candidate)
+        if bad is not None:
+            return Failed(RejectReason(bad[0]), bad[1])
+    try:
+        return Num(raw=raw, value=value, unit=vals["unit"], scale=vals["scale"], currency=vals["currency"],
+                   basis=vals["basis"], period=vals["period"], restated=vals["restated"],
+                   src=NumSrc(**src)).model_dump(mode="json")
+    except ValueError as e:
+        return Failed(RejectReason.VALUE_MISMATCH, f"수치 속성의 모양이 틀렸다: {str(e).splitlines()[0]}")
+
+
+# ---------------------------------------------------------------- 계산
+
+
+def _calc(req: Any, refs: Refs) -> Passed | Failed:
+    view = refs.view
+    names = dict(req.inputs)
+    if not names:
+        return Failed(RejectReason.REQUIRED_EMPTY, "inputs가 비었다")
+    ref_ids = list(names.values()) + ([req.test.threshold] if req.test else [])
+    bad = _refs_present(ref_ids, view, "계산의 입력")
+    if bad:
+        return bad
+    bad = _refs_current(ref_ids, view, "계산의 입력")
+    if bad:
+        return bad
+    try:
+        tree = calc_mod.parse(req.expr, names.keys())
+        for name, cid in names.items():
+            if not quantity.usable(view.get(cid)):
+                return Failed(RejectReason.ATTR_UNKNOWN, f"{name}({cid})는 속성에 unknown이 없는 수치 주장이 아니다")
+        out = calc_mod.evaluate(tree, {n: view.get(c) for n, c in names.items()})
+        test = None
+        if req.test is not None:
+            test = calc_mod.apply_test(out, req.test.op, view.get(req.test.threshold))
+    except calc_mod.CalcError as e:
+        return Failed(RejectReason(e.reason), e.detail)
+    if req.as_size and out.result["unit"] not in ("배", "%"):
+        return Failed(RejectReason.NOT_ALIGNED, f"크기 재기의 결과는 배나 %다. 결과 단위는 {out.result['unit']}다")
+    if req.expect_value is not None and jsonl.to_decimal(req.expect_value) != jsonl.to_decimal(out.result["value"]):
+        return Failed(RejectReason.RECOMPUTE_MISMATCH,
+                      f"다시 계산한 값은 {out.result['value']}다. 적힌 값은 {req.expect_value}다")
+    fields = _common(req)
+    if fields["subject"] is None:
+        subs = {view.get(c).get("subject") for c in names.values()}
+        if len(subs) == 1:
+            fields["subject"] = subs.pop()
+    if fields["period"] is None:
+        fields["period"] = out.result["period"]
+    fields.update({"expr": req.expr, "inputs": names, "result": out.result, "test": test, "aligned": True})
+    return Passed(ClaimKind.CALC, fields)
 
 
 # ---------------------------------------------------------------- 사용자 전제
@@ -389,6 +479,86 @@ def _proposal(req: Any, refs: Refs) -> Passed | Failed:
     return Passed(ClaimKind.PROPOSAL, fields)
 
 
+# ---------------------------------------------------------------- 대응과 부재(T10)
+
+
+def _match(ws: Workspace, req: Any, refs: Refs) -> Passed | Failed:
+    from . import match as match_mod
+    view = refs.view
+    cands = [r.claim_id for r in req.rejected_candidates]
+    ids_ = [req.left, req.right, *cands]
+    bad = _refs_present(ids_, view, "대응")
+    if bad:
+        return bad
+    bad = _refs_current(ids_, view, "대응")
+    if bad:
+        return bad
+    for cid in ids_:
+        if view.get(cid).get("kind") != ClaimKind.FACT:
+            return Failed(RejectReason.REF_MISSING, f"대응의 {cid}는 사실이 아니다")
+    if len(set(ids_)) != len(ids_) or len(cands) > match_mod.MAX_CANDIDATES:
+        return Failed(RejectReason.REQUIRED_EMPTY, "왼쪽, 오른쪽, 후보가 겹치거나 후보가 6개를 넘는다")
+    out = match_mod.recompute(ws, view, req.left, req.right, [c.model_dump(mode="json") for c in req.criteria],
+                              [r.model_dump(mode="json") for r in req.rejected_candidates])
+    if isinstance(out, str):
+        return Failed(RejectReason.AMBIGUOUS_MATCH, out)
+    crits, decision, others = out
+    given = {c.name.value if hasattr(c.name, "value") else c.name: c.result for c in req.criteria}
+    for c in crits:
+        if c["name"] in given and str(given[c["name"]]) != c["result"]:
+            return Failed(RejectReason.RECOMPUTE_MISMATCH,
+                          f"{c['name']}을 다시 계산하면 {c['result']}다. 요청은 {given[c['name']]}다")
+    fields = _common(req)
+    lc = view.get(req.left)
+    for k in ("subject", "item", "period"):
+        if fields[k] is None:
+            fields[k] = lc.get(k)
+    fields.update({"left": req.left, "right": req.right, "decision": decision, "criteria": crits,
+                   "rejected_candidates": others})
+    return Passed(ClaimKind.MATCH, fields)
+
+
+def _absence(ws: Workspace, req: Any, refs: Refs, ctx: Ctx, recheck: bool) -> Passed | Failed:
+    from ..search import catalog
+    if not req.calls:
+        return Failed(RejectReason.REQUIRED_EMPTY, "calls가 비었다")
+    for k in req.calls:
+        if k not in refs.calls:
+            return Failed(RejectReason.REF_MISSING, f"calls의 {k}가 호출 기록에 없다")
+    node_id = ctx.node_id or next((refs.calls[k].get("node_id") for k in req.calls if refs.calls[k].get("node_id")), None)
+    if node_id is None:
+        return Failed(RejectReason.REQUIRED_EMPTY, "부재는 마디에 붙는다")
+    if any(refs.calls[k].get("node_id") != node_id for k in req.calls):
+        return Failed(RejectReason.REF_MISSING, "calls는 그 마디의 호출이어야 한다")
+    basis = list(req.structural_basis or [])
+    if req.type == "not_separable":
+        if not basis:
+            return Failed(RejectReason.REQUIRED_EMPTY, "not_separable에는 구조 근거(structural_basis)가 있어야 한다")
+        bad = _refs_present(basis, refs.view, "structural_basis") or _refs_current(basis, refs.view, "structural_basis")
+        if bad:
+            return bad
+        info = absence.node_info(ws, node_id)
+        for cid in basis:
+            c = refs.view.get(cid)
+            if c.get("kind") != ClaimKind.FACT:
+                return Failed(RejectReason.REF_MISSING, f"structural_basis의 {cid}는 사실이 아니다")
+            doc = str(c.get("loc") or "").split("#")[0]
+            if info["sources"] and doc.split("-", 1)[0] not in info["sources"]:
+                return Failed(RejectReason.REF_MISSING, f"structural_basis의 {cid}는 마디 범위 밖의 문서다")
+    elif basis:
+        return Failed(RejectReason.REQUIRED_EMPTY, "not_found에는 구조 근거를 적지 않는다")
+    records = [refs.calls[k] for k in req.calls]
+    missing = absence.check(ws, node_id, records)
+    if missing:
+        return Failed(RejectReason.MIN_SEARCH_UNMET, "; ".join(missing))
+    fields = _common(req)
+    fields.update({"type": req.type, "calls": list(req.calls), "structural_basis": basis or None,
+                   "scope_text": absence.scope_text(ws, req.calls, all_calls=records)})
+    if not recheck:
+        fields["corpus_rev"] = catalog.corpus_rev(ws)
+    return Passed(ClaimKind.ABSENCE, fields)
+
+
 # ---------------------------------------------------------------- 다시 확인
 
 
@@ -404,16 +574,33 @@ _REQUEST_FIELDS = {
 def request_from_claim(claim: dict[str, Any]) -> dict[str, Any]:
     """저장된 줄을 같은 요청으로 되돌린다. 인용과 수는 기대값으로 넣어 원문과 다시 견주게 한다."""
     kind = ClaimKind(claim["kind"])
-    if kind in (ClaimKind.MATCH, ClaimKind.CALC, ClaimKind.ABSENCE):
-        raise NotImplementedError(f"{kind} 주장의 확인은 아직 없다")
+    if kind == ClaimKind.MATCH:
+        return {"kind": "match", "subject": claim.get("subject"), "item": claim.get("item"),
+                "period": claim.get("period"), "supersedes": claim.get("supersedes"), "left": claim["left"],
+                "right": claim["right"], "criteria": claim.get("criteria") or [],
+                "rejected_candidates": [{"claim_id": r["claim_id"], "failed": r.get("failed") or []}
+                                        for r in claim.get("rejected_candidates") or []]}
+    if kind == ClaimKind.ABSENCE:
+        return {"kind": "absence", "subject": claim.get("subject"), "item": claim.get("item"),
+                "period": claim.get("period"), "supersedes": claim.get("supersedes"), "type": claim["type"],
+                "calls": claim.get("calls") or [], "structural_basis": claim.get("structural_basis")}
     req: dict[str, Any] = {"kind": kind.value, "subject": claim.get("subject"), "supersedes": claim.get("supersedes")}
+    if kind == ClaimKind.CALC:
+        t = claim.get("test")
+        req.update({"item": claim.get("item"), "period": claim.get("period"), "expr": claim.get("expr"),
+                    "inputs": claim.get("inputs") or {},
+                    "test": {"op": t["op"], "threshold": t["threshold"]} if t else None,
+                    "expect_value": (claim.get("result") or {}).get("value")})
+        return req
     for name in _REQUEST_FIELDS[kind]:
         req[name] = claim.get(name)
     if kind == ClaimKind.FACT:
         req["item"] = claim.get("item")
         req["period"] = claim.get("period")
         if claim.get("num"):
-            req["num"] = {"raw": claim["num"].get("raw"), "value": claim["num"].get("value")}
+            n = claim["num"]
+            req["num"] = {k: n.get(k) for k in ("raw", "value", *_GIVEN)}
+            req["num"]["src"] = n.get("src") or {}
     elif kind == ClaimKind.PREMISE:
         req["item"] = claim.get("item")
         req["period"] = claim.get("period")

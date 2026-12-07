@@ -105,6 +105,8 @@ def _node_row(n: Node, tree: store.Tree, claim_counts: dict[str, int], watched: 
         "watched": priority.is_watched(n, watched), "target": n.target.model_dump(mode="json"),
         "scope": n.scope.model_dump(mode="json"), "stamped_from": n.stamped_from, "stamp_slot": n.stamp_slot,
         "children": len(tree.children(n.node_id)),
+        "round": int(getattr(n, "round", 0) or 0), "exposure": (n.bound or {}).get("exposure"),
+        "signals": list((n.bound or {}).get("signals") or []),
     }
 
 
@@ -178,6 +180,45 @@ def add(
             r = expand.stamp(ws, node.node_id, [template], label)
             out.update(node=r.set_node.to_record(), stamped=[n.to_record() for n in r.created], trimmed=r.trimmed)
         return out
+
+
+def find_cut(ws: Workspace, cut_id: str) -> dict[str, Any]:
+    """실행 기록의 `cut` 사건 하나(`<run_id>:cut<4자리>`)."""
+    from .. import runlog
+    for rid in runlog.run_ids(ws):
+        for c in runlog.events(ws, rid, "cut"):
+            if c.get("cut_id") == cut_id:
+                return c
+    raise ValueError(f"없는 cut이다: {cut_id}")
+
+
+def add_cut(ws: Workspace, cut_id: str) -> dict[str, Any]:
+    """보류된 확장 후보(`cut`)를 살린다(`tele agenda add --cut`). 잘렸을 때 만들려던 질문으로 마디를 만들고, 그 마디에는
+    크기 규칙과 신호 규칙을 적용하지 않는다(`bound.override`: `user_cut`). 전파 1회와 횟수 상한은 그대로다.
+    표시는 잘린 후보의 표시와 지금 모드의 표시를 합친다."""
+    from .session import _user_op
+    c = find_cut(ws, cut_id)
+    prop = c.get("proposed") if isinstance(c.get("proposed"), dict) else {}
+    question = (prop.get("question") or "").strip()
+    if not question:
+        raise ValueError(f"{cut_id}에는 만들려던 질문이 없어 살릴 수 없다")
+    kind = NodeKind(prop.get("kind") or NodeKind.LOCATE.value).value
+    parent = c.get("node_id")
+    tgt = {"entities": [prop["target"]]} if isinstance(prop.get("target"), str) else {}
+    label = labels.merge([c.get("label") or labels.INTERNAL, _input_label(ws)])
+    with store.agenda_lock(ws):
+        tree = store.load(ws)
+        if parent is not None and parent not in tree:
+            parent = None
+        store.check_add(tree, ws.settings.limits, parent, nodes=1)
+        trigger = {"type": "question", "text": question, "doc_id": None} if parent is None else None
+        node = store.add_node(ws, parent=parent, kind=kind, question=question, target=tgt, origin="user",
+                              label=label, approved=True, trigger=trigger)
+        node = store.update(ws, node.node_id, bound={**(node.bound or {}), "override": "user_cut", "cut": cut_id})
+        reopened = close.reopen_ancestors(ws, node.node_id)
+    _user_op(ws, "agenda_add", {"cut": cut_id, "node": node.node_id})
+    return {"node": node.to_record(), "stamped": [], "trimmed": 0, "reopened": [n.node_id for n in reopened],
+            "cut": cut_id}
 
 
 def edit(ws: Workspace, node_id: str, *, question: str | None = None, kind: str | None = None,
@@ -452,3 +493,128 @@ def watch(ws: Workspace, target: str, *, off: bool = False) -> dict[str, Any]:
 
 
 __all__ = ["add", "drop", "edit", "hold", "move", "reopen", "scope", "show", "watch"]
+
+
+# ---------------------------------------------------------------- T09: tele bound
+
+
+BOUND_KEYS = ("pm_ratio", "ct_ratio", "flag_factor", "event_ratio")
+
+
+def _bound_root(ws: Workspace) -> Node | None:
+    """가장 최근 실행의 뿌리. 실행이 없으면 맨 앞 뿌리."""
+    from .. import runlog
+    tree = store.load(ws)
+    for rid in reversed(runlog.run_ids(ws)):
+        st = runlog.events(ws, rid, "run_start")
+        if st and st[0].get("root") in tree:
+            return tree.get(st[0]["root"])
+    roots = list(tree.roots())
+    return roots[0] if roots else None
+
+
+def _save_bounds(ws: Workspace, op: str, args: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    from .session import _user_op
+    s = ws.settings
+    b = s.bounds.model_copy(update=changes)
+    ws.save_settings(s.model_copy(update={"bounds": type(s.bounds)(**b.model_dump())}))
+    _user_op(ws, op, args)
+    return bound_show(ws)
+
+
+def bound_show(ws: Workspace) -> dict[str, Any]:
+    """기준선(판단 주체, 기준치, M·PM·CT, 상태, 출처 등급)과 건너뛴 계정. 기록하지 않는다."""
+    from ..loop import baseline as bl_mod
+    bl = bl_mod.baseline(ws, _bound_root(ws))
+    out = bl.event()
+    out["skipped"] = list(bl.skipped)
+    out["settings"] = ws.settings.bounds.model_dump(mode="json")
+    return out
+
+
+def bound_entity(ws: Workspace, ref: str) -> dict[str, Any]:
+    """판단 주체를 정한다(`[bounds].decision_entity`). 개체 번호나 이름."""
+    ref = (ref or "").strip()
+    if not ref:
+        raise ValueError("판단 주체가 비었다")
+    if not ENTITY_ID_RE.fullmatch(ref):
+        eid = resolve.resolve(ws, ref)
+        if eid is None:
+            raise ValueError(f"그 이름의 개체가 없다: {ref}")
+        ref = eid if isinstance(eid, str) else eid["entity_id"]
+    elif notes_store.get_entity(ws, ref) is None:
+        raise ValueError(f"없는 개체다: {ref}")
+    return _save_bounds(ws, "bound_entity", {"entity": ref}, decision_entity=ref)
+
+
+def bound_base(ws: Workspace, claim_id: str) -> dict[str, Any]:
+    """기준치 주장을 정한다(`[bounds].base_claim`). 현재 판의 수치 주장이어야 한다."""
+    from ..ledger import quantity
+    view = ledger_store.view(ws)
+    c = view.get(claim_id)
+    if c is None or not view.is_current(claim_id):
+        raise ValueError(f"현재 판의 주장이 아니다: {claim_id}")
+    if not quantity.usable(c):
+        raise ValueError(f"속성에 unknown이 없는 수치 주장이어야 한다: {claim_id}")
+    return _save_bounds(ws, "bound_base", {"claim": claim_id}, base_claim=claim_id)
+
+
+def _parse_assign(assignments: dict[str, str], cur: Any) -> dict[str, Any]:
+    from decimal import Decimal, InvalidOperation
+    changes: dict[str, Any] = {}
+    for k, v in assignments.items():
+        try:
+            if Decimal(v) < 0:
+                raise ValueError(f"음수는 받지 않는다: {k}={v}")
+        except InvalidOperation:
+            raise ValueError(f"수가 아니다: {k}={v}") from None
+        if k.startswith("pct."):
+            changes["pct"] = {**(changes.get("pct") or dict(cur.pct)), k[4:]: v}
+        elif k in BOUND_KEYS:
+            changes[k] = v
+        else:
+            raise ValueError(f"바꿀 수 없는 키: {k}(pct.<계정>, {', '.join(BOUND_KEYS)})")
+    return changes
+
+
+def bound_set(ws: Workspace, assignments: dict[str, str]) -> dict[str, Any]:
+    """문턱 설정을 고친다. `tele.toml`만 고치고 `user_op`을 남긴다. `bound` 사건은 다음 걸음 경계에서 쓴다."""
+    if not assignments:
+        raise ValueError("바꿀 값이 없다(키=값)")
+    changes = _parse_assign(assignments, ws.settings.bounds)
+    return _save_bounds(ws, "bound_set", dict(assignments), **changes)
+
+
+def bound_off(ws: Workspace, node_id: str | None = None) -> dict[str, Any]:
+    """크기 규칙만 끈다. `--node`면 `tele.toml`을 고치지 않고 그 마디에 `bound_override`(`user_off`)를 적는다."""
+    if node_id is None:
+        return _save_bounds(ws, "bound_off", {}, enabled=False)
+    from .session import _user_op
+    n = store.get(ws, node_id)
+    if n is None:
+        raise ValueError(f"없는 마디다: {node_id}")
+    store.update(ws, node_id, bound={**(n.bound or {}), "override": "user_off"})
+    _user_op(ws, "bound_off", {"node": node_id})
+    return {"node_id": node_id, "override": "user_off"}
+
+
+def bound_whatif(ws: Workspace, assignments: dict[str, str]) -> dict[str, Any]:
+    """기록하지 않고 바꾼 문턱과 다시 판정될 마디 수를 보인다. 파일은 바이트 단위로 그대로다."""
+    from ..loop import baseline as bl_mod
+    root = _bound_root(ws)
+    changes = _parse_assign(assignments, ws.settings.bounds)
+    flat = {k: v for k, v in changes.items() if k != "pct"}
+    for k, v in (changes.get("pct") or {}).items():
+        flat[f"pct.{k}"] = v
+    before = bl_mod.baseline(ws, root)
+    after_ev = bl_mod.whatif(ws, root, flat)
+    affected = 0
+    if before.status == "set" and after_ev.get("CT") is not None:
+        from decimal import Decimal
+        new_ct = Decimal(after_ev["CT"])
+        for n in store.load(ws).nodes.values():
+            e = (n.bound or {}).get("exposure")
+            if n.status == Status.LIMIT and n.status_reason == "below_trivial" and e not in (None, "unknown") \
+                    and Decimal(e) >= new_ct:
+                affected += 1
+    return {"before": before.event(), "after": after_ev, "would_reopen": affected}

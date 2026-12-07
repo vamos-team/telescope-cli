@@ -101,3 +101,15 @@ def test_repeat_of_executed_choice(env) -> None:
                                                                      alias="api-a", external=True)}))
     assert res.outcome == "failed" and res.fail_reason == "repeat"
     assert blank
+
+
+def test_success_note_is_not_shown_as_rejection(env) -> None:
+    """사유 없는 행동 요약은 `직전 행동`으로, 사유가 있는 거부만 `직전 거부`로 넣는다."""
+    from telescope_cli.actions.registry import Note
+    n = node(env, "A사의 매출은 얼마인가", target={"entities": [env.ent_a]})
+    opts = policy.options(env.ws, n, "ask")
+    ok = choose.build(env.ws, n, opts, last_note=Note("구역 읽기: 조각 1개, 남은 조각 0개", "public"))
+    text = "\n".join(i.text for i in ok.items)
+    assert "직전 행동: 구역 읽기" in text and "직전 거부" not in text
+    bad = choose.build(env.ws, n, opts, last_note=Note("read: 이미 실행한 선택이다", "public", "repeat"))
+    assert "직전 거부: read" in "\n".join(i.text for i in bad.items)

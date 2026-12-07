@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 지어낸 자료. 실제 회사와 수치가 아니다. -->
+<DOCUMENT>
+  <TITLE>B사 사업 개요</TITLE>
+  <SECTION>
+    <TITLE>주요 거래</TITLE>
+    <P>B사는 C사에 소재를 공급한다. C사 매출 비중은 0.5%이다.</P>
+  </SECTION>
+</DOCUMENT>

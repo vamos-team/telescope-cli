@@ -55,12 +55,12 @@ def test_fetch_requires_label_and_date() -> None:
     with pytest.raises(ConnectorError):
         _fetch(label="public")
     with pytest.raises(ConnectorError):
-        _fetch(label="public", published_date="2026-11-28", fmt="pdf")
+        _fetch(label="public", published_date="2026-11-28", fmt="docx")
 
 
 def test_fetch_rejects_other_extensions(tmp_path: Path) -> None:
-    p = tmp_path / "x.pdf"
-    p.write_bytes(b"%PDF-1.4")
+    p = tmp_path / "x.docx"
+    p.write_bytes(b"PK\x03\x04 binary")
     c = LocalConnector()
     cand = dataclasses.replace(c.accepts(str(p)), params={"label": "public", "published_date": "2026-11-28"})
     with pytest.raises(ConnectorError):

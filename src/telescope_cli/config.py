@@ -158,3 +158,57 @@ def read_key(env_name: str) -> str | None:
         return None
     value = os.environ.get(env_name)
     return value or None
+
+
+# ---------------------------------------------------------------- 자료 경로(T14)
+
+#: 프롬프트 묶음에 있어야 하는 파일. 01의 걸음 종류 13개다. `llm.gate.STEP_TYPES`와 같아야 한다(테스트가 본다).
+PROMPT_FILES = (
+    "interpret", "plan", "choose", "extract", "pick_cells", "read_attrs", "resolve",
+    "match", "calc", "estimate", "propose", "relate", "synthesize",
+)
+
+
+def data_dir() -> Path:
+    """설치한 패키지면 `telescope_cli/_data`, 소스에서 돌리면 레포 루트다.
+
+    프롬프트 묶음(`prompts/`)과 예시 지식 묶음(`packs/`)을 읽는 코드는 이 함수만 거친다.
+    """
+    pkg = Path(__file__).resolve().parent
+    bundled = pkg / "_data"
+    if bundled.is_dir():
+        return bundled
+    return pkg.parents[1]
+
+
+def prompts_root() -> Path:
+    return data_dir() / "prompts"
+
+
+def bundled_packs_dir() -> Path:
+    return data_dir() / "packs"
+
+
+def prompt_bundle_dir(prompts: str, root: Path | None = None) -> Path:
+    """별칭의 `prompts` 값을 폴더로 푼다. 절대 경로면 그대로, 이름이면 `<root>/<이름>/`이다."""
+    p = Path(prompts).expanduser()
+    if p.is_absolute():
+        return p
+    return (root or prompts_root()) / prompts
+
+
+def check_prompt_bundle(path: Path) -> None:
+    """걸음 종류 13개의 프롬프트 파일이 모두 있는지 본다. 빠지면 빠진 파일 이름과 함께 설정 오류다."""
+    missing = [f"{t}.md" for t in PROMPT_FILES if not (path / f"{t}.md").is_file()]
+    if missing:
+        raise ConfigError(f"프롬프트 묶음 {path}에 파일이 빠졌다: {', '.join(missing)}")
+
+
+def check_prompts(config: Config, aliases: list[str] | tuple[str, ...], root: Path | None = None) -> None:
+    """실행 전에 쓸 별칭들의 프롬프트 묶음을 모두 확인한다. 등록되지 않은 별칭은 `config.model`이 거른다."""
+    seen: set[Path] = set()
+    for alias in aliases:
+        bundle = prompt_bundle_dir(config.model(alias).prompts, root)
+        if bundle not in seen:
+            seen.add(bundle)
+            check_prompt_bundle(bundle)

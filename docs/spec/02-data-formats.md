@@ -68,7 +68,7 @@ investigate = "api-a"
 extract = "local-a"
 synthesize = "api-a"
 
-[limits]
+[limits]                      # 마지막 안전장치. 멈춤의 뜻은 [bounds], [sufficiency], [saturation]이 정한다
 max_model_calls = 200         # 실행당 모델 호출 수(재시도 포함)
 max_fetch = 30                # 실행당 수집 건수
 max_cost = 0.0                # 실행당 비용. 0이면 보지 않는다
@@ -78,13 +78,46 @@ max_nodes = 60                # 아젠다 전체의 마디 수
 node_steps = 12               # 마디 하나의 마디 주기 수
 max_chunks_per_read = 4       # read 한 번이 읽는 조각 수
 max_questions = 5             # 실행당 ask_user 질문 수
-idle_node = 3                 # 마디에서 새 주장 없는 걸음의 연속 상한
-idle_run = 10                 # 실행 전체에서 새 주장 없는 걸음의 연속 상한
+idle_node = 3                 # 마디에서 새 정보 열쇠 없는 걸음의 연속 상한
+idle_run = 10                 # 실행 전체에서 새 정보 열쇠 없는 걸음의 연속 상한
 step_failures = 3             # 마디에서 걸음 실패의 연속 상한
 
 [absence]                     # 부재 주장의 최소 탐색 조건
 min_queries = 2               # 서로 다른 검색어 수
 min_read_hits = 3             # 결과가 있던 탐색마다 읽어야 하는 상위 구역 수
+
+[bounds]                      # 멈춤 기준(01의 "멈춤 기준과 경계"). 없으면 아래 기본값. enabled = false면 크기 규칙을 모두 끈다
+enabled = true
+decision_entity = ""          # 판단 주체의 개체 번호. 비면 뿌리 대상(개체 하나, company). tele bound entity가 고친다
+base_claim = ""               # 기준치 주장 번호. 비면 base_order 순서로 고른다. tele bound base가 고친다
+base_order = ["pretax_income", "revenue", "equity", "assets"]
+pct = {pretax_income = "0.05", revenue = "0.01", equity = "0.01", assets = "0.01"}
+pm_ratio = "0.75"             # PM = pm_ratio × M
+ct_ratio = "0.05"             # CT = ct_ratio × M
+flag_factor = "0.5"           # 약화 표시 1개일 때 PM과 CT에 곱한다
+event_ratio = "0.10"          # 중요 사건의 비율
+measure_steps = 3             # 노출을 모를 때 측정 선택지를 앞에 두는 주기 수
+pass1_steps = 4               # 1단계의 마디당 주기 수
+pass1_share = "0.3"           # 1단계가 쓸 조사 예산의 몫
+budget_floor = "0.25"         # 가지별 예산 몫의 바닥(가지 수로 나눈다)
+branch_growth = "0.5"         # 확정 뒤 더할 수 있는 가지 수의 비율
+max_rounds = 2                # 노출을 모를 때 열 수 있는 라운드
+round_theta = "0.05"          # 다음 라운드를 여는 노출 비율
+max_unknown_hops = 1          # 경로의 미측정 홉 상한
+cum_share = "0.8"             # 너비 자르기의 누적 비중
+forward_quarters = 8          # 앞쪽 시계(as_of에서 분기 수)
+
+[sufficiency]
+independent_sources = 2       # 독립 확인에 필요한 서로 다른 문서 수
+strong_single = "audited"     # 강한 단독 증거가 되는 assurance 값
+
+[saturation]                  # 비율 판정. 기본은 꺼져 있고 열쇠 기준 idle만 쓴다
+ratio = false
+min_base = 20
+base_steps = 4
+run_length = 3
+new_info = "0.05"
+deprioritize = false          # 한계 수익 미루기
 ```
 
 - `permission`: `ask`는 워크스페이스 안의 검색과 읽기만 묻지 않고 한다. `collect`는 한도 안의 외부 검색과 자료 받기를 더한다. `auto`는 아젠다 가지 추가를 더한다.
@@ -92,7 +125,10 @@ min_read_hits = 3             # 결과가 있던 탐색마다 읽어야 하는 �
 - 맞지 않는 짝은 읽을 때 실패한다: `allow_external = false`인데 `mode = "external"`, `mode = "local"`인데 `internal_model`이 없거나 그 별칭이 외부 전송.
 - `tele new`는 `--mode`로 받거나 묻고, 기본값은 `external`이다.
 - 파일에 `mode`가 없으면 `allow_external = false`일 때 `local`, 아니면 `external`로 읽는다.
-- `[limits]`와 `[absence]`의 숫자는 임의로 정한 기본값이다.
+- `[limits]`와 `[absence]`의 숫자는 임의로 정한 기본값이다. `[limits]`는 예산이 아니라 마지막 안전장치다. 멈춤 기준의 규칙이 모두 꺼져도 이 숫자만으로 실행이 끝난다.
+- `[bounds]`, `[sufficiency]`, `[saturation]`의 비율은 공통 규칙대로 십진수 문자열이다. 값마다의 출처 등급(규범의 예시, 실무 관찰, 설계값)은 03의 A30에 있고, `bound` 사건의 `sources`와 보고에 그대로 나온다. `tele bound set`이 이 절을 고친다.
+- `decision_entity`와 `base_claim`은 실재하는 개체와 현재 판 수치 주장이어야 한다. 아니면 읽을 때 무시하고 `bound.status = unresolved`로 둔다.
+- 판단 주체와 기준치의 출처는 이 절 하나다. `tele bound entity`, `base`, `set`, `off`는 이 절을 고치고, 실행 기록의 `bound` 사건은 이 값으로 정한 결과를 남긴다(01의 "중요성 기준선"). `tele bound off --node`만 이 절을 고치지 않고 `bound_override`를 적는다.
 
 ### 사용자 설정 (`~/.config/telescope-cli/config.toml`, 환경 변수 `TELE_CONFIG`로 경로 변경)
 
@@ -137,6 +173,7 @@ api_key_env = "TELE_DART_KEY"
 | 개체, 관계 | `e000001`, `x000001` | |
 | 승인 대기 | `p000001` | |
 | 실행, 걸음 | `r-0001`, `r-0001:0017` | |
+| 경계 자르기(`cut` 사건) | `<run_id>:cut<4자리>`. 실행 안에서 순서대로 | `r-0001:cut0003` |
 | 보고 | `rp0001` | |
 
 ### 위치 문자열
@@ -284,6 +321,8 @@ api_key_env = "TELE_DART_KEY"
  "scope": {"sources": [], "period_from": null, "period_to": null},
  "size": null, "order": 2, "depth": 1, "label": "internal",
  "counters": {"steps": 4, "idle": 0, "failures": 0},
+ "round": 0, "bound": {"exposure": "1234", "exposure_claim": "c000012", "bound_value": null,
+                       "signals": ["size"], "flags": [], "pass": 2, "exempt": false, "label": "public"},
  "trigger": null, "run_id": "r-0001", "at": "…"}
 ```
 
@@ -292,15 +331,17 @@ api_key_env = "TELE_DART_KEY"
 | `kind` | `locate`(위치 찾기), `value`(값 구하기), `match`(대응 찾기), `criterion`(기준 적용), `compare`(비교), `estimate`(추정), `options`(선택지) |
 | `target` | 개체 하나면 `entities`에 하나. 집합이면 `set`에 `{"name": …, "members": [개체…]}` |
 | `status` | `open`(열림), `answered`(답함), `not_found`(이 범위에서 찾지 못함), `hold`(보류), `limit`(한도 도달) |
-| `status_reason` | `answered`: `claims`. `not_found`: `absence`. `hold`: `user_hold`, `user_drop`, `pending`, `ask_user`, `needs_info`(추가 정보 필요. 자식이 모두 보류나 한도라 근거가 없다. 코드만 매긴다). `limit`: `node_steps`, `no_new_claims`, `step_failures`, `no_options`, `blocked_label`. 실행 한도로 멈췄을 때 열려 있던 마디는 `open`으로 남는다 |
+| `status_reason` | `answered`: `claims`. `not_found`: `absence`. `hold`: `user_hold`, `user_drop`, `pending`, `ask_user`, `needs_info`(추가 정보 필요. 자식이 모두 보류나 한도라 근거가 없다. 코드만 매긴다). `limit`: `node_steps`, `no_new_claims`, `step_failures`, `no_options`, `blocked_label`, 그리고 멈춤 기준의 `saturated`, `below_trivial`, `faded_out`, `ratio_unknown`, `unmeasured`, `no_signal`, `budget_share`, `material_unresolved`(01의 "멈춤 조건"). 실행 한도로 멈췄을 때 열려 있던 마디는 `open`으로 남는다 |
 | `closed_by` | 마디를 닫은 주장의 번호 |
 | `stamped_from`, `stamp_slot` | 집합 마디가 찍어 낸 하위 마디면 그 집합 마디의 번호와 틀의 순번(1부터). 비교 표의 열은 `stamp_slot`이다 |
 | `templates` | 집합 마디만 가진다. 대상 자리(`{대상}`)를 둔 질문 틀의 목록 `[{"kind": …, "question": …}]`. 최대 `max_children`개 |
-| `origin`, `basis_claims`, `approved` | 만든 쪽(`user`, `model`, `pack`), 가지 제안의 근거 주장(전제의 근거를 찾는 마디면 그 전제), 승인 여부. 승인 전의 마디는 조사하지 않는다 |
+| `origin`, `basis_claims`, `approved` | 만든 쪽(`user`, `model`, `pack`, `code`), 가지 제안의 근거 주장(전제의 근거를 찾는 마디면 그 전제, 불일치 해소 마디면 어긋난 두 사실), 승인 여부. 승인 전의 마디는 조사하지 않는다. `code`는 코드가 멈춤 기준으로 만든 마디(기준치 마디, 불일치 해소 마디)이고 권한 수준과 관계없이 `approved: true`로 만든다(00의 "권한 수준"의 예외). 기준치 마디의 부모는 뿌리, 해소 마디의 부모는 어긋난 두 사실 가운데 나중에 적힌 사실이 붙은 마디다. `code`인 마디는 부모의 닫힘 판정과 개체 전파 1회의 판정에 세지 않는다(01의 "뿌리 마디와 집합 마디"). 그 `label`은 질문 글에 들어간 판단 주체 개체와 `basis_claims`의 표시를 합친다 |
 | `scope` | 조사 범위. 비어 있으면 워크스페이스 전체다 |
 | `size` | 크기 재기 결과 `{"claim_id": …, "ratio": "0.12"}` 또는 `null` |
 | `label` | 질문 글과 근거 주장에서 물려받은 표시. 사용자가 쓴 질문 글의 표시는 입력한 때의 전송 모드가 정한다(`external`이면 `public`, `local`이면 `internal`). 모델이 만든 마디는 그 걸음 묶음의 표시도 합친다. 찍어 낸 마디는 질문 글에 대상 이름이 들어가므로 집합 마디, 틀, 그 대상 개체의 표시를 합친다. 자리에서 나온 마디(`origin: pack`)는 지식 묶음의 표시를 합친다. 부모, 조상, 대상 개체(`target`), 계기 문서의 표시는 합치지 않는다. 이들은 묶음에 따로 들어가 각자의 표시로 가려진다. 질문을 고치면 이전 표시와 새 글의 표시를 합친다 |
-| `counters` | 마디 주기 수, 새 주장 없는 연속 주기 수, 연속 걸음 실패 수 |
+| `counters` | 마디 주기 수, 새 정보 열쇠 없는 연속 주기 수, 연속 걸음 실패 수 |
+| `round` | 근거 주장을 거쳐 대상이 바뀐 횟수(정수). 뿌리, 기준치 마디, 계기 글에 이름이 나온 대상과 판단 주체는 0이고, 대상이 같으면 부모와 같으며, 근거 주장을 거쳐 대상이 바뀌면 부모 + 1이다. 규칙은 01의 "뿌리 마디와 집합 마디"의 표 하나다. 마디를 만들 때 코드가 적고 바꾸지 않는다. 이전 줄에 없으면 0으로 읽는다 |
+| `bound` | 멈춤 기준의 마디 측정값. `exposure`(관측 노출, 십진수 문자열 또는 `unknown`), `exposure_claim`(그 값을 준 사실), `bound_value`(구조 상한 또는 `null`), `signals`(확장 신호 목록), `flags`(약화 표시 `f1`~`f5`), `pass`(1 또는 2), `exempt`(합산·재설정으로 다시 열려 면제 중인가), `label`(측정값의 표시: 기준치, 판단 주체, `exposure_claim`의 표시를 합친 값. 마디의 `label`과 따로다). 코드가 계산해 새 줄로 쓴다. 없으면 `null`이다. 묶음에 넣을 때는 값을 넣지 않고 "측정됨/미측정"만 넣는다 |
 | `trigger` | 뿌리 마디만 가진다. `{"type": "question"\|"event"\|"entity"\|"document", "text": …, "doc_id": …}` |
 
 마디는 지우지 않는다. 지켜보기는 `marks.jsonl`에 적는다.
@@ -432,8 +473,9 @@ api_key_env = "TELE_DART_KEY"
 | `accepted`, `rejected` | 사용자 판단. `reason`에 이유(받아들일 때는 선택) | 추정, 제안, `not_separable`인 부재 |
 | `watch`, `unwatch` | 지켜보기 | 개체, 마디 |
 | `link` | 주장 사이의 연결. `relation`: `supports`, `contradicts`, `conflicts`, `changes`, `basis_differs`, `amends` | 주장(`link_to`에 상대 주장) |
+| `bound_override` | 사용자가 잘리거나 멈춘 가지를 살리거나(`tele agenda reopen`, `tele agenda add --cut`) 마디 하나의 크기 규칙을 끔(`tele bound off --node`). 그 마디에는 크기 규칙과 신호 규칙을 쓰지 않는다. 효력은 이 줄의 `at` 뒤로 그 마디의 `agenda.jsonl` 줄이 처음 `open`이 아닌 상태가 될 때까지다. `by`는 `user`, `reason`은 살린 `cut`의 `cut_id`, 마디의 이전 사유, 또는 `user_off` | 마디 |
 
-- 같은 대상의 같은 묶음(재검토, 판단, 지켜보기)에서는 마지막 줄이 현재다. `link`는 쌓인다.
+- 같은 대상의 같은 묶음(재검토, 판단, 지켜보기)에서는 마지막 줄이 현재다. `link`와 `bound_override`는 쌓인다.
 - `conflicts`는 같은 대상, 같은 항목, 같은 기간, 같은 기준일 때만 쓴다. 기간이 다르면 `changes`, 기준이 다르면 `basis_differs`, 정정 자료면 `amends`다. 충돌은 양쪽을 모두 보인다.
 
 ### rejected.jsonl
@@ -443,7 +485,7 @@ api_key_env = "TELE_DART_KEY"
  "detail": "s0012에는 u014까지 있다", "node_id": "a0004", "run_id": "r-0001", "step_id": "r-0001:0017", "model": "local-a", "prompt_hash": "3f9c1a", "at": "…"}
 ```
 
-`reason`: `bad_handle`, `loc_not_found`, `quote_mismatch`, `value_mismatch`, `not_fact_eligible`, `after_as_of`, `attr_unknown`, `not_aligned`, `recompute_mismatch`, `ref_missing`, `ref_not_current`, `required_empty`, `min_search_unmet`, `ambiguous_match`, `bad_expr`. 탈락한 것은 추정으로 낮추지 않는다.
+`reason`: `bad_handle`, `loc_not_found`, `quote_mismatch`, `value_mismatch`, `not_fact_eligible`, `after_as_of`, `attr_unknown`, `not_aligned`, `recompute_mismatch`, `ref_missing`, `ref_not_current`, `required_empty`, `min_search_unmet`, `ambiguous_match`, `bad_expr`, `out_of_horizon`(추정의 `target_time`이 `as_of + [bounds].forward_quarters`분기를 넘음. `ledger.verify`가 `tele.toml`로 직접 판정한다). 탈락한 것은 추정으로 낮추지 않는다.
 
 ## 도구 호출 기록 (log/calls.jsonl)
 
@@ -537,7 +579,21 @@ source_priority:                 # 주제별로 우선하는 출처 속성의 �
   plan: [author_role, published_date]
 relation_types: []               # 더할 관계 종류
 absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 있다
+bounds:                          # 멈춤 기준. 탐색을 넓히는 쪽으로만 바꿀 수 있다(아래 표)
+  ct_ratio: "0.03"
+  max_rounds: 3
+  vocab:                         # 기준치 계정 동의어를 더한다(bounds_vocab.yaml에 더해짐)
+    revenue: [영업수익]
 ```
+
+`bounds`의 파라미터별 허용 방향은 다음과 같다. 반대 방향의 값은 무시하고 경고를 낸다. 좁히는 변경은 사용자가 `tele bound set`으로만 한다.
+
+| 파라미터 | 묶음이 바꿀 수 있는 방향 |
+|---|---|
+| `pct`, `pm_ratio`, `ct_ratio`, `round_theta` | 낮춤 |
+| `max_rounds`, `max_unknown_hops`, `forward_quarters`, `independent_sources`, `measure_steps` | 높임 |
+| `vocab` | 동의어 더하기만. 묶음 동의어로 고른 기준치는 M이 묶음 없이 고른 M보다 작을 때만 쓴다. 묶음 없이 `unresolved`이면 후보로만 보이고 사용자가 `tele bound base`로 고른다(01의 "중요성 기준선") |
+| 그 밖의 `[bounds]`, `[saturation]` 값, `enabled`, `decision_entity`, `base_claim` | 바꾸지 못함 |
 
 - `label`은 필수이고 기본값이 없다. 없으면 읽을 때 실패한다(03의 U47). 자리의 `question`, `attrs`, `section_hints`는 이 표시를 가진 항목으로 묶음에 들어간다. 자리에서 나온 마디(`origin: pack`)와 `section_hints`가 든 검색어는 이 표시를 합친다. `internal`인 묶음의 자리는 가림 보기에서 뺀다.
 - `slots`는 `plan` 걸음의 입력과 빈자리의 기준으로 쓴다. `attrs`는 `relate` 걸음의 입력이다.
@@ -558,21 +614,32 @@ absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 �
 {"event": "user_op", "op": "premise", "args": {…}, "interpreted_from": null, "at": "…"}
 {"event": "approval", "req_id": "p000003", "decision": "approved", "at": "…"}
 {"event": "mode", "from": "external", "to": "local", "at": "…"}
-{"event": "revisit", "node_ids": ["a0007"], "trigger": "idle", "at": "…"}
-{"event": "run_end", "stop_reason": "all_closed", "counts": {"steps": 41, "steps_failed": 2, "claims": 23, "rejected": 5, "nodes_open": 0}, "cost": "0", "seconds": 0.0, "at": "…"}
+{"event": "revisit", "node_ids": ["a0007"], "trigger": "idle", "input_hash": "5be0c1aa", "exempt": false, "at": "…"}
+{"event": "bound", "decision_entity": "e000001", "base": "c000012", "base_item": "pretax_income", "base_value": "…", "pct": "0.05", "M": "…", "PM": "…", "CT": "…", "status": "set", "fallback": false, "sources": {"pct": "norm_example", "pm_ratio": "practice", "ct_ratio": "practice"}, "cause": "initial", "label": "public", "at": "…"}
+{"event": "cut", "cut_id": "r-0001:cut0003", "step_id": "r-0001:0033", "node_id": "a0004", "rule": "no_signal", "proposed": {"kind": "value", "question": "…", "target": "e000019"}, "basis": ["c000044"], "value": null, "threshold": null, "label": "public", "at": "…"}
+{"event": "budget", "shares": {"a0002": "40", "a0003": "25"}, "pool": "65", "label": "public", "at": "…"}
+{"event": "run_end", "stop_reason": "all_closed", "stop_kind": "answered", "bounds": {"residual": {"R": null, "undetermined_because": "no_baseline"}, "…": "…"}, "counts": {"steps": 41, "steps_failed": 2, "claims": 23, "rejected": 5, "nodes_open": 0}, "cost": "0", "seconds": 0.0, "at": "…"}
 ```
 
 | 필드 | 값 |
 |---|---|
 | `run_start.mode` | 실행을 시작할 때의 전송 모드 |
-| `revisit` 사건 | 루프가 다시 찾기로 연 마디(`node_ids`)와 계기(`trigger`: `idle`은 유휴 시간, `user`는 `tele run --revisit`). 실행 밖의 `tele agenda reopen`은 이 사건을 쓰지 않는다 |
+| `revisit` 사건 | 루프가 다시 찾기로 연 마디(`node_ids`)와 계기(`trigger`: `idle`은 유휴 시간, `user`는 `tele run --revisit`, `aggregate`는 합산 감시, `rebase`는 기준치 재설정). `input_hash`는 자동 다시 열기의 입력 해시(기준치 주장의 판, 직속 가지의 `S_def`, `corpus_rev`의 sha256 앞 8자리)이고 `user`면 `null`이다. 같은 마디를 같은 `input_hash`로 다시 연 줄이 어느 실행에든 있으면 자동으로 다시 열지 않는다. `exempt`는 `aggregate`·`rebase`로 열어 `below_trivial`·`faded_out` 판정에서 면제했는가. 실행 밖의 `tele agenda reopen`은 이 사건을 쓰지 않는다 |
+| `stage.reason` | 단계 전환의 이유. `investigate` 안에서 1단계가 끝나면 `from`과 `to`가 모두 `investigate`이고 `reason`이 `pass1_done`인 줄을 쓴다 |
+| `node` 사건의 멈춤 기준 필드 | `reason`에 `sufficient`(충분성으로 닫음), `deprioritized`(한계 수익 미루기), `fixed_point`(라운드 고정점, `round` 필드에 번호)를 더한다. 1단계가 끝날 때 `signals`(확장 신호 목록)를 적는다. 측정값(노출, R, 등급)을 적으면 기준치·판단 주체·근거 주장의 표시를 합친 `label`을 함께 적는다 |
+| `bound` 사건 | 중요성 기준선. 처음 정할 때, 기준치가 대체될 때, 사용자가 바꿀 때 한 줄씩 쓴다. `status`: `set`, `not_applicable`, `unresolved`, `off`. `base_item`: `base_order`의 이름. `fallback`: 자산 기준으로 내려왔는가. `sources`의 값: `norm_example`, `practice`, `regulation_unverified`, `default`, `user`, `pack`, `calibrated`(예약). `cause`: `initial`, `rebase`, `user`. `label`: 기준치 주장과 판단 주체 개체의 표시를 합친 값. M, PM, CT는 `tele verify`가 기준치와 설정으로 다시 계산해 맞춘다. 장부에 쓰지 않는다 |
+| `cut` 사건 | 만들지 않았거나 잘라 낸 가지. `cut_id`는 사건마다 하나이고(한 걸음이 여럿을 내도 다르다), 보류된 확장 후보와 경계 표, `bound_override`, `tele agenda add --cut`이 이 번호로 가리킨다. `step_id`는 그 `cut`을 낸 걸음이고, 걸음 밖의 코드 판정(1단계 끝, 기준치 재설정, 너비 자르기)이면 `null`이다. `rule`: `below_trivial`, `below_materiality`, `below_tolerance`, `faded_out`, `ratio_unknown`, `tail_share`, `already_propagated`, `no_signal`, `out_of_horizon`. `proposed`: 만들려던 마디(종류, 질문, 대상) 또는 `tail_share`면 `{"entity": …, "count": …, "share": …}`. `basis`: 근거 주장. `value`, `threshold`: 비교한 값과 문턱(없으면 `null`). `label`: 근거 주장, 만들려던 질문 글, 기준선의 표시를 합친 값. 마디가 아니라 사건이라 `max_nodes`를 세지 않는다. 보고의 경계 표와 보류된 확장 후보는 이 사건을 접어 만든다 |
+| `budget` 사건 | 1단계가 끝날 때 한 번 쓰는 가지별 예산 몫(모델 호출 수). `shares`는 직속 가지 번호 → 몫, `pool`은 조사 예산 잔량. 이미 쓴 양을 깎지 않는다 |
+| `step.options_cut` | `choose`의 줄만 가진다. `loop.bounds`가 뺀 선택지의 사유별 수(`sufficient`, `already_propagated`, `faded_out`, `no_signal`, `out_of_horizon`). 그 밖의 걸음은 `null` |
 | `mode` 사건 | 전송 모드가 바뀐 것. `from`, `to`, `at`. 실행 중에 바뀌면 루프가 다음 걸음 경계에서 쓴다. 실행 밖에서 바뀐 것은 다음 실행이 `run_start` 바로 뒤에 쓴다(이전 실행에 마지막으로 적힌 모드와 다를 때) |
 | `step.mode`, `step.masked`, `step.masked_count` | 그 호출 때의 전송 모드, 가림 보기로 불렀는가, 가리거나 뺀 항목의 수. `masked`가 `true`인 줄의 `label`은 `public`이고 `messages`에는 가림 카드만 남는다. `mode`는 그 주기를 시작할 때 읽은 모드다 |
 | `step.options_blocked` | `choose`의 줄만 가진다. 뒤따를 걸음이 표시 검사로 막혀 선택지 목록에서 뺀 수. 그 밖의 걸음은 `null` |
 | `step.outcome` | `ok`, `partial`(일부 항목만 받음), `failed`, `aborted` |
 | `step.fail_reason` | `empty`, `not_json`, `schema`, `bad_handle`, `out_of_list`, `bad_text`(자리표시 밖의 숫자나 근거 없는 이름, 입력 글에 없는 글자), `repeat`, `transport`, `blocked_label`, `external_not_allowed`, `over_budget` |
 | `action.skipped` | `null`, `repeat`, `permission`, `limit`, `precondition` |
-| `run_end.stop_reason` | `all_closed`, `limit_calls`, `limit_fetch`, `limit_cost`, `no_new_claims`, `waiting_user`, `user_stop` |
+| `run_end.stop_reason` | `all_closed`, `materiality_bounded`, `limit_calls`, `limit_fetch`, `limit_cost`, `no_new_claims`, `waiting_user`, `user_stop`. `no_new_claims`는 새 정보 열쇠가 없는 걸음이 이어진 것이다 |
+| `run_end.stop_kind` | `answered`, `bounded`, `frontier`, `budget`, `waiting`, `user`. 01의 "남은 영향과 멈춤의 종류" 표대로 코드가 정한다. 표의 마지막 행이 나머지를 모두 받으므로 늘 값이 있다 |
+| `run_end.bounds` | `loop.bounds`가 이 실행을 끝낼 때 계산한 보고의 `bounds` 블록(아래 "보고")과 같은 값. 남은 영향 R과 그 재료를 실행 단위로 남기고, `tele verify`가 다시 계산해 맞춘다 |
 | `user_op.interpreted_from` | 자연어로 한 조작이면 입력 글. 기록에만 남고 모델 호출의 묶음에 넣지 않는다 |
 
 외부로 나간 모델 호출은 `step.external`이 `true`인 줄로, 외부로 나간 검색어는 `calls.jsonl`의 `external`이 `true`인 줄로 남는다.
@@ -589,7 +656,31 @@ absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 �
                "doc_title": "분기보고서 (2026.09)", "published_date": "2026-11-14", "author_role": "party", "assurance": "reviewed",
                "freshness_checked": true}],
  "unanswered": ["a0007"],
- "counts": {"steps": 41, "steps_failed": 2, "rejected": 5, "sentences_dropped": 1, "nodes_limit": 1}}
+ "counts": {"steps": 41, "steps_failed": 2, "rejected": 5, "sentences_dropped": 1, "nodes_limit": 1},
+ "bounds": {
+   "stop_kind": "frontier",
+   "baseline": {"status": "set", "decision_entity": "e000001", "base": "c000012", "base_item": "pretax_income",
+                "M": "…", "PM": "…", "CT": "…", "fallback": false,
+                "sources": {"pct": "norm_example", "pm_ratio": "practice", "ct_ratio": "practice"}, "calibrated": false, "label": "public"},
+   "residual": {"R": null, "undetermined_because": "unmeasured_bound", "may_change": true},
+   "size_scope": {"size_nodes": 7, "all_nodes": 18},
+   "boundary": [
+     {"node_id": "a0012", "round": 2, "path": ["e000001", "e000007", "e000019"], "exposure": "…",
+      "ratios": ["c000031", "unmeasured"], "rule": "faded_out", "threshold": "CT", "exempt": false, "label": "public"},
+     {"cut": "r-0001:cut0003", "rule": "no_signal", "proposed": "…", "basis": ["c000044"], "label": "public"},
+     {"entity": "e000007", "rule": "tail_share", "share": "0.17", "count": 9, "label": "public"},
+     {"node_id": "a0009", "rule": "rebase_blocked", "label": "public"}
+   ],
+   "held_out": ["r-0001:cut0003"],
+   "rounds": [{"round": 0, "nodes": 5, "exposure_sum": "…"}, {"round": 1, "nodes": 6, "exposure_sum": "…"}],
+   "leakage": {"out_of_scope_share": "0.08", "claims": ["c000051"]},
+   "unmeasured": ["a0009", "a0010"],
+   "sufficiency_off_docs": 3,
+   "defaults_only": true,
+   "graph": {"nodes": [{"entity_id": "e000001", "name": "A사", "round": 0, "label": "public"}],
+             "edges": [{"rel_id": "x000004", "src": "e000001", "dst": "e000007", "type": "supplies", "ratio": "c000031", "ratio_value": "0.12",
+                        "claims": ["c000019"], "boundary": null, "label": "public"}]}
+ }}
 ```
 
 - `nodes`에는 아젠다의 모든 마디가 상태와 함께 들어간다. `unanswered`는 `answered`가 아닌 마디다. `needs_info`인 마디는 "추가 정보 필요"로 보인다.
@@ -600,3 +691,15 @@ absence: {min_queries: 3}        # [absence]보다 엄격하게만 바꿀 수 �
 - Markdown으로 내보낸 파일도 같은 내용을 담는다: 문장 끝의 주장 번호와 종류 표시, 사실 아래의 인용 줄, 근거 목록, 답하지 못한 질문, 걸음 실패 수와 대조 탈락 수, 기준 시점, 역할별 모델 별칭과 프롬프트 해시.
 - `--public-only`로 내보내면 `label`이 `internal`인 주장을 가리키는 문장과 근거를 빼고, 뺀 수를 적는다.
 - 웹 자료의 근거는 인용 문구와 주소만 낸다. 사본은 내보내지 않는다.
+- `bounds` 블록은 `loop.bounds`가 실행 기록(`bound`, `cut`, `budget`, `node`, `revisit`), 아젠다, 장부, 관계 노트를 접어 계산하고 `report.build`에 인자로 넘긴다. `report`는 `loop`를 불러오지 않는다. 끝난 실행의 보고는 `run_end.bounds`와 같은 값이다. 끝난 실행 없이(조사 전, 실행 중) `tele report`로 만들면 그때의 상태로 계산하고 `stop_kind`는 `user`다. 모든 문장은 코드가 쓴다(01의 보고 문장 규칙 5).
+  - `stop_kind`: 보고의 첫 줄. `answered`, `bounded`, `frontier`, `budget`, `waiting`, `user`.
+  - `baseline`: 기준선. `status`가 `set`이 아니면 M, PM, CT는 `null`이고 첫 줄 다음에 "기준치 미확정: 크기 기반 판정을 쓰지 않았다…"를 적는다. `fallback`이 참이면 "대체 기준(자산)"을 적는다.
+  - `residual`: 남은 영향 비율 `R`(십진수 문자열) 또는 `null`과 `undetermined_because`(`no_baseline`, `unaligned`, `unmeasured_bound`, `no_size_nodes`). `may_change`가 참이면(R ≥ 1이거나 판정 불가) "남은 조사로 결론이 바뀔 수 있다"를 붙인다. `stop_kind`가 `bounded`면 01의 고정 머리말을 붙인다.
+  - `size_scope`: 크기 판정 대상 마디 수와 전체 마디 수.
+  - `boundary`(경계 표): 잘리거나 멈춘 가지마다 규칙 하나, 비교한 값과 문턱, 근거 주장. 한 줄에 규칙을 여럿 적지 않는다. `rule`은 `cut.rule`과 마디의 멈춤 사유, `rebase_blocked`다.
+  - `held_out`(보류된 확장 후보): `cut` 사건 가운데 `no_signal`, `below_trivial`, `below_materiality`, `already_propagated`, `out_of_horizon`인 것의 `cut_id`. 사용자가 `tele agenda add --cut <cut_id>`로 살릴 수 있다.
+  - `rounds`(라운드 표): 라운드별 마디 수와 노출 합. "직접 효과 / 파급 효과"로 읽는다.
+  - `leakage`(누출 몫), `unmeasured`(크기 미측정 마디), `sufficiency_off_docs`(`assurance`나 `primary`가 `unknown`이라 충분성에 쓰지 못한 문서 수), `defaults_only`(문턱이 모두 기본값이면 참이고 "멈춤 기준은 보정되지 않은 기본값이다"를 적는다).
+  - 값마다 `label`을 가진다. `--public-only`로 내보내면 `label`이 `internal`인 값과 줄을 빼고 뺀 수를 적는다.
+  - `graph`: 보고를 만들 때 관계 노트의 현재 판 관계 가운데 아젠다의 대상 개체에서 닿는 것을 접어 둔 것이다. 개체마다 이름과 라운드(`label`은 개체의 표시), 관계마다 종류, 전달 비율의 근거 주장(없으면 `unmeasured`)과 값(`ratio_value`, 없으면 `null`), 근거 주장, 경계 규칙(`faded_out`, `ratio_unknown`, `tail_share`, `already_propagated` 또는 `null`), `label`을 가진다.
+  - 관계망과 경계의 시각화(T13)는 이 블록만 읽어 그린다.

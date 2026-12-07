@@ -200,6 +200,7 @@ def add_node(
     trigger: dict[str, Any] | Trigger | None = None,
     scope: dict[str, Any] | None = None,
     run_id: str | None = None,
+    round: int | None = None,
 ) -> Node:
     """새 번호로 한 줄을 추가한다. 한도에 걸리면 `LimitError`이고 아무것도 쓰지 않는다.
 
@@ -220,14 +221,46 @@ def add_node(
             order = max((r.order for r in tree.roots()), default=0) + 1
             inherited = None
         node_id = _next_id(ws)
+        if round is None:
+            round = default_round(ws, tree, parent, target or {}, stamped_from)
         node = Node(
             node_id=node_id, parent=parent, root=root or node_id, kind=kind, question=question.strip(),
             target=target or {}, origin=origin, basis_claims=list(basis_claims), approved=approved,
             stamped_from=stamped_from, stamp_slot=stamp_slot,
             scope=scope if scope is not None else (inherited or {}),
-            order=order, depth=depth, label=label, trigger=trigger, run_id=run_id,
+            order=order, depth=depth, label=label, trigger=trigger, run_id=run_id, round=round,
         )
         return _write(ws, node)
+
+
+def _target_entity(target: Any) -> str | None:
+    if isinstance(target, dict):
+        ents = target.get("entities") or []
+        return ents[0] if len(ents) == 1 and not target.get("set") else None
+    return getattr(target, "entity", None)
+
+
+def default_round(ws: Workspace, tree: Any, parent: str | None, target: Any, stamped_from: str | None) -> int:
+    """01의 라운드 표. 뿌리 0, 찍어 낸 마디는 집합 마디와 같고, 대상이 없거나 부모와 같으면 부모와 같다. 대상이
+    계기 글에 이름이 그대로 나온 개체면 0, 그 밖에 대상이 바뀌면 부모 + 1. 판단 주체(T09)는 아직 없다."""
+    if parent is None:
+        return 0
+    if stamped_from is not None:
+        src = tree.get(stamped_from)
+        return int(getattr(src, "round", 0) or 0) if src is not None else 0
+    p = tree.need(parent)
+    pr = int(getattr(p, "round", 0) or 0)
+    ent = _target_entity(target)
+    if ent is None or ent == p.target.entity:
+        return pr
+    root = tree.get(p.root)
+    text = (root.trigger.text if root is not None and root.trigger is not None else "") or ""
+    if text:
+        from ..notes import store as notes_store
+        for e in notes_store.current_entities(ws):
+            if e.get("entity_id") == ent and e.get("name") and e["name"] in text:
+                return 0
+    return pr + 1
 
 
 def update(ws: Workspace, node_id: str, **changes: Any) -> Node:

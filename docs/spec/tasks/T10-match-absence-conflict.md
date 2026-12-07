@@ -11,7 +11,8 @@
 - `src/telescope_cli/ledger/match.py`
 - `src/telescope_cli/steps/match.py`, `prompts/default/match.md`
 - 고치는 파일: `ledger/absence.py`(T06의 것에 최소 탐색 조건을 더한다), `ledger/conflict.py`(T08의 빈 자리를 채운다), `ledger/verify.py`(대응과 부재의 확인), `ledger/store.py`(사실을 쓰기 전의 `find_amended`, 쓴 뒤의 `on_new_fact`와 `on_new_absence`, `accepted` 표시의 대상), `ledger/deps.py`(`corpus_rev` 재검토), `actions/record.py`(`try_match`, `record_absence`), `actions/registry.py`, `loop/policy.py`, `loop/machine.py`(연속 무소득 때의 부재 시도, 전제의 근거 잇기), `agenda/expand.py`(표 모으기), `ops/material.py`(비교 알림 보이기), `ops/claims.py`(전제의 근거 찾기와 차이 알림), `report/build.py`(비교 표와 연결의 표시)
-- `tests/test_ledger_match.py`, `tests/test_ledger_absence.py`, `tests/test_ledger_conflict.py`, `tests/test_steps_match.py`, `tests/test_agenda_expand.py`
+- 멈춤 기준을 위해 고치는 파일: `loop/bounds.py`(독립 확인, 허용 차이, 반증 범위, 신호, f2·f4, 두 단계 훑기, 예산 몫), `loop/machine.py`(불일치 해소 마디, `pass`, `budget` 사건), `loop/policy.py`(신호 관문), `actions/record.py`(`draft_estimate`의 반증 범위), `report/build.py`(`held_out`, 남은 영향의 불일치 항)
+- `tests/test_ledger_match.py`, `tests/test_ledger_absence.py`, `tests/test_ledger_conflict.py`, `tests/test_steps_match.py`, `tests/test_agenda_expand.py`, `tests/test_loop_bounds.py`(더한다)
 - `tests/fixtures/match/source_a.xml`(내부 자료의 항목 하나), `source_b.xml`(금액이 같은 행 하나와 비슷한 행 둘), `source_b_amended.xml`, `source_b_prev.xml`(이전 기간의 같은 항목), `source_c.xml`(수치가 아닌 항목), `aggregate.xml`(합산 계정만 있는 표). 이름과 내용은 특정 과제의 모양을 따르지 않는다
 
 ## 요구 사항
@@ -90,18 +91,32 @@
 24. 그 마디에 사실이 붙으면 부른 쪽(`loop.machine`, `ops.claims.claim_add`)이 `conflict.link_premise(ws, 전제, 사실)`을 부른다. 수치 전제이고 대상, 항목, 기간, 기준이 같으면 값을 견줘 `supports` 또는 `contradicts`를 `link`로 적는다. 그 밖에는 적지 않고, `tele claim <전제>`가 그 마디에 붙은 사실을 후보로 보인다. 사용자가 `tele claim link`로 확정한다(`# 미정: U35`). 전제 줄은 고치지 않는다.
 25. `--about`이 있으면 `classify`와 같은 비교로 차이(이전 값 → 전제 값)를 출력한다. 수치가 아니면 두 글을 나란히 보인다.
 
+### 멈춤 기준 (`loop/bounds.py`, 01의 "증거 충분성", "두 단계 훑기와 확장 신호")
+
+26. 독립 확인: `bounds.sufficient`에 01의 "독립 확인"을 더한다. 서로 다른 `doc_id`의 사실 `independent_sources`건, 둘 다 1차이거나 하나가 1차이고 다른 하나가 `auditor`·`regulator`인 1차 자료, 정렬한 값의 차이가 허용 범위 T 이내(M이 있으면 `CT`, 없으면 0)일 것. 2차 자료끼리는 세지 않는다. 약화 표시가 있으면 1건을 더 요구한다. `reviewed` 1건 + 독립 1건도 충분하다.
+27. 불일치 해소 마디: 같은 대상·항목·기간·기준의 두 사실이 T를 넘게 다르면 18의 `conflicts` 연결에 더해 두 사실을 `basis_claims`로 가진 `match` 마디 하나(`origin: code`, `approved: true`)를 만든다. 권한 수준과 관계없이 만들고, 부모는 두 사실 가운데 나중에 적힌 사실이 붙은 마디, 라운드는 그 부모와 같다. 부모의 닫힘 판정에 세지 않는다. 같은 연결에 두 번 만들지 않는다. M이 있고 차이 < `CT`면 만들지 않고 `cut`(`below_tolerance`)을 쓴다. 해소 마디의 `node_steps`는 절반이고, 해소되지 않아도 두 값을 모두 보이고 닫으며 다시 시도하지 않는다. 해소 안 된 불일치의 |차이|는 남은 영향 R의 분자에 든다(T12).
+28. 변화의 허용 차이: `changes`와 출처 간 불일치에서 기대치(같은 대상·항목·기준의 이전 기간 사실 또는 다른 출처 사실)와의 차이가 `PM`보다 작으면 "설명 불필요"로 적고 가지를 만들지 않는다. f2·f4가 있으면 `PM/2`다. 모델이 낸 기대치는 받지 않는다. 기준선이 없으면 이 규칙을 쓰지 않는다.
+29. 반증 탐색의 범위: 기준선이 있으면 `loop.bounds`가 01의 "반증 탐색의 범위"를 정해 `draft_estimate`의 전제 검사와 `agenda.close`의 `estimate` 닫는 조건에 인자로 넘긴다(`actions`와 `agenda`는 `loop`를 불러오지 않는다). 크기는 모델이 낸 추정값이 아니라 그 마디의 관측 노출이다. 노출이 M 이상이거나 `unknown`이면 `min_queries + 1`개 검색어와 서로 다른 연결 장치 2개(1개뿐이면 `counter.scope_text`에 그렇다고 적는다), 그 밖에는 `[absence]` 기본값이다. 반증 탐색의 검색어는 `2 × min_queries`개까지다.
+30. 약화 표시 f2(마디 주장에 `conflicts`, `contradicts`, `changes`, `basis_differs` 연결)와 f4(근거 문서의 `attrs.amends`, 또는 판단 주체·대상에 `as_of` 이전 5년 안의 정정 자료 3건 이상. `# 미정: U62`)를 센다.
+31. 신호: `bounds.signals`에 `size`, `unmeasured`, `material_event`, `discrepancy`(f2), `gap`(지식 묶음이나 아젠다 자리에 대응하는 부재), `watched`(f1), `amended`(f4)를 채운다. `no_material`은 T08, `direct_link`는 T12다.
+32. 두 단계 훑기와 신호 관문: `investigate`를 시작하면 `pass = 1`이다. 1단계는 뿌리의 직속 가지와 기준치 마디만, 마디당 `pass1_steps`주기, 깊이 확장 없이 워크스페이스 안의 행동만 한다(`bounds.may_collect`가 참인 마디는 수집도). 직속 가지가 모두 `open`이 아니거나 `pass1_share` × 조사 예산을 쓰면 끝나고, 코드가 가지마다 신호를 한 번 정해 `stage` 사건(`investigate` → `investigate`, `reason: pass1_done`)과 `node` 사건의 `signals`, 마디의 `bound.signals`·`pass: 2`에 쓴다. 신호가 없는 가지는 닫는 조건을 채웠으면 닫고 아니면 `limit`/`no_signal`이며, 워크스페이스 안의 `search`, `read`, `recall`, `outline`, `neighbors`만 할 수 있다. 신호 없는 가지 제안은 승인 대기에 올리지 않고 `cut`(`no_signal`)로 남긴다(권한 수준 `auto`여도 같다). 신호가 하나도 없으면 실행은 `synthesize`로 간다.
+33. 확정 뒤 가지 추가의 상한: `review`에서 확정한 가지 수 × `branch_growth`까지만 더한다. 근거 주장의 신호에 `size`, `material_event`, `discrepancy`, `gap`, `direct_link` 가운데 하나가 있어야 한다. 넘으면 `cut`(`no_signal`)이다.
+34. 가지별 예산 몫: 1단계가 끝날 때 한 번만 01의 식으로 직속 가지의 몫을 정해 `budget` 사건으로 쓴다. 노출을 모르면 균등 몫이다. 몫을 다 쓴 가지의 열린 마디는 `limit`/`budget_share`이고, 남은 몫은 유휴 시간의 다시 찾기로 간다. 이어 가기(`tele run`)는 마지막 `budget` 사건을 접어 같은 몫을 쓴다(쓴 양은 실행 기록에서 센다).
+35. 보고: `bounds.held_out`(보류된 확장 후보)을 채우고, 경계 표에 `no_signal`, `below_tolerance`, `budget_share`를 넣는다.
+
 ## 하지 않을 것
 
 - 모델의 판단만으로 대응을 확정하지 않는다. 금액의 근사 일치(허용 오차)를 임의로 넓히지 않는다.
 - 부재를 "없다"로 쓰지 않는다. 모델이 범위 문장을 쓰게 하지 않는다.
 - 충돌의 한쪽을 숨기거나 자동으로 고르지 않는다. 내부 자료와 공개 자료 사이에 순위를 두지 않는다.
 - 수치가 아닌 사실의 충돌과 변화를 코드나 모델이 자동으로 가르지 않는다. 모델의 판단만으로 `not_separable` 부재가 마디를 닫게 하지 않는다.
-- 관계 노트와 지식 묶음을 만들지 않는다(T12). 02의 주장, 표시 줄, 보고 모양에 필드를 더하지 않는다.
+- 관계 노트와 지식 묶음을 만들지 않는다(T12). 02의 주장, 표시 줄, 보고 모양에 필드를 더하지 않는다(멈춤 기준의 필드는 02에 이미 있다).
 
 ## 완료 확인
 
 ```bash
-.venv/bin/pytest -q tests/test_ledger_match.py tests/test_ledger_absence.py tests/test_ledger_conflict.py tests/test_steps_match.py tests/test_agenda_expand.py
+.venv/bin/pytest -q tests/test_ledger_match.py tests/test_ledger_absence.py tests/test_ledger_conflict.py tests/test_steps_match.py tests/test_agenda_expand.py \
+  tests/test_loop_bounds.py
 .venv/bin/tele ask "<서로 다른 문서의 두 항목이 같은 것인가>" --kind match --yes && .venv/bin/tele report
 .venv/bin/tele claim <대응> --tree && .venv/bin/tele claim <부재> && .venv/bin/tele verify
 ```
@@ -117,4 +132,8 @@
 - 전제: `tele premise` 뒤 근거 찾기 마디가 생김. 같은 항목의 수치 사실이 붙으면 값에 따라 `supports`와 `contradicts`. 수치가 아닌 사실은 후보로만 보이고 `tele claim link` 뒤에 이어짐. `--about`의 차이 출력.
 - 층: `actions`가 `ops`를 불러오지 않음(불러오기 검사). `tele add`와 `fetch` 행동이 같은 `compare_new_doc` 알림을 냄. 같은 연결이 두 번 적히지 않음. 내부와 공개의 충돌이 양쪽 다 보고에 나옴.
 - 비교: 대상 셋 가운데 하나가 `not_found`, 하나가 `limit`인 표의 빈 칸 표기. 단위가 다른 열의 "기준 다름".
+- 충분성(26): 서로 다른 1차 문서 두 건의 같은 값이 마디를 충분하게 만들고 그 뒤 탐색 선택지가 빠짐. 공시를 옮긴 2차 자료(`primary: false`)와의 일치는 세지 않음. 차이가 `CT` 이내면 일치, 넘으면 불일치. 약화 표시가 있으면 1건을 더 요구함.
+- 불일치(27, 28): 차이가 T를 넘는 두 사실에 `conflicts`와 해소 마디 하나가 생기고, 같은 쌍에 두 번 생기지 않음. 차이 < `CT`면 `cut`(`below_tolerance`). 해소 마디가 절반의 걸음에서 멈추고 두 값을 모두 보임. 이전 기간과의 차이가 `PM` 미만이면 가지가 생기지 않음.
+- 반증 범위(29): M 이상인 추정은 검색어 3개와 연결 장치 2개가 없으면 `draft_estimate`가 거부됨. 연결 장치가 하나뿐이면 `scope_text`에 그렇다고 적힘.
+- 두 단계(32~34): 직속 가지 셋 가운데 신호가 있는 하나만 2단계에서 깊이 확장되고, 나머지는 `no_signal`로 멈추거나 닫힘. 신호 없는 가지 제안이 대기열에 오르지 않고 `cut`과 보고의 보류된 확장 후보에 나옴. `stage` 사건의 `pass1_done`이 한 번만 있음. `budget` 사건이 한 번만 쓰이고, 몫을 다 쓴 가지가 `budget_share`로 멈추며, `tele run`으로 이어도 몫이 다시 정해지지 않음. 확정 뒤 가지 추가가 `branch_growth`를 넘지 않음.
 - 고장 모델(`match`, `choose` 각각): 스키마에 어긋난 출력, 번호표에 없는 후보·주장 번호, 목록 밖의 `kind`나 행동, 같은 `try_match`와 `record_absence`의 반복, 빈 응답. 어느 경우에도 `confirmed` 대응과 부재는 코드 조건을 통과한 것만 장부에 있고, 실행은 정해진 상태로 끝남.

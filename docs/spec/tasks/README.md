@@ -10,14 +10,14 @@
 | [T04](T04-agenda.md) | 아젠다, 개체와 별칭 | T03 | 완료 |
 | [T05](T05-llm-gate-steps-base.md) | 모델 어댑터, 전송 관문, 걸음 실행기 | T01, T02 | 완료 |
 | [T06](T06-actions-steps.md) | 행동과 걸음 종류 | T03, T04, T05 | 완료 |
-| [T07](T07-loop.md) | 루프와 보고 | T06 | 대기 |
-| [T08](T08-connector-dart.md) | DART 연결 장치와 수집 권한 | T07 | 대기 |
-| [T09](T09-numbers-calc.md) | 수치와 계산 | T08 | 대기 |
-| [T10](T10-match-absence-conflict.md) | 대응, 부재, 충돌 | T09 | 대기 |
-| [T11](T11-connector-web-pdf.md) | 웹과 PDF 연결 장치 | T08 | 대기 |
-| [T12](T12-notes-packs.md) | 관계, 경로 조회, 지식 묶음 | T10 | 대기 |
-| [T13](T13-export-tui.md) | 보고서 내보내기와 터미널 화면 | T11, T12 | 대기 |
-| [T14](T14-brew.md) | brew 배포 | T13 | 대기 |
+| [T07](T07-loop.md) | 루프와 보고 | T06 | 완료 |
+| [T08](T08-connector-dart.md) | DART 연결 장치와 수집 권한 | T07 | 완료 |
+| [T09](T09-numbers-calc.md) | 수치와 계산 | T08 | 완료 |
+| [T10](T10-match-absence-conflict.md) | 대응, 부재, 충돌 | T09 | 완료 |
+| [T11](T11-connector-web-pdf.md) | 웹과 PDF 연결 장치 | T08 | 완료 |
+| [T12](T12-notes-packs.md) | 관계, 경로 조회, 지식 묶음 | T10 | 완료 |
+| [T13](T13-export-tui.md) | 보고서 내보내기와 터미널 화면 | T11, T12 | 완료 |
+| [T14](T14-brew.md) | brew 배포 | T13 | 완료 |
 
 ### 첫 버전 뒤의 과제 (00의 "첫 버전 뒤의 과제")
 

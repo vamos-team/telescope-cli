@@ -1,4 +1,4 @@
-"""워크스페이스 안의 행동: search, outline, read, recall. 모델과 네트워크를 쓰지 않는다."""
+"""워크스페이스 안의 행동: search, outline, read, recall, neighbors. 모델과 네트워크를 쓰지 않는다."""
 
 from __future__ import annotations
 
@@ -170,9 +170,36 @@ def _pre_read(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Action
     return None
 
 
+def is_table(ws: Workspace, target: str) -> bool:
+    loc = ids.parse_loc(target)
+    sec = next((s for s in shape.list_sections(ws, loc.doc_id) if s["section_id"] == loc.section), None)
+    return bool(sec and sec.get("kind") == "table" and shape.load_table(ws, loc.doc_id, loc.section))
+
+
+def row_plan(ws: Workspace, target: str, chunk_chars: int) -> list[list[str]]:
+    """표 구역의 행을 조각으로 나눈다(01의 표 나누기). 조각은 행 번호의 목록이다. 표 설명과 머리행은 조각마다 다시 든다."""
+    loc = ids.parse_loc(target)
+    tbl = shape.load_table(ws, loc.doc_id, loc.section) or {"rows": []}
+    out: list[list[str]] = []
+    cur: list[str] = []
+    used = 0
+    cap = max(chunk_chars, 1)
+    for r in tbl["rows"]:
+        size = sum(len(str(c.get("raw") or "")) + 6 for c in r.get("cells") or []) + 8
+        if cur and used + size > cap:
+            out.append(cur)
+            cur, used = [], 0
+        cur.append(r["r"])
+        used += size
+    if cur:
+        out.append(cur)
+    return out
+
+
 def run_read(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
     target = args["target"]
-    plan = chunk_plan(ws, target, ctx.chunk_chars)
+    table = is_table(ws, target)
+    plan = row_plan(ws, target, ctx.chunk_chars) if table else chunk_plan(ws, target, ctx.chunk_chars)
     todo = list(range(1, len(plan) + 1))
     last = _last_read(ws, node.node_id, target)
     if last is not None and (last.get("read") or {}).get("redo"):
@@ -185,7 +212,10 @@ def run_read(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> 
     call = {"read": read, "results": [target]}
     if not give:
         return ActionResult(call=call, note=Note("읽을 문장 0개", lab))
-    follow = Follow("extract", {"section": target, "chunks": [{"index": i, "units": plan[i - 1]} for i in give]})
+    if table:
+        follow = Follow("pick_cells", {"section": target, "chunks": [{"index": i, "rows": plan[i - 1]} for i in give]})
+    else:
+        follow = Follow("extract", {"section": target, "chunks": [{"index": i, "units": plan[i - 1]} for i in give]})
     note = Note(f"구역 읽기: 조각 {len(give)}개, 남은 조각 {len(rest)}개", lab)
     return ActionResult(call=call, follow=follow, note=note)
 
@@ -204,17 +234,58 @@ def run_recall(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -
             found.append({"claim_id": c["claim_id"], "published_date": c.get("published_date"),
                           "review_needed": st.review_needed, "rejected": st.rejected, "label": c["label"]})
     found = found[:RESULTS_MAX]
-    parts = [f["label"] for f in found]
+    # 요구 9(T12): 개체를 주면(또는 마디의 대상이 있으면) 관계 노트의 이웃도 함께 낸다
+    from ..notes import query
+    ent = args.get("entity") or getattr(getattr(node, "target", None), "entity", None)
+    nbs = query.recall_neighbors(ws, [ent])[:RESULTS_MAX] if ent else []
+    parts = [f["label"] for f in found] + [n["label"] for n in nbs]
     ql = query_label(node, ctx) if qs else labels.PUBLIC
-    call = {"results": [f["claim_id"] for f in found], "query_label": ql,
+    call = {"results": [f["claim_id"] for f in found] + [n["rel_id"] for n in nbs], "query_label": ql,
             "hits": [{"query": q, "count": sum(1 for f in found)} for q in qs]}
-    note = Note(f"장부 찾기: 주장 {len(found)}개", labels.merge([ql, *parts]))
-    return ActionResult(call=call, note=note, data={"claims": found})
+    note = Note(f"장부 찾기: 주장 {len(found)}개, 관계 {len(nbs)}개", labels.merge([ql, *parts]))
+    return ActionResult(call=call, note=note, data={"claims": found, "neighbors": nbs})
+
+
+# ---------------------------------------------------------------- neighbors
+
+
+class NeighborsArgs(_Args):
+    entity: str
+
+    @field_validator("entity")
+    @classmethod
+    def _ent(cls, v: str) -> str:
+        if not v.startswith("e"):
+            raise ValueError("개체 번호가 아니다")
+        return v
+
+
+def _pre_neighbors(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: ActionCtx) -> str | None:
+    from ..notes import store as notes_store
+    ent = (args or {}).get("entity") if args else node.target.entity
+    if not ent:
+        return "no_entity"
+    if not any(ent in (r["src"], r["dst"]) for r in notes_store.current_relations(ws)):
+        return "no_relations"
+    return None
+
+
+def run_neighbors(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:
+    """관계 노트의 이웃. 결과는 관계 번호이고, 한 줄에는 이웃 개체의 이름 대신 수만 적는다(이름은 개체 카드로 따로 간다)."""
+    from ..notes import query
+    g = query.load(ws)
+    nb = query.neighbors(g, args["entity"])
+    rels = [n["rel_id"] for n in nb][:RESULTS_MAX]
+    lab = labels.merge([n.get("label") or labels.INTERNAL for n in nb] or [labels.PUBLIC])
+    call = {"results": rels, "query_label": labels.PUBLIC}
+    note = Note(f"관계 노트: 이웃 {len({n['entity'] for n in nb})}개, 관계 {len(rels)}개", lab)
+    return ActionResult(call=call, note=note, data={"neighbors": nb})
 
 
 register(ActionSpec(name="search", args=SearchArgs, run=run_search, blanks=("queries",)))
 register(ActionSpec(name="outline", args=OutlineArgs, run=run_outline, precondition=_pre_outline))
 register(ActionSpec(name="read", args=ReadArgs, run=run_read, precondition=_pre_read, follows="extract"))
 register(ActionSpec(name="recall", args=RecallArgs, run=run_recall, blanks=("queries",)))
+register(ActionSpec(name="neighbors", args=NeighborsArgs, run=run_neighbors, precondition=_pre_neighbors))
 
-__all__ = ["OutlineArgs", "ReadArgs", "RecallArgs", "SearchArgs", "chunk_plan", "query_label"]
+__all__ = ["NeighborsArgs", "OutlineArgs", "ReadArgs", "RecallArgs", "SearchArgs", "chunk_plan", "query_label"]
