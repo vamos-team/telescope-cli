@@ -36,12 +36,15 @@ SPEC = StepSpec(type="synthesize", role="synthesize", schema=SynthOut, list_fiel
 
 
 def build(ws: Workspace, node: Any, *, child_sentences: list[tuple[str, str]] = (),
-          wv: WsView | None = None) -> Bundle:
-    """`child_sentences`는 하위 마디의 통과한 문장과 그 표시의 목록이다."""
+          wv: WsView | None = None, claims: list[dict[str, Any]] | None = None) -> Bundle:
+    """`child_sentences`는 하위 마디의 통과한 문장과 그 표시의 목록이다.
+
+    `claims`를 주면 그 주장만 넣는다(표시로 나눠 부를 때). 없으면 마디에 붙은 현재 판 주장 모두다."""
     wv = wv or ws_view(ws)
     b = Bundle()
     add_node_full(b, node, wv, focus=True, with_cards=False)
-    claims = [c for c in wv.claims if c.get("node_id") == node.node_id]
+    if claims is None:
+        claims = [c for c in wv.claims if c.get("node_id") == node.node_id]
     claim_handles = {}
     for c in claims:
         claim_handles[add_claim(b, c, state=wv.view.marks_of(c["claim_id"]), with_cards=False)] = c
@@ -70,4 +73,19 @@ def to_requests(result: StepResult, bundle: Bundle) -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["SPEC", "Sentence", "SynthOut", "TAGS", "build", "to_requests"]
+def split(node: Any, claims: list[dict[str, Any]], kids: list[tuple[str, str]]
+          ) -> list[tuple[list[dict[str, Any]], list[tuple[str, str]], bool]]:
+    """종합 호출의 나눔: (넣을 주장, 넣을 하위 문장, internal 주장을 가리키는 문장만 받는가)의 목록.
+
+    마디 줄이 public이고 public 재료와 internal 재료가 섞여 있으면 두 번 부른다. 첫 호출은 public 재료만 넣어
+    걸음 표시가 public이 되게 하고(02: 문장 표시 = 가리킨 주장 + 걸음 표시), 둘째 호출은 모두 넣되 internal
+    주장을 하나 이상 가리키는 문장만 받는다. 섞이지 않았으면 한 번이다."""
+    pub_c = [c for c in claims if c.get("label") == labels.PUBLIC]
+    pub_k = [k for k in kids if k[1] == labels.PUBLIC]
+    mixed = len(pub_c) < len(claims) or len(pub_k) < len(kids)
+    if node.label != labels.PUBLIC or not mixed or not (pub_c or pub_k):
+        return [(claims, kids, False)]
+    return [(pub_c, pub_k, False), (claims, kids, True)]
+
+
+__all__ = ["SPEC", "Sentence", "SynthOut", "TAGS", "build", "split", "to_requests"]

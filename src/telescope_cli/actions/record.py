@@ -265,7 +265,8 @@ def compute_inputs(ws: Workspace, node: Any) -> tuple[list[str], int]:
 
     view = ledger_store.view(ws)
     mine = [c for c in view.current() if c.get("node_id") == node.node_id
-            or c["claim_id"] in (getattr(node, "basis_claims", None) or [])]
+            or c["claim_id"] in (getattr(node, "basis_claims", None) or [])
+            or c["claim_id"] in (getattr(node, "attached", None) or [])]
     ok, bad = [], 0
     for c in mine:
         if c.get("kind") not in (ClaimKind.FACT, ClaimKind.CALC, ClaimKind.PREMISE, ClaimKind.ESTIMATE):
@@ -292,7 +293,12 @@ def _pre_compute(ws: Workspace, node: Any, args: dict[str, Any] | None, ctx: Act
 
 
 def _sig_compute(ws: Workspace, node: Any) -> Any:
-    return {"claims": compute_inputs(ws, node)[0]}
+    """이 마디의 계산이 낸 계산 주장은 서명의 입력에서 뺀다. 계산 하나를 적은 뒤 같은 입력으로 다시 고르면
+    반복이다(새 사실이나 전제가 붙으면 입력이 달라져 다시 고를 수 있다)."""
+    view = ledger_store.view(ws)
+    ok = [c for c in compute_inputs(ws, node)[0]
+          if not ((view.get(c) or {}).get("kind") == ClaimKind.CALC and (view.get(c) or {}).get("node_id") == node.node_id)]
+    return {"claims": ok}
 
 
 def run_compute(ws: Workspace, node: Any, args: dict[str, Any], ctx: ActionCtx) -> ActionResult:

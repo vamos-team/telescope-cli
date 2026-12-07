@@ -1208,6 +1208,8 @@ class Machine:
         rejected = 0
         for req, ctx in out.claims:
             ctx = ctx.model_copy(update={"call_id": call_id})
+            if self._reuse_existing(req, ctx):
+                continue
             try:
                 r = ledger_store.append(ws, req, ctx)
             except (ValueError, NotImplementedError) as e:
@@ -1363,6 +1365,45 @@ class Machine:
                 self.relations_rejected += 1     # 미정: T12 — 관계 탈락은 장부의 rejected가 아니라 수만 센다
         return written
 
+    def _reuse_existing(self, req: dict[str, Any], ctx: Any) -> bool:
+        """이미 장부에 있는 것을 다시 적지 않는다. 같은 마디의 같은 계산(산식, 입력, 기준 검사)과, 같은 위치의
+        현재 판 사실이다. 사실이 다른 마디의 것이면 이 마디의 `attached`에 더해 닫는 주장으로 세게 한다
+        (문구는 위치에서 코드가 자르므로 위치가 같으면 인용도 같다).
+        대상(`subject`)이 다른 사실, 정정으로 대체하는 요청, 재검토·기각 표시가 붙은 사실은 갈음하지 않는다."""
+        if req.get("kind") == "calc" and not req.get("supersedes") and ctx.node_id:
+            # 같은 마디에 산식, 입력, 기준 검사가 같은 현재 판 계산이 있으면 다시 적지 않는다(결과도 같다)
+            view = ledger_store.view(self.ws)
+            same = next((c for c in view.current() if c.get("kind") == "calc" and c.get("node_id") == ctx.node_id
+                         and c.get("expr") == req.get("expr") and c.get("inputs") == req.get("inputs")
+                         and ((c.get("test") or {}).get("op"), (c.get("test") or {}).get("threshold"))
+                         == ((req.get("test") or {}).get("op"), (req.get("test") or {}).get("threshold"))), None)
+            if same is None:
+                return False
+            if req.get("as_size"):
+                # 크기 재기는 장부와 같은 단위 검사(배나 %)를 거친 뒤에만 그 계산을 마디의 크기로 붙인다
+                if (same.get("result") or {}).get("unit") not in ("배", "%"):
+                    return False
+                agenda_store.update(self.ws, ctx.node_id, size={"claim_id": same["claim_id"],
+                                                                 "ratio": same["result"]["value"]})
+            return True
+        if req.get("kind") != "fact" or not req.get("loc") or req.get("supersedes") or not ctx.node_id:
+            return False
+        view = ledger_store.view(self.ws)
+        for c in view.current():
+            if c.get("kind") != "fact" or c.get("loc") != req["loc"]:
+                continue
+            if req.get("subject") is not None and c.get("subject") != req.get("subject"):
+                continue    # 대상이 다른 주장은 다른 주장이다(대상이 없는 요청은 있는 사실로 갈음한다)
+            st = view.marks_of(c["claim_id"])
+            if st.review_needed or st.rejected:
+                continue
+            if c.get("node_id") != ctx.node_id:
+                n = agenda_store.get(self.ws, ctx.node_id)
+                if n is not None and c["claim_id"] not in (n.attached or []):
+                    agenda_store.update(self.ws, ctx.node_id, attached=[*(n.attached or []), c["claim_id"]])
+            return True
+        return False
+
     def _after_append(self, node: Any, r: Any, later: list[dict[str, Any]]) -> None:
         """장부에 들어간 주장 뒤의 일(T10). 아젠다와 대기열에 쓸 것은 `later`에 모아 정해진 순서에 쓴다.
 
@@ -1416,7 +1457,11 @@ class Machine:
         lab = labels.merge([ca["label"], cb["label"]])
         d = conflict.diff(ca, cb)
         bl = baseline_mod.baseline(self.ws, tree.get(self.root)) if self.root in tree else None
-        if bl is not None and bl.status == "set" and bl.CT is not None and d is not None and Decimal(d) <= bl.CT:
+        base = view.get(bl.base) if bl is not None and bl.base else None
+        # CT는 기준치의 단위·통화·연결 여부로 잰 값이다. 두 사실이 기준치와 정렬될 때만 견준다
+        aligned = base is not None and all(baseline_mod._aligned_abs(base, x) is not None for x in (ca, cb))
+        if (bl is not None and bl.status == "set" and bl.CT is not None and d is not None and aligned
+                and Decimal(d) <= bl.CT):
             return {"rule": "below_tolerance", "node_id": node.node_id, "value": format(d, "f"),
                     "threshold": format(bl.CT, "f"), "basis": [a, b],
                     "proposed": {"kind": "match", "question": None, "target": None},
@@ -1498,41 +1543,49 @@ class Machine:
         nodes = [top, *tree.descendants(top.node_id)]
         drafts: dict[str, list[dict[str, Any]]] = {}
         passed: dict[str, list[tuple[str, str]]] = {}
-        lim = self.ws.settings.limits
         for n in sorted(nodes, key=lambda x: -x.depth):
             view = ledger_store.view(self.ws)
             own = [c for c in view.current() if c.get("node_id") == n.node_id]
             kids = [s for k in tree.children(n.node_id) for s in passed.get(k.node_id, [])]
             if not own and not kids:
                 continue
-            if self.counters().exceeded(lim) is not None:
-                continue        # 한도 뒤에는 모델을 부르지 않는다(틀 문장은 build가 쓴다)
-            b = synth_step.build(self.ws, n, child_sentences=kids)
-            sid = self.next_step_id()
-            r = run_step(synth_step.SPEC, b, self.step_ctx(n.node_id, sid))
-            self.write_step(r.record)
-            if r.outcome == "failed":
-                continue
-            entities = {e: v for e, v in b.handles.as_dict().items()}
-            for cand in synth_step.to_requests(r, b):
-                mapping = {h: b.handles.resolve(h) for h, _ in report_check.placeholders(cand["text"])
-                           if b.handles.resolve(h) is not None}
-                # 걸음 묶음의 표시: 문장이 가리키지 않은 internal 항목이나 NOTES.md를 본 걸음이면 internal(02)
-                d = {"text": cand["text"], "claims": cand["claims"], "handles": mapping, "by": "model",
-                     "label": r.record.get("label") or labels.INTERNAL}
-                drafts.setdefault(n.node_id, []).append(d)
-                from ..notes import store as notes_store
-                ents = {e["entity_id"]: e for e in notes_store.current_entities(self.ws)}
-                ok, _ = report_check.check_sentence(d, view, ents)
-                if ok is not None:
-                    # 걸음 묶음, 가리킨 주장, {E}로 채운 개체의 표시를 합친 값(report.check.sentence_label)
-                    passed.setdefault(n.node_id, []).append((ok["text"], ok["label"]))
-            del entities
+            for part_claims, part_kids, internal_only in synth_step.split(n, own, kids):
+                self._synth_part(n, part_claims, part_kids, internal_only, view, drafts, passed)
         blk = self.bounds_for(stop_reason, top.node_id)
         report = report_build.build(self.ws, self.run_id, self.root, node, drafts=drafts, stop_reason=stop_reason,
                                     bounds=blk)
         self.stage("done", "report_written")
         return report
+
+    def _synth_part(self, n: Any, part_claims: list[dict[str, Any]], kids: list[tuple[str, str]],
+                    internal_only: bool, view: Any, drafts: dict[str, list[dict[str, Any]]],
+                    passed: dict[str, list[tuple[str, str]]]) -> None:
+        """종합 호출 하나(`synth_step.split`의 한 조각)."""
+        if self.counters().exceeded(self.ws.settings.limits) is not None:
+            return          # 한도 뒤에는 모델을 부르지 않는다(틀 문장은 build가 쓴다)
+        b = synth_step.build(self.ws, n, child_sentences=kids, claims=part_claims)
+        sid = self.next_step_id()
+        r = run_step(synth_step.SPEC, b, self.step_ctx(n.node_id, sid))
+        self.write_step(r.record)
+        if r.outcome == "failed":
+            return
+        entities = {e: v for e, v in b.handles.as_dict().items()}
+        for cand in synth_step.to_requests(r, b):
+            if internal_only and all((view.get(c) or {}).get("label") == labels.PUBLIC for c in cand["claims"]):
+                continue    # public 주장만 가리키는 문장은 public 재료만 넣은 호출이 쓴다
+            mapping = {h: b.handles.resolve(h) for h, _ in report_check.placeholders(cand["text"])
+                       if b.handles.resolve(h) is not None}
+            # 걸음 묶음의 표시: 문장이 가리키지 않은 internal 항목이나 NOTES.md를 본 걸음이면 internal(02)
+            d = {"text": cand["text"], "claims": cand["claims"], "handles": mapping, "by": "model",
+                 "label": r.record.get("label") or labels.INTERNAL}
+            drafts.setdefault(n.node_id, []).append(d)
+            from ..notes import store as notes_store
+            ents = {e["entity_id"]: e for e in notes_store.current_entities(self.ws)}
+            ok, _ = report_check.check_sentence(d, view, ents)
+            if ok is not None:
+                # 걸음 묶음, 가리킨 주장, {E}로 채운 개체의 표시를 합친 값(report.check.sentence_label)
+                passed.setdefault(n.node_id, []).append((ok["text"], ok["label"]))
+        del entities
 
     def bounded(self) -> bool:
         """남은 영향이 중요성 미만인가(01의 `materiality_bounded`). 기준치가 있고 크기 마디가 있을 때만 본다."""

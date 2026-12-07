@@ -148,6 +148,23 @@ def _call_line(ws: Workspace, c: dict[str, Any], claims: list[dict[str, Any]],
     return line, labels.merge(parts), masked
 
 
+def _used_queries(calls: list[dict[str, Any]], opt: Any) -> tuple[list[list[str]], str]:
+    """`queries` 빈칸 선택지와 같은 행동·목적으로 이 마디에서 이미 실행한 검색어 묶음과 그 표시."""
+    if "queries" not in opt.blanks:
+        return [], labels.PUBLIC
+    purpose = (opt.args or {}).get("purpose")
+    used: list[list[str]] = []
+    labs: list[str] = []
+    for c in calls:
+        if c.get("action") != opt.action or not c.get("ok") or (c.get("purpose") or None) != (purpose or None):
+            continue
+        qs = sorted({q for q in (c.get("args") or {}).get("queries") or [] if isinstance(q, str)})
+        if qs and qs not in used:
+            used.append(qs)
+            labs.append(c.get("query_label") or labels.INTERNAL)
+    return used, labels.merge(labs) if labs else labels.PUBLIC
+
+
 def build(ws: Workspace, node: Any, options: list[Any], *, wv: WsView | None = None, last_note: Any = None,
           remaining: dict[str, int] | None = None, steps_left: int | None = None) -> Bundle:
     """마디 카드, 선택지, 최근 행동 3건의 결과, 직전 거부 사유, 남은 한도."""
@@ -155,6 +172,7 @@ def build(ws: Workspace, node: Any, options: list[Any], *, wv: WsView | None = N
     b = Bundle()
     add_node_full(b, node, wv, focus=True, steps_left=steps_left)
     by_handle: dict[str, Any] = {}
+    node_calls = [c for c in jsonl.read(ws.calls_file) if c.get("node_id") == node.node_id]
     for i, opt in enumerate(options, 1):
         oh = b.handles.issue("O", f"option:{i}")
         th = _target(b, ws, wv, opt.target)
@@ -170,6 +188,11 @@ def build(ws: Workspace, node: Any, options: list[Any], *, wv: WsView | None = N
             masked = None       # 가린 choose에서는 대상이 internal인 빈칸 선택지를 뺀다
         b.add(line, opt.label, handle=oh, masked_text=masked)
         by_handle[oh] = opt
+        used, ulab = _used_queries(node_calls, opt)
+        if used:
+            # 이미 쓴 검색어를 다시 내면 같은 서명이라 거부된다(repeat). 가림 보기에서는 개수만 보인다
+            b.add(f"  {oh}에 이미 쓴 검색어: " + " / ".join(", ".join(q) for q in used), ulab,
+                  masked_text=f"  {oh}에 이미 쓴 검색어 묶음 {len(used)}개")
     if any("refs" in o.blanks for o in options):
         # refs 빈칸이 고를 주장(이 마디에 붙은 현재 판, 최근 것부터 최대 15). internal이면 가림 카드다(T07)
         mine = [c for c in wv.claims if c.get("node_id") == node.node_id][-15:]

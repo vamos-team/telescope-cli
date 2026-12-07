@@ -199,6 +199,11 @@ def strong_single(claim: dict[str, Any], meta: dict[str, Any] | None) -> bool:
             and meta.get("fact_eligible", True) and not meta.get("after_as_of") and _no_unknown(claim))
 
 
+def on_node(c: dict[str, Any], node: Any) -> bool:
+    """마디에 붙은 주장인가: 그 마디에 적혔거나, 다른 마디에 이미 적혀 이 마디에 붙인(`attached`) 사실."""
+    return c.get("node_id") == node.node_id or c.get("claim_id") in (getattr(node, "attached", None) or [])
+
+
 def sufficient(ws: Workspace, node: Any) -> bool:
     """`value`·`locate` 마디가 충분한가. 강한 단독 증거(T08) 또는 독립 확인(T10)이면 참이다.
 
@@ -211,7 +216,7 @@ def sufficient(ws: Workspace, node: Any) -> bool:
     metas = _metas(ws)
     want = node.target.entity
     view = ledger_store.view(ws)
-    mine = [c for c in view.current() if c.get("node_id") == node.node_id and c.get("kind") == "fact"
+    mine = [c for c in view.current() if on_node(c, node) and c.get("kind") == "fact"
             and (want is None or c.get("subject") == want)]
     if discrepancy(ws, node, view, mine):
         return False
@@ -243,7 +248,7 @@ def discrepancy(ws: Workspace, node: Any, view: Any = None, mine: list[dict[str,
     from ..ledger import store as ledger_store
     view = view or ledger_store.view(ws)
     if mine is None:
-        mine = [c for c in view.current() if c.get("node_id") == node.node_id]
+        mine = [c for c in view.current() if on_node(c, node)]
     ids_ = {c["claim_id"] for c in mine}
     for m in view.marks:
         if m.get("mark") == "link" and m.get("relation") == "conflicts" and \
@@ -255,7 +260,7 @@ def discrepancy(ws: Workspace, node: Any, view: Any = None, mine: list[dict[str,
 def amended(ws: Workspace, node: Any, view: Any = None) -> bool:
     from ..ledger import store as ledger_store
     view = view or ledger_store.view(ws)
-    ids_ = {c["claim_id"] for c in view.current() if c.get("node_id") == node.node_id}
+    ids_ = {c["claim_id"] for c in view.current() if on_node(c, node)}
     return any(m.get("mark") == "review_needed" and m.get("reason") == "amended" and m.get("target") in ids_
                for m in view.marks)
 

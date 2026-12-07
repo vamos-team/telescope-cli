@@ -309,9 +309,11 @@ def collect_options(ws: Workspace, node: Any, calls: list[dict[str, Any]]) -> li
 
 def default_choice(opts: list[Option], node: Any) -> Option | None:
     """`text`, `kind`, `refs`가 필요 없는 첫 선택지. `queries`가 필요하면 마디 질문의 명사 앞 5개를 쓴다.
+    그 검색어로 채운 서명이 이미 실행한 것이면 그 선택지를 건너뛴다.
 
     이 검색어의 표시는 그 마디의 `label`이다.
     """
+    done = getattr(opts, "executed", frozenset()) or frozenset()
     for opt in opts:
         if set(opt.blanks) & {"text", "kind", "refs"}:
             continue
@@ -319,7 +321,10 @@ def default_choice(opts: list[Option], node: Any) -> Option | None:
             qs = nouns(node.question)[:QUERIES_MAX]
             if not qs:
                 continue
-            return dataclasses.replace(opt, args={**opt.args, "queries": qs}, blanks=(), query_label=node.label)
+            args = {**opt.args, "queries": qs}
+            if opt.signer is not None and opt.sign(args) in done:
+                continue        # 같은 검색어로 이미 실행했다. 채워 넣으면 반복이다
+            return dataclasses.replace(opt, args=args, blanks=(), query_label=node.label)
         return opt
     return None
 

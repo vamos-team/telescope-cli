@@ -80,8 +80,9 @@ def counts(node: Node, claim: dict[str, Any]) -> bool:
 def node_claims(view: LedgerView, node: Node) -> list[dict[str, Any]]:
     """마디에 붙은 현재 판 가운데 재검토 표시나 기각 표시가 없고 `counts`를 통과한 주장."""
     out = []
+    attached = set(getattr(node, "attached", None) or [])
     for c in view.current():
-        if c.get("node_id") != node.node_id:
+        if c.get("node_id") != node.node_id and c["claim_id"] not in attached:
             continue
         st = view.marks_of(c["claim_id"])
         if st.review_needed or st.rejected:

@@ -209,6 +209,7 @@ class Node(_Model):
     templates: list[Template] | None = None
     origin: Origin
     basis_claims: list[str] = Field(default_factory=list)
+    attached: list[str] = Field(default_factory=list)  # 다른 마디에 이미 적힌 같은 위치의 사실(다시 적지 않고 이 마디에 센다)
     approved: bool
     scope: Scope = Field(default_factory=Scope)
     size: Size | None = None
@@ -228,7 +229,7 @@ class Node(_Model):
                         (self.stamped_from, "집합 마디")):
             _id(v, NODE_ID_RE, what)
         _id(self.run_id, RUN_ID_RE, "실행 번호")
-        for c in (*self.closed_by, *self.basis_claims):
+        for c in (*self.closed_by, *self.basis_claims, *self.attached):
             _id(c, CLAIM_ID_RE, "주장 번호")
         if not self.question.strip():
             raise ValueError("마디의 질문이 비었다")
