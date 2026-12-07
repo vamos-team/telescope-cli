@@ -19,6 +19,7 @@ type Event struct {
 type Result struct {
 	Text      string // 마지막 답
 	SessionID string // 다음 차례에 Resume 로 넘기면 대화가 이어진다
+	Model     string // 실제로 답한 모델 이름
 }
 
 // Stream 은 질문 하나를 보내고, 진행 사건을 on 으로 넘기면서 끝까지 기다린다. opt.Prompt 가 있어야 한다.
@@ -49,6 +50,7 @@ func Stream(ctx context.Context, opt Options, on func(Event)) (Result, error) {
 			Subtype   string `json:"subtype"`
 			SessionID string `json:"session_id"`
 			IsError   bool   `json:"is_error"`
+			Model     string `json:"model"`
 			Result    string `json:"result"`
 			Message   struct {
 				Content []struct {
@@ -64,6 +66,9 @@ func Stream(ctx context.Context, opt Options, on func(Event)) (Result, error) {
 		}
 		if ev.SessionID != "" {
 			res.SessionID = ev.SessionID
+		}
+		if ev.Type == "system" && ev.Subtype == "init" && ev.Model != "" {
+			res.Model = ev.Model
 		}
 		switch ev.Type {
 		case "assistant":

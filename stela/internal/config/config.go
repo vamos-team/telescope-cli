@@ -15,6 +15,7 @@ type Config struct {
 	ExpiresAt   int64  `json:"expires_at"`   // 토큰 만료 시각(유닉스 초)
 	CanvasID    string `json:"canvas_id"`    // 지금 보고 있는 캔버스
 	CanvasName  string `json:"canvas_name"`  // 그 캔버스의 이름(화면 표시용)
+	Model       string `json:"model"`        // 에이전트 모델(예: opus, sonnet, haiku). 비면 Claude Code 의 기본값
 }
 
 // Path 는 설정 파일의 위치다. STELA_CONFIG 로 바꿀 수 있다.

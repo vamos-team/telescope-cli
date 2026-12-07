@@ -19,7 +19,8 @@ type Session struct {
 	Version string
 	User    string
 	Server  string
-	Dir     string // 사내 자료 폴더(없으면 빈 글)
+	Dir     string        // 사내 자료 폴더(없으면 빈 글)
+	Model   func() string // 고른 모델. 비면 Claude Code 의 기본값
 	Color   bool
 	In      io.Reader
 	Out     io.Writer
@@ -32,6 +33,8 @@ type Session struct {
 	Command func(name string, args []string) (text string, ok bool)
 	// Explain 은 오류를 사용자에게 보일 한 줄로 바꾼다.
 	Explain func(error) string
+
+	shown string // 화면에 마지막으로 알린 모델
 }
 
 var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -149,6 +152,11 @@ func (s *Session) banner(st style) {
 	} else {
 		fmt.Fprintf(s.Out, "%s작업 중인 캔버스가 없습니다. /canvas 로 고르거나, 질문하면서 새로 만들어 달라고 하세요.%s\n", st.dim, st.reset)
 	}
+	model := "Claude Code 기본값"
+	if s.Model != nil && s.Model() != "" {
+		model = s.Model()
+	}
+	fmt.Fprintf(s.Out, "%s모델: %s (/model 로 바꿀 수 있습니다)%s\n", st.dim, model, st.reset)
 	fmt.Fprintf(s.Out, "%s궁금한 것을 평소 말하듯 물어보세요. /help 는 도움말, exit 는 끝내기입니다.%s\n\n", st.dim, st.reset)
 }
 
@@ -160,6 +168,8 @@ const help = `  그냥 질문을 쓰면 됩니다. 예:
   /canvas          내 캔버스 목록
   /canvas 177      작업할 캔버스 정하기
   /canvas none     작업 중인 캔버스 비우기
+  /model           지금 모델 보기
+  /model sonnet    모델 바꾸기 (opus, sonnet, haiku. default 는 Claude Code 기본값)
   /new             새 대화 시작 (앞의 대화를 잊습니다)
   /status          로그인과 연결 상태
   exit             끝내기`
@@ -179,6 +189,10 @@ func (s *Session) turn(ctx context.Context, st style, text, resume string, live 
 	}
 	fmt.Fprintln(s.Out)
 	fmt.Fprintln(s.Out, Render(res.Text, s.Color))
+	if res.Model != "" && res.Model != s.shown {
+		s.shown = res.Model
+		fmt.Fprintf(s.Out, "%s답한 모델: %s%s\n", st.dim, res.Model, st.reset)
+	}
 	fmt.Fprintln(s.Out)
 	return res.SessionID, nil
 }

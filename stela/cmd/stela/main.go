@@ -51,6 +51,8 @@ func main() {
 		err = runTools()
 	case "canvas":
 		err = runCanvas(args[1:])
+	case "model":
+		err = runModel(args[1:])
 	case "statusline":
 		runStatusline()
 	case "claude":
@@ -78,6 +80,9 @@ func usage() {
   stela canvas 177   작업할 캔버스를 정합니다. 이후의 카드와 메모는 이 캔버스에 올라갑니다
   stela canvas none  작업 중인 캔버스를 비웁니다
   stela --canvas 177 "질문"   그 캔버스로 바꿔서 질문합니다
+  stela model        지금 모델을 보여 줍니다
+  stela model sonnet 모델을 정합니다 (opus, sonnet, haiku. default 는 Claude Code 기본값)
+  stela --model haiku "질문"  이번 한 번만 그 모델로 답합니다
   stela login        telescope 계정으로 로그인합니다 (다른 서버: stela login --server <주소>)
   stela logout       로그인 정보를 지웁니다
   stela status       로그인과 연결 상태를 보여 줍니다
@@ -259,10 +264,55 @@ func runMCP() error {
 	return mcp.Serve(ctx, os.Stdin, os.Stdout, "stela", version, tools(cfg))
 }
 
+// modelName 은 입력한 모델 이름을 다듬는다. default 와 빈 글은 Claude Code 기본값이다.
+func modelName(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "default" || s == "기본" {
+		return "", nil
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '[' || r == ']') {
+			return "", errors.New("모델 이름은 opus, sonnet, haiku 또는 모델 번호(예: claude-sonnet-5-5)로 적어 주세요")
+		}
+	}
+	return s, nil
+}
+
+func runModel(args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		if cfg.Model == "" {
+			fmt.Println("모델: Claude Code 기본값")
+		} else {
+			fmt.Println("모델: " + cfg.Model)
+		}
+		fmt.Println("바꾸려면: stela model opus | sonnet | haiku | default")
+		return nil
+	}
+	m, err := modelName(args[0])
+	if err != nil {
+		return err
+	}
+	cfg.Model = m
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	if m == "" {
+		fmt.Println("✓ 이제 Claude Code 기본 모델로 답합니다.")
+	} else {
+		fmt.Printf("✓ 이제 %s 모델로 답합니다.\n", m)
+	}
+	return nil
+}
+
 // chatOpts 는 대화에 넘기는 인자다.
 type chatOpts struct {
 	prompt string
 	canvas string // --canvas 로 준 번호. 비면 설정의 캔버스
+	model  string // --model 로 준 모델. 이번 실행에만 쓴다
 }
 
 func chatArgs(args []string) chatOpts {
@@ -271,6 +321,11 @@ func chatArgs(args []string) chatOpts {
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--canvas" && i+1 < len(args) {
 			o.canvas = args[i+1]
+			i++
+			continue
+		}
+		if args[i] == "--model" && i+1 < len(args) {
+			o.model = args[i+1]
 			i++
 			continue
 		}
@@ -471,6 +526,20 @@ func runChat(o chatOpts) error {
 		return c.CanvasID, c.CanvasName
 	}
 	current()
+	once, err := modelName(o.model)
+	if err != nil {
+		return err
+	}
+	// model 은 설정을 다시 읽는다(대화 중에 /model 로 바꿀 수 있다). --model 이 있으면 그것이 이긴다
+	model := func() string {
+		if once != "" {
+			return once
+		}
+		if c, err := config.Load(); err == nil {
+			return c.Model
+		}
+		return ""
+	}
 	name := cfg.UserName
 	if name == "" {
 		name = cfg.EmployeeNo
@@ -481,13 +550,14 @@ func runChat(o chatOpts) error {
 		Version: version, User: name, Server: cfg.Server, Dir: cfg.InternalDir,
 		Color: tty && os.Getenv("NO_COLOR") == "", In: os.Stdin, Out: os.Stdout,
 		Canvas: current,
+		Model:  model,
 		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
 			label := ""
 			if id, nm := current(); id != "" {
 				label = fmt.Sprintf("%s번 「%s」", id, nm)
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt,
-				Canvas: label, Resume: resume, Dialog: dialog}, on)
+				Canvas: label, Resume: resume, Dialog: dialog, Model: model()}, on)
 		},
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
@@ -495,6 +565,9 @@ func runChat(o chatOpts) error {
 				return capture(func() error { return runCanvas(args) }), true
 			case "status":
 				return capture(runStatus), true
+			case "model":
+				once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
+				return capture(func() error { return runModel(args) }), true
 			}
 			return "", false
 		},
