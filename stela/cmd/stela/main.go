@@ -31,7 +31,7 @@ import (
 	"stela/internal/view"
 )
 
-const version = "0.7.0"
+const version = "0.8.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -605,6 +605,7 @@ func runChat(o chatOpts) error {
 		},
 		Explain: auth.Explain,
 		View:    openView,
+		Home:    home,
 	}
 	if !dialog {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -807,6 +808,56 @@ func choose(names []string, question string, yes bool) (int, error) {
 		return -1, nil
 	}
 	return i, nil
+}
+
+// home 은 첫 화면에 보일 정보를 모은다. 받지 못한 것은 비워 두어 첫 화면이 막히지 않게 한다.
+func home() chat.Home {
+	var h chat.Home
+	cfg, err := config.Load()
+	if err != nil || cfg.Server == "" {
+		return h
+	}
+	if cfg.KeepUntil > 0 {
+		h.Keep = time.Unix(cfg.KeepUntil, 0).Format("1월 2일") + "까지 로그인 유지"
+	}
+	if cfg.CanvasID == "" {
+		return h
+	}
+	c := api.New(cfg.Server, auth.TokenSource(cfg))
+	c.Renew = auth.Renewer(cfg)
+	user := canvas.ForUser(c)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	data, err := user.Read(ctx, cfg.CanvasID)
+	if err != nil {
+		return h
+	}
+	info := &chat.CanvasInfo{ID: cfg.CanvasID, Name: cfg.CanvasName, Kinds: map[string]int{}, With: -1}
+	if cv, ok := data["canvas"].(map[string]any); ok {
+		if name, _ := cv["name"].(string); name != "" {
+			info.Name = name
+		}
+		// 서버가 준 시각을 그대로 적는다(시간대를 짐작해 "몇 시간 전"으로 바꾸지 않는다).
+		if at, _ := cv["updated_at"].(string); len(at) >= 16 {
+			if t, err := time.Parse("2006-01-02T15:04", at[:16]); err == nil {
+				info.Updated = t.Format("1월 2일 15:04") + " 고침"
+			}
+		}
+	}
+	cards, _ := data["cards"].([]any)
+	for _, x := range cards {
+		if m, ok := x.(map[string]any); ok {
+			if k, _ := m["kind"].(string); k != "" {
+				info.Kinds[k]++
+			}
+		}
+	}
+	if sh, err := user.Shares(ctx, cfg.CanvasID); err == nil {
+		// 소유자와 명단을 합친 사람 가운데 나를 뺀 수다. 내가 소유자든 초대받은 사람이든 명단의 수와 같다.
+		info.With = len(sh.Members)
+	}
+	h.Canvas = info
+	return h
 }
 
 // openView 는 지금 작업 중인 캔버스를 터미널 화면으로 연다. 설정을 다시 읽어, 대화 중에 바뀐 캔버스를 따른다.

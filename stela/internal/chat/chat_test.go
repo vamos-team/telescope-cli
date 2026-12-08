@@ -47,12 +47,69 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"[7번 시험 캔버스]", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 캔버스", "│ •‿• │", "  7 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
 	}
 	if len(resumes) != 2 || resumes[0] != "" || resumes[1] != "" {
 		t.Fatalf("/new 뒤에는 새 대화여야 합니다: %v", resumes)
+	}
+}
+
+func TestHomeScreen(t *testing.T) {
+	s := &Session{Version: "9.9", User: "가나", Model: func() string { return "" }}
+	h := Home{Keep: "12월 22일까지 로그인 유지", Canvas: &CanvasInfo{ID: "7", Name: "아주 긴 이름의 시험 캔버스 " + strings.Repeat("가", 40),
+		Kinds: map[string]int{"memo": 3, "table": 5, "doc": 9, "compare": 1}, With: 2, Updated: "12월 8일 09:32 고침"}}
+	for _, w := range []int{120, 80, 40} {
+		out := s.home(newStyle(false), h, w)
+		for _, l := range strings.Split(out, "\n") {
+			if width(l) > max(w, 70) {
+				t.Errorf("너비 %d 에서 줄이 넘칩니다(%d칸): %q", w, width(l), l)
+			}
+		}
+		for _, want := range []string{"╭──▴──╮", "telescope-cli 9.9", "● 가나 님", "12월 22일까지 로그인 유지", "메모 3", "/view"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("너비 %d: %q 가 없습니다:\n%s", w, want, out)
+			}
+		}
+		// 상자의 세 줄은 너비가 같아야 한다.
+		var box []int
+		for _, l := range strings.Split(out, "\n") {
+			if strings.Contains(l, "╭ 작업") || strings.HasPrefix(l, "  │") || strings.HasPrefix(l, "  ╰──") {
+				box = append(box, width(l))
+			}
+		}
+		if len(box) != 4 || box[0] != box[1] || box[1] != box[2] || box[2] != box[3] {
+			t.Errorf("너비 %d: 상자 줄 너비 %v\n%s", w, box, out)
+		}
+	}
+	out := s.home(newStyle(false), Home{}, 80)
+	if !strings.Contains(out, "아직 정하지 않았습니다") || strings.Contains(out, "/view") {
+		t.Errorf("캔버스가 없을 때:\n%s", out)
+	}
+}
+
+func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
+	var out bytes.Buffer
+	var asked, cmds []string
+	views := 0
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("2\n질문\n1\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "7", "시험 캔버스" },
+		Ask: func(_ context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
+			asked = append(asked, prompt)
+			return agent.Result{Text: "답"}, nil
+		},
+		Command: func(name string, _ []string) (string, bool) { cmds = append(cmds, name); return "목록", true },
+		Explain: func(err error) string { return err.Error() },
+		View:    func() (string, error) { views++; return "", nil },
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	// 첫 입력의 2 는 /canvas 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
+	if len(cmds) != 1 || cmds[0] != "canvas" || len(asked) != 2 || asked[1] != "1" || views != 0 {
+		t.Errorf("명령 %v, 질문 %v, 화면 %d", cmds, asked, views)
 	}
 }

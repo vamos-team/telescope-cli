@@ -33,6 +33,8 @@ type Session struct {
 	Command func(name string, args []string) (text string, ok bool)
 	// Explain 은 오류를 사용자에게 보일 한 줄로 바꾼다.
 	Explain func(error) string
+	// Home 은 첫 화면에 보일 정보를 모아 준다. nil 이면 캔버스 이름만 보인다.
+	Home func() Home
 	// View 는 캔버스 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
 	View func() (ask string, err error)
 
@@ -128,38 +130,30 @@ func (p *progress) end() {
 const thinking = "생각하고 있습니다"
 
 func (s *Session) prompt(st style) string {
-	id, name := s.Canvas()
-	tag := "캔버스 없음"
-	if id != "" {
-		tag = id + "번"
-		if name != "" {
-			r := []rune(name)
-			if len(r) > 24 {
-				name = string(r[:24]) + "…"
-			}
-			tag += " " + name
-		}
+	// 이름은 첫 화면과 /canvas 에서 보이므로, 입력 칸 앞에는 번호만 둔다.
+	id, _ := s.Canvas()
+	if id == "" {
+		return fmt.Sprintf("  %s캔버스 없음 ›%s ", st.dim, st.reset)
 	}
-	return fmt.Sprintf("%s[%s]%s %s›%s ", st.dim, tag, st.reset, st.accent, st.reset)
+	return fmt.Sprintf("  %s%s%s ›%s ", st.bold, st.accent, id, st.reset)
 }
 
-func (s *Session) banner(st style) {
-	fmt.Fprintf(s.Out, "%s%sstela%s %s%s · telescope-cli%s\n", st.bold, st.accent, st.reset, st.dim, s.Version, st.reset)
-	fmt.Fprintf(s.Out, "%s 님, 안녕하세요. telescope 에 연결되어 있습니다.\n", s.User)
-	if s.Dir != "" {
-		fmt.Fprintf(s.Out, "%s사내 자료: %s (이 폴더의 내용은 밖으로 보내지 않습니다)%s\n", st.dim, s.Dir, st.reset)
+func (s *Session) banner(st style, live bool) (hasCanvas bool) {
+	h := Home{}
+	if s.Home != nil {
+		h = s.Home()
 	}
-	if id, name := s.Canvas(); id != "" {
-		fmt.Fprintf(s.Out, "%s작업 중인 캔버스: %s번 %s%s\n", st.dim, id, name, st.reset)
-	} else {
-		fmt.Fprintf(s.Out, "%s작업 중인 캔버스가 없습니다. /canvas 로 고르거나, 질문하면서 새로 만들어 달라고 하세요.%s\n", st.dim, st.reset)
+	if h.Canvas == nil {
+		if id, name := s.Canvas(); id != "" {
+			h.Canvas = &CanvasInfo{ID: id, Name: name, With: -1}
+		}
 	}
-	model := "Claude Code 기본값"
-	if s.Model != nil && s.Model() != "" {
-		model = s.Model()
+	w := 80
+	if live {
+		w = cols()
 	}
-	fmt.Fprintf(s.Out, "%s모델: %s (/model 로 바꿀 수 있습니다)%s\n", st.dim, model, st.reset)
-	fmt.Fprintf(s.Out, "%s궁금한 것을 평소 말하듯 물어보세요. /help 는 도움말, exit 는 끝내기입니다.%s\n\n", st.dim, st.reset)
+	fmt.Fprint(s.Out, s.home(st, h, w))
+	return h.Canvas != nil
 }
 
 const help = `  그냥 질문을 쓰면 됩니다. 예:
@@ -214,7 +208,8 @@ func (s *Session) Once(ctx context.Context, text string, live bool) error {
 // Run 은 대화 화면을 돈다.
 func (s *Session) Run(live bool) error {
 	st := newStyle(s.Color)
-	s.banner(st)
+	hasCanvas := s.banner(st, live)
+	first := true // 첫 화면의 번호는 첫 입력에서만 듣는다. 그 뒤의 "1" 은 에이전트에게 하는 대답일 수 있다
 	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out}
 	defer ed.restore()
 	resume := ""
@@ -254,6 +249,11 @@ func (s *Session) Run(live bool) error {
 		}
 		if line == "" {
 			continue
+		}
+		if cmd := shortcut(line, hasCanvas); cmd != "" && first {
+			line = cmd
+		} else {
+			first = false
 		}
 		switch strings.ToLower(line) {
 		case "exit", "quit", "/exit", "/quit", "/q", "종료", "끝":
