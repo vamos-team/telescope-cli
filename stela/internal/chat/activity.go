@@ -46,6 +46,8 @@ func Activity(tool string, in map[string]any) string {
 		return "문서의 목차를 봅니다"
 	case "get_document_unit":
 		return "문서 본문을 읽습니다"
+	case "find_in_document":
+		return with("문서 안에서 찾습니다", arg(in, "q"))
 	case "get_dashboard":
 		return with("주요 지표를 받습니다", strings.TrimSpace(arg(in, "companies")+" "+arg(in, "metrics")))
 	case "list_canvases":

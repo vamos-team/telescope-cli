@@ -26,7 +26,7 @@
 
 | 묶음 | 도구 |
 |---|---|
-| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `get_dashboard` |
+| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `find_in_document`, `get_dashboard` |
 | 캔버스 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
@@ -45,7 +45,7 @@ stela는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 | 필요한 것 | 상태 |
 |---|---|
-| 문서 내용 검색 (`GET /api/v1/documents/search`) | telescope 이슈 #539. 반영되면 도구를 더합니다 |
+| 문서 내용 검색 (`GET /api/v1/documents/search`) | telescope 이슈 #539. 반영되면 도구를 더합니다. 그때까지는 `find_in_document`가 문서 하나의 본문을 받아 낱말로 찾습니다 |
 | 계정별·분기별 수치와 계정 키 목록 | telescope 이슈 #540 |
 | 오래 유지되는 로그인 (리프레시 토큰) | 반영됨. 한 번 로그인하면 14일 동안 유지됩니다 |
 
