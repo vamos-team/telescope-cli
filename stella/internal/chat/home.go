@@ -79,7 +79,7 @@ func (s *Session) home(st style, h Home, w int) string {
 	}
 	line("  %s●%s %s 님  %s", st.ok, st.reset, s.User, d(status))
 	if s.Dir != "" {
-		line("  %s", d("사내 자료: "+s.Dir+" (이 폴더의 내용은 밖으로 보내지 않습니다)"))
+		line("  %s", d("사내 자료: "+s.Dir+" (telescope 서버로는 보내지 않습니다. 읽은 내용은 에이전트 모델로 전달됩니다)"))
 	}
 	line("")
 

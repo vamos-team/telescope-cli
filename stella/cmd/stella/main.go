@@ -209,7 +209,7 @@ func runLogin() error {
 			fmt.Println("! 그 폴더를 찾지 못했습니다. 사내 자료 없이 시작합니다. 나중에 stella login 으로 다시 정할 수 있습니다.")
 			dir = ""
 		} else {
-			fmt.Println("✓ 이 폴더의 파일만 읽습니다. 파일 내용은 밖으로 보내지 않습니다.")
+			fmt.Println("✓ 이 폴더의 파일만 읽습니다. 파일 내용은 telescope 서버로 보내지 않습니다.\n  다만 에이전트가 읽은 내용은 답을 만들기 위해 에이전트 모델(Claude)로 전달됩니다.")
 		}
 	}
 	cfg.InternalDir = dir

@@ -24,7 +24,7 @@ func TestActivity(t *testing.T) {
 	if got := Activity("search_filing_tables", map[string]any{"q": "영업이익"}); got != "telescope에서 공시 표를 찾습니다: 영업이익" {
 		t.Fatal(got)
 	}
-	if got := Activity("Read", nil); !strings.Contains(got, "밖으로 보내지 않음") {
+	if got := Activity("Read", nil); !strings.Contains(got, "에이전트 모델로 전달") || !strings.Contains(got, "telescope로는 보내지 않음") {
 		t.Fatal(got)
 	}
 }

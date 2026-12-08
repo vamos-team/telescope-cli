@@ -90,11 +90,11 @@ func Activity(tool string, in map[string]any) string {
 	case "canvas_changes":
 		return "페이지에서 바뀐 내용을 확인합니다"
 	case "list_internal_files", "Glob":
-		return "사내 자료 폴더를 봅니다 (밖으로 보내지 않음)"
+		return "사내 자료 폴더를 봅니다 (에이전트 모델로 전달, telescope로는 보내지 않음)"
 	case "read_internal_file", "Read":
-		return "사내 자료를 읽습니다 (밖으로 보내지 않음)"
+		return "사내 자료를 읽습니다 (에이전트 모델로 전달, telescope로는 보내지 않음)"
 	case "search_internal_files", "Grep":
-		return with("사내 자료에서 찾습니다 (밖으로 보내지 않음)", arg(in, "query", "pattern"))
+		return with("사내 자료에서 찾습니다 (에이전트 모델로 전달, telescope로는 보내지 않음)", arg(in, "query", "pattern"))
 	}
 	return "작업 중입니다"
 }
