@@ -1,0 +1,90 @@
+// Package config 는 사용자 설정(~/.config/stella/config.json)을 읽고 쓴다. 비밀 값은 넣지 않는다.
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+type Config struct {
+	Server      string `json:"server"`       // telescope 주소. 예: https://host
+	EmployeeNo  string `json:"employee_no"`  // 로그인한 사번
+	UserName    string `json:"user_name"`    // 로그인한 사용자 이름(있으면)
+	InternalDir string `json:"internal_dir"` // 사내 자료 폴더. 비면 쓰지 않는다
+	ReportDir   string `json:"report_dir"`   // 보고서를 저장하는 폴더. 비면 문서 폴더 아래 stella
+	ExpiresAt   int64  `json:"expires_at"`   // 토큰 만료 시각(유닉스 초). 지나면 로그인 유지 토큰으로 새로 받는다
+	KeepUntil   int64  `json:"keep_until"`   // 비밀번호 없이 로그인이 유지되는 기한(유닉스 초)
+	CanvasID    string `json:"canvas_id"`    // 지금 보고 있는 페이지
+	CanvasName  string `json:"canvas_name"`  // 그 페이지의 이름(화면 표시용)
+	Model       string `json:"model"`        // 에이전트 모델(예: opus, sonnet, haiku). 비면 Claude Code 의 기본값
+}
+
+// Path 는 설정 파일의 위치다. STELLA_CONFIG 로 바꿀 수 있다.
+func Path() string {
+	if p := os.Getenv("STELLA_CONFIG"); p != "" {
+		return p
+	}
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Join(base, "stella", "config.json")
+}
+
+// migrate 는 이 도구의 예전 이름(stela)으로 쓰던 설정 폴더를 새 이름의 폴더로 옮긴다.
+// 새 폴더가 이미 있거나 STELLA_CONFIG 로 위치를 따로 정했으면 건드리지 않는다.
+func migrate() {
+	if os.Getenv("STELLA_CONFIG") != "" {
+		return
+	}
+	dir := filepath.Dir(Path())
+	old := filepath.Join(filepath.Dir(dir), "stela")
+	if _, err := os.Stat(dir); err == nil {
+		return
+	}
+	if _, err := os.Stat(old); err != nil {
+		return
+	}
+	_ = os.Rename(old, dir)
+}
+
+// Load 는 설정을 읽는다. 파일이 없으면 빈 설정이다.
+func Load() (*Config, error) {
+	migrate()
+	b, err := os.ReadFile(Path())
+	if os.IsNotExist(err) {
+		return &Config{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := &Config{}
+	if err := json.Unmarshal(b, c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Config) Save() error {
+	p := Path()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	// 다른 stella 가 반쯤 쓰인 파일을 읽지 않게, 옆에 다 쓴 뒤 바꿔 끼운다.
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".config-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
+}
