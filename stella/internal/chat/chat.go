@@ -184,22 +184,35 @@ func (s *Session) banner(st style, live bool) (hasCanvas bool) {
 	return h.Canvas != nil
 }
 
-const help = `  그냥 질문을 쓰면 됩니다. 예:
+const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     SKT 2025년 분기별 영업이익을 표로 보여 줘
+    사업보고서에서 사고 관련 비용이 얼마인지 찾아 줘
     방금 내용을 캔버스에 정리해 줘
     지금 캔버스 기준으로 다시 분석해 줘
+    홍길동 님을 이 캔버스에 초대해 줘
 
-  /view            캔버스 화면 열기 (카드 보기, 찾아서 올리기, 지우기)
-  /canvas          내 캔버스 목록
-  /canvas 177      작업할 캔버스 정하기
-  /canvas none     작업 중인 캔버스 비우기
-  /share           이 캔버스를 함께 쓰는 사람 (초대는 "홍길동 님 초대해 줘"처럼 말로)
-  /model           지금 모델 보기
-  /model sonnet    모델 바꾸기 (opus, sonnet, haiku. default 는 Claude Code 기본값)
-  /new             새 대화 시작 (앞의 대화를 잊습니다)
-  /status          로그인과 연결 상태
-  /logout          로그아웃하고 끝내기
-  exit             끝내기`
+  / 를 치면 명령 목록이 뜹니다. ↑↓ 로 고르고 Enter 로 실행합니다.
+
+  캔버스
+    /view           캔버스 화면을 엽니다 (카드 보기, 찾아서 올리기, 지우기)
+    /canvas         내 캔버스 목록을 봅니다
+    /canvas 177     작업할 캔버스를 바꿉니다 (none 을 넣으면 비웁니다)
+    /share          이 캔버스를 함께 쓰는 사람을 봅니다
+
+  대화
+    /new            새 대화를 시작합니다 (앞의 대화를 잊습니다)
+    /model          지금 모델을 봅니다
+    /model sonnet   모델을 바꿉니다 (opus, sonnet, haiku, default)
+
+  계정
+    /status         로그인과 연결 상태를 봅니다
+    /logout         로그아웃하고 끝냅니다
+    /exit           끝냅니다 (exit 만 쳐도 됩니다)
+
+  캔버스 화면에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
+  a 로 고른 카드에 대해 질문하고, d 로 지우고, q 로 돌아옵니다.
+
+  답을 기다리는 중에 Ctrl-C 를 누르면 멈춥니다.`
 
 // turn 은 질문 하나를 보내고 답을 그린다. 돌려주는 값은 이어 갈 대화 번호.
 func (s *Session) turn(ctx context.Context, st style, text, resume string, live bool) (string, error) {

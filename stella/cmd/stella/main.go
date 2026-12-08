@@ -80,25 +80,36 @@ func main() {
 }
 
 func usage() {
-	fmt.Print(`stella (telescope-cli) ` + version + `
+	fmt.Print("stella " + version + " · telescope-cli\n" + `터미널에서 평소 말하듯 물으면 telescope의 공시와 재무 자료를 찾아 답하고,
+telescope 캔버스에 정리합니다.
 
-  stella              대화를 시작합니다
-  stella "질문"        질문 하나에 답하고 끝냅니다
-  stella view         작업 중인 캔버스를 터미널 화면으로 엽니다 (대화 중에는 /view)
-  stella canvas       내 캔버스 목록을 보여 줍니다 (* 는 지금 작업 중인 캔버스)
-  stella canvas 177   작업할 캔버스를 정합니다. 이후의 카드와 메모는 이 캔버스에 올라갑니다
-  stella canvas none  작업 중인 캔버스를 비웁니다
-  stella share        작업 중인 캔버스를 누구와 함께 쓰는지 보여 줍니다
-  stella share add 홍길동         찾아서 편집 권한으로 초대합니다 (보기 권한: 끝에 view)
-  stella share remove 홍길동      공유 명단에서 뺍니다
-  stella --canvas 177 "질문"   그 캔버스로 바꿔서 질문합니다
-  stella model        지금 모델을 보여 줍니다
-  stella model sonnet 모델을 정합니다 (opus, sonnet, haiku. default 는 Claude Code 기본값)
-  stella --model haiku "질문"  이번 한 번만 그 모델로 답합니다
-  stella login        telescope 계정으로 로그인합니다 (다른 서버: stella login --server <주소>)
-  stella logout       로그인 정보를 지웁니다
-  stella status       로그인과 연결 상태를 보여 줍니다
-  stella tools        에이전트가 쓸 수 있는 도구 목록을 보여 줍니다
+시작하기
+  stella login                  telescope 계정으로 로그인합니다 (한 번 하면 14일 동안 유지됩니다)
+  stella                        대화를 시작합니다
+  stella "질문"                 질문 하나에 답하고 끝냅니다
+
+캔버스
+  stella canvas                 내 캔버스 목록을 봅니다 (* 가 작업 중인 캔버스)
+  stella canvas 177             작업할 캔버스를 정합니다. 카드와 메모는 이 캔버스에 올라갑니다
+  stella canvas none            작업 중인 캔버스를 비웁니다
+  stella view                   작업 중인 캔버스를 터미널 화면으로 엽니다
+  stella --canvas 177 "질문"    그 캔버스로 바꿔서 질문합니다
+
+함께 쓰기
+  stella share                  이 캔버스를 함께 쓰는 사람을 봅니다
+  stella share add 홍길동       찾아서 편집 권한으로 초대합니다 (보기 권한은 끝에 view)
+  stella share remove 홍길동    공유 명단에서 뺍니다
+
+설정
+  stella model                  지금 모델을 봅니다
+  stella model sonnet           모델을 정합니다 (opus, sonnet, haiku. default 는 Claude Code 기본값)
+  stella --model haiku "질문"   이번 한 번만 그 모델로 답합니다
+  stella status                 로그인과 연결 상태를 봅니다
+  stella logout                 로그아웃합니다
+  stella login --server <주소>  다른 telescope 서버에 로그인합니다
+  stella tools                  에이전트가 쓸 수 있는 도구 목록을 봅니다
+
+대화 안에서는 / 를 치면 쓸 수 있는 명령이 뜹니다.
 `)
 }
 
