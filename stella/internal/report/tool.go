@@ -83,6 +83,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 							"basis":   map[string]any{"type": "string", "enum": []string{"consolidated", "separate"}, "description": "chart 의 재무제표 기준입니다. 기본은 consolidated(연결)입니다."},
 							"unit":    map[string]any{"type": "string", "enum": []string{"eok", "bil", "tril"}, "description": "chart 의 금액 단위입니다. eok(억원), bil(십억원), tril(조원). 기본은 eok 입니다."},
 							"tableId": tool.Prop("string", "table 의 표 번호입니다."),
+							"title":   tool.Prop("string", "table 의 제목입니다. 비우면 원래 표의 제목을 씁니다. 원문 표는 제목이 없거나 어색할 때가 많으니 무슨 표인지 알 수 있게 적습니다."),
 							"rows":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "table 에서 보일 행의 순서 번호입니다(0부터). 비우면 앞에서부터 보입니다."},
 							"caption": tool.Prop("string", "chart, table 아래에 붙는 설명입니다."),
 						}}},
@@ -107,6 +108,7 @@ type blockIn struct {
 	Basis   string `json:"basis"`
 	Unit    string `json:"unit"`
 	TableID string `json:"tableId"`
+	Title   string `json:"title"`
 	Rows    []int  `json:"rows"`
 	Caption string `json:"caption"`
 }
@@ -447,6 +449,9 @@ func (w *writer) table(ctx context.Context, b blockIn) (*Table, error) {
 			parts = append(parts, "접수일 "+raw.RceptDate)
 		}
 		t.Source = strings.Join(parts, " · ")
+	}
+	if v := strings.TrimSpace(b.Title); v != "" {
+		t.Title = v
 	}
 	if t.Title == "" {
 		t.Title = "표"

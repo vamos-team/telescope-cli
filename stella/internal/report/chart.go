@@ -272,7 +272,7 @@ func drawXY(sp *Spec) string {
 			y = yr(r.Value)
 		}
 		s.add(`<line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" class="ref"/>`, pl, W-pr, y, y)
-		s.text(W-pr-4, y-4, "ax", "end", r.Label)
+		s.text(pl+4, y-4, "ax", "start", r.Label) // 마지막 값의 글자와 겹치지 않게 왼쪽에 적는다
 	}
 	xc := func(i int) float64 { return pl + (float64(i)+0.5)*gw }
 	draw := func(ln Series, y func(float64) float64) {
@@ -300,8 +300,12 @@ func drawXY(sp *Spec) string {
 			v := *ln.Points[i].Value
 			s.add(`<circle cx="%.1f" cy="%.1f" r="3.4" fill="%s" stroke="#fff" stroke-width="1.4"><title>%s</title></circle>`,
 				xc(i), y(v), col(ln), html.EscapeString(sp.Labels[i]+" · "+ln.Name+" "+num(v, ln.Format)))
-			if i == last || (len(bars) == 0 && n <= 8) {
+			switch {
+			case len(bars) == 0 && n <= 8:
 				s.text(xc(i), math.Max(pt+2, y(v)-8), "val", "middle", num(v, ln.Format))
+			case i == last:
+				// 막대 위의 값과 겹치지 않게 점의 오른쪽에 적는다.
+				s.text(xc(i)+7, y(v)+4, "val b", "start", num(v, ln.Format))
 			}
 		}
 	}
@@ -339,6 +343,10 @@ func drawRank(sp *Spec) string {
 	if len(items) == 0 || hi <= 0 {
 		return ""
 	}
+	anyHL := false
+	for _, it := range items {
+		anyHL = anyHL || it.hl
+	}
 	const W = 520.0
 	H := 16 + float64(len(items))*44
 	var s svg
@@ -347,10 +355,10 @@ func drawRank(sp *Spec) string {
 		y := 10 + float64(i)*44
 		w := math.Max(1, (W-210)*math.Max(0, it.v)/hi)
 		fill, class := palette[0], "lbl"
-		if !it.hl {
-			fill = "#b9c6d6"
-		} else {
+		if it.hl {
 			class = "lbl b"
+		} else if anyHL {
+			fill = "#b9c6d6" // 강조한 회사가 있을 때만 나머지를 흐리게 한다
 		}
 		s.text(0, y+18, class, "start", fmt.Sprintf("%d  %s", i+1, it.name))
 		s.add(`<rect x="110" y="%.1f" width="%.1f" height="26" rx="3" fill="%s"/>`, y, w, fill)

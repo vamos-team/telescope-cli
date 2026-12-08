@@ -130,7 +130,7 @@ func TestWriteReport(t *testing.T) {
 		{"type": "chart", "kind": "growth_rev_op", "company": "LGU+"},
 		{"type": "chart", "kind": "peer_opm"},
 		{"type": "table", "tableId": "tbl-1", "rows": []int{0, 2}, "caption": "손익계산서 요약입니다."},
-		{"type": "table", "tableId": "ir:x#t9"},
+		{"type": "table", "tableId": "ir:x#t9", "title": "분기별 가입자"},
 		{"type": "note", "text": "확인하지 못한 것\n- 하나"},
 	}
 	res, err := run(t, o, c, map[string]any{"title": "가나통신 수익성: 2025년 급락", "lead": "이익률이 떨어졌습니다.", "usesInternal": true,
@@ -155,7 +155,7 @@ func TestWriteReport(t *testing.T) {
 		"<p>첫 문단입니다. 이어지는 줄입니다.</p>",
 		"가나통신 매출·영업이익 &lt;추이&gt;", `<svg class="chart"`, "매출(억원)", "영업이익률(%)", "170,992", "6.3%",
 		"전기 대비 -4.7%", "전기 대비 -3.9%p", "값이 없는 칸 1개", "근거 공시 표 1개", "가장 늦은 공시 접수일 2026-03-10",
-		"1  다라통신", "17,099,200.50", "전체 3행 가운데 2행만", "단위 백만원", "(879)", "그림을 모델이 읽은 표",
+		"1  다라통신", "17,099,200.50", "전체 3행 가운데 2행만", "단위 백만원", "(879)", "그림을 모델이 읽은 표", "<h3>분기별 가입자</h3>", "<h3>가나통신 연결 손익계산서</h3>",
 		`<div class="note">`,
 	} {
 		if !strings.Contains(h, want) {
