@@ -47,7 +47,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 캔버스", "▜█▐██▌█▛", "  7 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 캔버스", "│ •‿• │", "  7 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
@@ -68,7 +68,7 @@ func TestHomeScreen(t *testing.T) {
 				t.Errorf("너비 %d 에서 줄이 넘칩니다(%d칸): %q", w, width(l), l)
 			}
 		}
-		for _, want := range []string{"▟██████▙", "telescope-cli 9.9", "● 가나 님", "12월 22일까지 로그인 유지", "메모 3", "/view"} {
+		for _, want := range []string{"╭──▴──╮", "telescope-cli 9.9", "● 가나 님", "12월 22일까지 로그인 유지", "메모 3", "/view"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("너비 %d: %q 가 없습니다:\n%s", w, want, out)
 			}
