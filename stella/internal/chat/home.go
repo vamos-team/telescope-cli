@@ -70,6 +70,22 @@ func (s *Session) home(st style, h Home, w int) string {
 		line("  %s%s%s%s %s", st.bold, st.accent, logo[i], st.reset, mascot[i])
 	}
 	line("")
+	acct := s.account()
+	if !acct.LoggedIn {
+		line("  %s○%s 로그인이 필요합니다  %s", st.warn, st.reset, d("· 사번과 비밀번호로 로그인하면 14일 동안 유지됩니다"))
+		if acct.Dir != "" {
+			line("  %s", d("사내 자료: "+short(acct.Dir)))
+		}
+		line("")
+		line("  %s", d("먼저 할 일"))
+		for i, c := range choices(acct, false) {
+			line("  %s  %d%s  %s%s%s", st.accent, i+1, st.reset, c.label, strings.Repeat(" ", max(2, 28-width(c.label))), d(c.cmd))
+		}
+		line("")
+		line("  %s", d("번호를 누르거나 명령을 입력하세요.  /help"))
+		line("")
+		return b.String()
+	}
 	status := "· telescope 연결됨"
 	if h.Keep != "" {
 		status += " · " + h.Keep
@@ -77,9 +93,9 @@ func (s *Session) home(st style, h Home, w int) string {
 	if s.Model != nil && s.Model() != "" {
 		status += " · 모델 " + s.Model()
 	}
-	line("  %s●%s %s 님  %s", st.ok, st.reset, s.User, d(status))
-	if s.Dir != "" {
-		line("  %s", d("사내 자료: "+s.Dir+" (telescope 서버로는 보내지 않습니다. 읽은 내용은 에이전트 모델로 전달됩니다)"))
+	line("  %s●%s %s 님  %s", st.ok, st.reset, acct.User, d(status))
+	if acct.Dir != "" {
+		line("  %s", d("사내 자료: "+short(acct.Dir)+" (telescope 서버로는 보내지 않습니다. 읽은 내용은 에이전트 모델로 전달됩니다)"))
 	}
 	line("")
 
@@ -127,29 +143,20 @@ func (s *Session) home(st style, h Home, w int) string {
 			add("· "+c.Updated, "\033[2m")
 		}
 		box("작업 중인 페이지", name, strings.Join(parts, "  "))
-		line("")
-		line("  %s", d("이어서 할 수 있는 일"))
-		line("  %s  1%s  페이지 화면 열기            %s", st.accent, st.reset, d("/view"))
-		line("  %s  2%s  다른 페이지로 바꾸기        %s", st.accent, st.reset, d("/page"))
 	} else {
 		box("작업 중인 페이지", "아직 정하지 않았습니다")
-		line("")
+	}
+	line("")
+	if h.Canvas != nil {
+		line("  %s", d("이어서 할 수 있는 일"))
+	} else {
 		line("  %s", d("먼저 할 수 있는 일"))
-		line("  %s  1%s  내 페이지에서 고르기        %s", st.accent, st.reset, d("/page"))
+	}
+	for i, c := range choices(acct, h.Canvas != nil) {
+		line("  %s  %d%s  %s%s%s", st.accent, i+1, st.reset, c.label, strings.Repeat(" ", max(2, 28-width(c.label))), d(c.cmd))
 	}
 	line("")
 	line("  %s", d("번호를 누르거나, 궁금한 것을 평소 말하듯 물어보세요.  /help"))
 	line("")
 	return b.String()
-}
-
-// shortcut 은 첫 화면의 번호를 명령으로 바꾼다. 번호가 아니면 빈 글이다.
-func shortcut(line string, hasCanvas bool) string {
-	switch {
-	case line == "1" && hasCanvas:
-		return "/view"
-	case line == "2" && hasCanvas, line == "1":
-		return "/page"
-	}
-	return ""
 }

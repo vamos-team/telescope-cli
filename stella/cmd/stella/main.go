@@ -33,7 +33,7 @@ import (
 	"stella/internal/view"
 )
 
-const version = "0.15.2"
+const version = "0.16.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -109,6 +109,7 @@ telescope 페이지에 정리합니다.
   stella --model haiku "질문"   이번 한 번만 그 모델로 답합니다
   stella status                 로그인과 연결 상태를 봅니다
   stella logout                 로그아웃합니다
+                                (대화 안에서도 /login, /folder 로 로그인과 폴더를 정할 수 있습니다)
   stella login --server <주소>  다른 telescope 서버에 로그인합니다
   stella tools                  에이전트가 쓸 수 있는 도구 목록을 봅니다
 
@@ -132,7 +133,7 @@ func tools(cfg *config.Config) []tool.Tool {
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, current, setCurrent)...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
-	out = append(out, report.Tools(c, report.Options{Dir: reportDir(), Open: openFile, Page: func(ctx context.Context) (*report.Page, error) {
+	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, Page: func(ctx context.Context) (*report.Page, error) {
 		if cfg.CanvasID == "" {
 			return nil, nil
 		}
@@ -167,16 +168,92 @@ func reportPage(ctx context.Context, c *api.Client, id string) (*report.Page, er
 	return p, nil
 }
 
-// reportDir 은 보고서를 두는 폴더다. 사용자 문서 폴더 아래에 둔다.
-func reportDir() string {
+// reportDir 은 보고서를 두는 폴더다. 정해 둔 폴더가 없으면 사용자 문서 폴더 아래에 둔다.
+func reportDir(cfg *config.Config) string {
 	if d := os.Getenv("STELLA_REPORT_DIR"); d != "" {
 		return d
+	}
+	if cfg != nil && cfg.ReportDir != "" {
+		return cfg.ReportDir
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
 	return filepath.Join(home, "Documents", "stella")
+}
+
+// loginServer 는 로그인할 telescope 주소다. 따로 정한 적이 없으면 기본 주소를 쓴다.
+func loginServer(cfg *config.Config) string {
+	server := cfg.Server
+	if server == "" || !strings.Contains(server, ".") && !strings.Contains(server, "localhost") {
+		server = defaultServer
+	}
+	return server
+}
+
+// cleanDir 는 사용자가 적거나 고른 폴더를 확인한다. ~ 는 홈 폴더로 풀고, 없는 폴더는 받지 않는다.
+func cleanDir(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", errors.New("홈 폴더를 찾지 못했습니다")
+		}
+		dir = filepath.Join(home, strings.TrimPrefix(dir[1:], "/"))
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", errors.New("그 폴더를 찾지 못했습니다")
+	}
+	st, err := os.Stat(abs)
+	if err != nil || !st.IsDir() {
+		return "", errors.New("그 폴더를 찾지 못했습니다: " + dir)
+	}
+	return abs, nil
+}
+
+// setFolder 는 사내 자료 폴더(internal)나 보고서 저장 폴더(report)를 정한다. dir 이 none 이면 지운다.
+func setFolder(kind, dir string) (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	clear := strings.EqualFold(strings.TrimSpace(dir), "none") || strings.TrimSpace(dir) == "없음"
+	if !clear {
+		if dir, err = cleanDir(dir); err != nil {
+			return "", err
+		}
+	}
+	var text string
+	switch kind {
+	case "internal":
+		if clear {
+			cfg.InternalDir, text = "", "사내 자료 폴더를 지웠습니다. 이제 컴퓨터의 파일은 읽지 않습니다."
+		} else {
+			cfg.InternalDir = dir
+			text = "✓ 사내 자료 폴더를 정했습니다: " + dir + "\n  이 폴더의 파일만 읽습니다. 파일 내용은 telescope 서버로 보내지 않습니다.\n  다만 에이전트가 읽은 내용은 답을 만들기 위해 에이전트 모델(Claude)로 전달됩니다."
+		}
+	case "report":
+		if clear {
+			cfg.ReportDir = ""
+			text = "보고서 저장 폴더를 기본값으로 되돌렸습니다: " + reportDir(cfg)
+		} else {
+			cfg.ReportDir, text = dir, "✓ 보고서를 이 폴더에 저장합니다: "+dir
+		}
+	default:
+		return "", errors.New("정할 수 없는 폴더입니다")
+	}
+	if err := cfg.Save(); err != nil {
+		return "", err
+	}
+	return text, nil
+}
+
+// quarterNow 는 오늘이 속한 분기를 telescope 가 받는 모양으로 적는다.
+func quarterNow() string {
+	now := time.Now()
+	return fmt.Sprintf("%d년 %d분기", now.Year(), (int(now.Month())-1)/3+1)
 }
 
 // openFile 은 파일을 기본 프로그램(보고서는 브라우저)으로 띄운다.
@@ -324,6 +401,7 @@ func runStatus() error {
 	} else {
 		fmt.Println("사내 자료   정하지 않음")
 	}
+	fmt.Printf("보고서 폴더 %s\n", reportDir(cfg))
 	switch {
 	case !agent.Available():
 		fmt.Println("에이전트    Claude Code 를 찾지 못했습니다. 설치한 뒤 다시 실행해 주세요.")
@@ -617,11 +695,22 @@ func runChat(o chatOpts) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Server == "" {
-		return api.ErrNotLoggedIn
+	// 질문 하나만 하고 끝내는 실행은 로그인이 되어 있어야 한다. 대화 화면은 로그인 전에도 켜서 그 안에서 로그인하게 한다.
+	loggedIn := func() bool {
+		c, err := config.Load()
+		if err != nil || c.Server == "" {
+			return false
+		}
+		_, err = auth.TokenSource(c)()
+		return err == nil
 	}
-	if _, err := auth.TokenSource(cfg)(); err != nil {
-		return err
+	if o.prompt != "" {
+		if cfg.Server == "" {
+			return api.ErrNotLoggedIn
+		}
+		if _, err := auth.TokenSource(cfg)(); err != nil {
+			return err
+		}
 	}
 	if !agent.Available() {
 		// 미정: Claude Code 가 없을 때 모델 API 를 직접 부르는 방식은 다음 단계에서 넣는다
@@ -652,7 +741,7 @@ func runChat(o chatOpts) error {
 	// current 는 설정을 다시 읽어 지금 페이지를 돌려준다(에이전트가 대화 중에 바꿀 수 있다). 이름이 비면 한 번 채운다
 	current := func() (string, string) {
 		c, err := config.Load()
-		if err != nil || c.CanvasID == "" {
+		if err != nil || c.CanvasID == "" || c.Server == "" {
 			return "", ""
 		}
 		if c.CanvasName == "" {
@@ -700,12 +789,67 @@ func runChat(o chatOpts) error {
 			if id, nm := current(); id != "" {
 				label = fmt.Sprintf("%s번 「%s」", id, nm)
 			}
-			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt,
+			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
+			if c, err := config.Load(); err == nil {
+				dir = c.InternalDir
+			}
+			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
 				Canvas: label, Resume: resume, Dialog: dialog, Model: model()}, on)
+		},
+		Account: func() chat.Account {
+			c, err := config.Load()
+			if err != nil {
+				return chat.Account{}
+			}
+			a := chat.Account{LoggedIn: loggedIn(), User: c.UserName, Employee: c.EmployeeNo, Dir: c.InternalDir, ReportDir: reportDir(c)}
+			if a.User == "" {
+				a.User = c.EmployeeNo
+			}
+			return a
+		},
+		Login: func(emp, pw string) (string, error) {
+			c, err := config.Load()
+			if err != nil {
+				return "", err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			before := c.EmployeeNo
+			if err := auth.Login(ctx, c, loginServer(c), emp, pw); err != nil {
+				return "", err
+			}
+			if before != "" && before != c.EmployeeNo && c.CanvasID != "" {
+				// 다른 사람으로 바꿨으면 앞사람이 보던 페이지를 이어 쓰지 않는다.
+				c.CanvasID, c.CanvasName = "", ""
+				if err := c.Save(); err != nil {
+					return "", err
+				}
+			}
+			who := c.UserName
+			if who == "" {
+				who = c.EmployeeNo
+			}
+			return "✓ " + who + " 님, 로그인되었습니다. 로그인 정보는 이 컴퓨터에만 저장됩니다.", nil
+		},
+		SetFolder: setFolder,
+		NewPage: func(name string) (string, error) {
+			c, err := config.Load()
+			if err != nil {
+				return "", err
+			}
+			m, err := callTool(c, "create_canvas", map[string]any{"name": name, "quarter": quarterNow()})
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("✓ 새 페이지를 만들고 작업 중인 페이지로 정했습니다: %v번 「%v」 (%v)", m["canvas_id"], m["name"], m["quarter"]), nil
 		},
 		Cites: func(ctx context.Context, cites []chat.Cite) []chat.Evidence {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
+			cfg, err := config.Load() // 대화 중에 로그인했을 수 있으니 다시 읽는다
+			if err != nil {
+				return nil
+			}
 			c := api.New(cfg.Server, auth.TokenSource(cfg))
 			c.Renew = auth.Renewer(cfg)
 			refs := make([]telescope.Ref, len(cites))

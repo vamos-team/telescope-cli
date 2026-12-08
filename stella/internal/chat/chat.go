@@ -43,6 +43,14 @@ type Session struct {
 	Home func() Home
 	// View 는 페이지 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
 	View func() (ask string, err error)
+	// Account 는 지금의 로그인과 폴더 설정을 돌려준다. nil 이면 User 와 Dir 로 로그인된 것으로 본다.
+	Account func() Account
+	// Login 은 사번과 비밀번호로 로그인하고 알릴 글을 돌려준다. nil 이면 대화 안에서 로그인할 수 없다.
+	Login func(employee, password string) (string, error)
+	// SetFolder 는 폴더를 정하고 알릴 글을 돌려준다. kind 는 internal(사내 자료) 또는 report(보고서 저장), dir 이 none 이면 지운다.
+	SetFolder func(kind, dir string) (string, error)
+	// NewPage 는 새 페이지를 만들어 작업 중인 페이지로 정하고 알릴 글을 돌려준다.
+	NewPage func(name string) (string, error)
 	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
 	Cites func(ctx context.Context, cites []Cite) []Evidence
 
@@ -152,6 +160,9 @@ func (s *Session) prompt(st style, live bool) string {
 // footer 는 입력 칸 아래에 보이는 한 줄이다. 지금 어느 페이지에서 일하는지를 이름으로 알려 준다.
 func (s *Session) footer(st style, w int) string {
 	hint := "/ 명령"
+	if !s.account().LoggedIn {
+		return fmt.Sprintf("  %s로그인 전 · /login 으로 로그인합니다%s", st.dim, st.reset)
+	}
 	id, name := s.Canvas()
 	if id == "" {
 		return fmt.Sprintf("  %s페이지 없음 · /page 로 고릅니다%s", st.dim, st.reset)
@@ -195,16 +206,21 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /view           페이지 화면을 엽니다 (카드 보기, 찾아서 올리기, 지우기)
     /page           내 페이지 목록에서 ↑↓ 로 고릅니다
     /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
+    /new            새 페이지를 만들어 작업 중인 페이지로 정합니다
+    /new 이름       그 이름으로 바로 만듭니다
     /share          이 페이지를 함께 쓰는 사람을 봅니다
     /report         페이지 내용으로 보고서를 만들어 브라우저에 띄웁니다
     /report 요청    원하는 방향을 붙입니다 (예: /report 3사 수익성 비교 중심으로)
 
   대화
-    /new            새 대화를 시작합니다 (앞의 대화를 잊습니다)
+    /refresh        대화를 새로 시작합니다 (앞의 대화를 잊습니다. 페이지는 그대로입니다)
     /model          지금 모델을 봅니다
     /model sonnet   모델을 바꿉니다 (opus, sonnet, haiku, default)
 
-  계정
+  계정과 폴더
+    /login          로그인합니다 (다른 사번으로 바꿀 때도 씁니다)
+    /folder         사내 자료 폴더와 보고서 저장 폴더를 목록에서 펼쳐 가며 고릅니다
+    /folder 경로    사내 자료 폴더를 바로 정합니다 (none 을 넣으면 쓰지 않습니다)
     /status         로그인과 연결 상태를 봅니다
     /logout         로그아웃하고 끝냅니다
     /exit           끝냅니다 (exit 만 쳐도 됩니다)
@@ -305,7 +321,7 @@ func (s *Session) Run(live bool) error {
 		if line == "" {
 			continue
 		}
-		if cmd := shortcut(line, hasCanvas); cmd != "" && first {
+		if cmd := shortcut(line, s.account(), hasCanvas); cmd != "" && first {
 			line = cmd
 		} else {
 			first = false
@@ -318,11 +334,41 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out, help)
 			fmt.Fprintln(s.Out)
 			continue
-		case "/new":
+		case "/refresh", "/clear", "/새로":
 			resume = ""
-			fmt.Fprintln(s.Out, "새 대화를 시작합니다.")
+			fmt.Fprintln(s.Out, "대화를 새로 시작합니다. 앞의 대화는 잊었고, 작업 중인 페이지는 그대로입니다.")
 			fmt.Fprintln(s.Out)
 			continue
+		}
+		// 로그인과 폴더는 로그인하지 않은 상태에서도 정할 수 있다.
+		if f := strings.Fields(line); len(f) > 0 {
+			switch strings.ToLower(f[0]) {
+			case "/login":
+				if s.login(ed, st, live) {
+					// 사람이 바뀌었을 수 있으니 대화를 새로 시작하고 첫 화면을 다시 보인다.
+					resume = ""
+					fmt.Fprintln(s.Out)
+					hasCanvas = s.banner(st, live)
+					first = true
+				} else {
+					fmt.Fprintln(s.Out)
+				}
+				continue
+			case "/folder", "/폴더":
+				s.folder(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			if !s.account().LoggedIn && strings.ToLower(f[0]) != "/status" {
+				fmt.Fprintln(s.Out, "먼저 로그인이 필요합니다. /login 을 입력해 주세요.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			if strings.ToLower(f[0]) == "/new" {
+				s.newPage(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))
+				fmt.Fprintln(s.Out)
+				continue
+			}
 		}
 		// /page 만 치면 목록에서 방향키로 고른다. 번호나 이름을 붙이면 바로 바꾼다.
 		if l := strings.ToLower(line); (l == "/page" || l == "/canvas") && live && s.Pages != nil && s.SetPage != nil {

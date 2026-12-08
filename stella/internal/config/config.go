@@ -12,6 +12,7 @@ type Config struct {
 	EmployeeNo  string `json:"employee_no"`  // 로그인한 사번
 	UserName    string `json:"user_name"`    // 로그인한 사용자 이름(있으면)
 	InternalDir string `json:"internal_dir"` // 사내 자료 폴더. 비면 쓰지 않는다
+	ReportDir   string `json:"report_dir"`   // 보고서를 저장하는 폴더. 비면 문서 폴더 아래 stella
 	ExpiresAt   int64  `json:"expires_at"`   // 토큰 만료 시각(유닉스 초). 지나면 로그인 유지 토큰으로 새로 받는다
 	KeepUntil   int64  `json:"keep_until"`   // 비밀번호 없이 로그인이 유지되는 기한(유닉스 초)
 	CanvasID    string `json:"canvas_id"`    // 지금 보고 있는 페이지

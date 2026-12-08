@@ -22,6 +22,7 @@ type lineEditor struct {
 	color   bool
 	// frame 이 있으면 입력 줄을 위아래 선으로 감싸고, 아래 선 밑에 frame 이 돌려준 한 줄을 보인다.
 	frame func(w int) string
+	hint  string // 고르는 목록 아래에 보일 안내. 비면 페이지 목록의 안내를 쓴다
 }
 
 // command 는 / 로 시작하는 명령 하나다. args 는 뒤에 붙일 수 있는 값의 보기다.
@@ -34,7 +35,10 @@ var commands = []command{
 	{"/report", "3사 수익성 비교", "페이지 내용으로 보고서 만들기 (그림과 표가 든 파일을 브라우저에 띄웁니다)"},
 	{"/share", "", "이 페이지를 함께 쓰는 사람"},
 	{"/model", "sonnet", "지금 모델 보기. 이름을 붙이면 바꿉니다 (opus, sonnet, haiku, default)"},
-	{"/new", "", "새 대화 시작 (앞의 대화를 잊습니다)"},
+	{"/new", "3분기 실적 검토", "새 페이지 만들기 (이름을 붙이면 바로 만듭니다)"},
+	{"/refresh", "", "대화 새로 시작 (앞의 대화를 잊습니다. 페이지는 그대로입니다)"},
+	{"/folder", "", "사내 자료 폴더와 보고서 저장 폴더를 목록에서 골라 정하기"},
+	{"/login", "", "로그인 (다른 사번으로 바꿀 때도 씁니다)"},
 	{"/status", "", "로그인과 연결 상태"},
 	{"/help", "", "도움말"},
 	{"/logout", "", "로그아웃하고 끝내기"},
@@ -426,7 +430,11 @@ func (e *lineEditor) pick(title string, pages []Page, current string) int {
 		if len(pages) > window {
 			lines = append(lines, paint("\033[2m", fmt.Sprintf("    %d개 가운데 %d번째", len(pages), sel+1)))
 		}
-		lines = append(lines, paint("\033[2m", "    ↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 페이지)"))
+		hint := "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 페이지)"
+		if e.hint != "" {
+			hint = e.hint
+		}
+		lines = append(lines, paint("\033[2m", "    "+hint))
 		b.WriteString(strings.Join(lines, "\r\n") + "\r\n")
 		drawn = len(lines)
 		fmt.Fprint(e.out, b.String())

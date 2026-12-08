@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"errors"
+	"os"
+	"path/filepath"
 	"stella/internal/agent"
 )
 
@@ -33,7 +36,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 	var out bytes.Buffer
 	var resumes []string
 	s := &Session{
-		Version: "t", User: "가나", In: strings.NewReader("첫 질문\n/page\n/new\n둘째 질문\nexit\n"), Out: &out,
+		Version: "t", User: "가나", In: strings.NewReader("첫 질문\n/page\n/refresh\n둘째 질문\nexit\n"), Out: &out,
 		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(_ context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
 			resumes = append(resumes, resume)
@@ -47,13 +50,13 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "대화를 새로 시작합니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
 	}
 	if len(resumes) != 2 || resumes[0] != "" || resumes[1] != "" {
-		t.Fatalf("/new 뒤에는 새 대화여야 합니다: %v", resumes)
+		t.Fatalf("/refresh 뒤에는 새 대화여야 합니다: %v", resumes)
 	}
 }
 
@@ -125,7 +128,7 @@ func TestSuggestCommands(t *testing.T) {
 	if found, picking := suggest("/"); !picking || len(found) != len(commands) {
 		t.Errorf("/ 만 치면 전부 보인다: %v", names(found))
 	}
-	if found, picking := suggest("  /lo"); !picking || names(found) != "/logout" {
+	if found, picking := suggest("  /lo"); !picking || names(found) != "/login /logout" {
 		t.Errorf("앞에 빈칸이 있어도 찾는다: %v", names(found))
 	}
 	if found, picking := suggest("/s"); !picking || names(found) != "/share /status" {
@@ -244,5 +247,105 @@ func TestCitesBecomeNumbers(t *testing.T) {
 	}
 	if _, cites := number("근거 없는 답 [1] 과 [표] 입니다."); len(cites) != 0 {
 		t.Errorf("근거가 아닌 것을 근거로 봄: %+v", cites)
+	}
+}
+
+func TestLoginFolderAndNewPageInsideChat(t *testing.T) {
+	var out bytes.Buffer
+	acct := Account{Employee: "0001"}
+	var asked, pages, folders []string
+	resumes := []string{}
+	s := &Session{
+		Version: "t", Out: &out,
+		// 로그인 전에 질문, 폴더 정하기, 로그인(사번은 기본값), 새 페이지, 질문, 대화 초기화, 질문
+		In:     strings.NewReader("질문 하나\n/page\n/folder /자료/폴더\n/login\n\n시험용-비밀\n/new 3분기 검토\n/new\n이름으로 만든 페이지\n첫 질문\n/refresh\n둘째 질문\nexit\n"),
+		Canvas: func() (string, string) { return "", "" },
+		Ask: func(_ context.Context, prompt, resume string, _ func(agent.Event)) (agent.Result, error) {
+			asked = append(asked, prompt)
+			resumes = append(resumes, resume)
+			return agent.Result{Text: "답: " + prompt, SessionID: "s1"}, nil
+		},
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		Account: func() Account { return acct },
+		Login: func(emp, pw string) (string, error) {
+			if emp != "0001" || pw != "시험용-비밀" {
+				return "", errors.New("사번 또는 비밀번호가 올바르지 않습니다")
+			}
+			acct.LoggedIn, acct.User = true, "가나"
+			return "✓ 가나 님, 로그인되었습니다.", nil
+		},
+		SetFolder: func(kind, dir string) (string, error) {
+			folders = append(folders, kind+"="+dir)
+			acct.Dir = dir
+			return "✓ 사내 자료 폴더를 정했습니다: " + dir, nil
+		},
+		NewPage: func(name string) (string, error) {
+			pages = append(pages, name)
+			return "✓ 새 페이지를 만들었습니다: " + name, nil
+		},
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"로그인이 필요합니다", "1  로그인하기", "2  사내 자료 폴더 정하기", "먼저 로그인이 필요합니다. /login 을 입력해 주세요.",
+		"✓ 사내 자료 폴더를 정했습니다: /자료/폴더", "사번 [0001]: ", "비밀번호: ", "✓ 가나 님, 로그인되었습니다.", "가나 님",
+		"✓ 새 페이지를 만들었습니다: 3분기 검토", "새 페이지 이름: ", "✓ 새 페이지를 만들었습니다: 이름으로 만든 페이지",
+		"답: 첫 질문", "대화를 새로 시작합니다", "답: 둘째 질문",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("화면에 %q 가 없음", want)
+		}
+	}
+	if strings.Contains(got, "시험용-비밀") {
+		t.Error("비밀번호가 화면에 보임")
+	}
+	if strings.Count(got, "먼저 로그인이 필요합니다") != 2 {
+		t.Errorf("로그인 전의 질문과 /page 는 막아야 합니다: %d번", strings.Count(got, "먼저 로그인이 필요합니다"))
+	}
+	if len(asked) != 2 || asked[0] != "첫 질문" || resumes[0] != "" || resumes[1] != "" {
+		t.Errorf("질문 %v, 이어 가기 %v", asked, resumes)
+	}
+	if len(folders) != 1 || folders[0] != "internal=/자료/폴더" || len(pages) != 2 {
+		t.Errorf("폴더 %v, 페이지 %v", folders, pages)
+	}
+}
+
+func TestChoicesFollowState(t *testing.T) {
+	out, in := Account{}, Account{LoggedIn: true}
+	for _, c := range []struct {
+		line   string
+		a      Account
+		canvas bool
+		want   string
+	}{
+		{"1", out, false, "/login"}, {"2", out, false, "/folder"}, {"3", out, false, ""},
+		{"1", in, false, "/page"}, {"2", in, false, "/new"}, {"3", in, false, "/folder"},
+		{"1", in, true, "/view"}, {"2", in, true, "/page"}, {"3", in, true, "/new"}, {"4", in, true, "/folder"},
+		{"3", Account{LoggedIn: true, Dir: "/자료"}, false, ""}, {"12", in, true, ""}, {"질문", in, true, ""},
+	} {
+		if got := shortcut(c.line, c.a, c.canvas); got != c.want {
+			t.Errorf("shortcut(%q, 로그인 %v, 페이지 %v) = %q, 원하는 값 %q", c.line, c.a.LoggedIn, c.canvas, got, c.want)
+		}
+	}
+}
+
+func TestSubdirsSkipsHiddenAndCountsFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"나", "가", ".숨김"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"a.txt", "b.txt", ".c"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names, files := subdirs(dir)
+	if strings.Join(names, ",") != "가,나" || files != 2 {
+		t.Errorf("폴더 %v, 파일 %d", names, files)
 	}
 }
