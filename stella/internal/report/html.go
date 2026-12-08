@@ -95,13 +95,16 @@ type PageCard struct {
 var (
 	reRef  = regexp.MustCompile(`\[\[([^\[\]]{1,40})\]\]`)
 	reMark = regexp.MustCompile(`==([^=\n]{1,300})==`)
+	reBold = regexp.MustCompile(`\*\*([^*\n]{1,120})\*\*`)
 )
 
-// inline 은 글 한 줄을 안전한 HTML 로 바꾼다. ==구절== 은 칠하고, [[이름]] 은 그 이름의 근거로 가는 고리가 된다.
+// inline 은 글 한 줄을 안전한 HTML 로 바꾼다. ==구절== 은 칠하고, **낱말** 은 굵게 하고, [[이름]] 은 그 이름의 근거로 가는 고리가 된다.
 // refs 에 없는 이름은 missing 에 적는다.
 func inline(text string, refs map[string]int, missing *[]string) template.HTML {
 	out := html.EscapeString(text)
 	out = reMark.ReplaceAllString(out, `<mark>$1</mark>`)
+	out = reBold.ReplaceAllString(out, `<strong>$1</strong>`)
+	out = strings.ReplaceAll(out, "**", "") // 짝이 맞지 않는 기호는 걷어 낸다
 	out = reRef.ReplaceAllStringFunc(out, func(m string) string {
 		name := strings.TrimSpace(html.UnescapeString(reRef.FindStringSubmatch(m)[1]))
 		n, ok := refs[name]
@@ -118,7 +121,7 @@ func inline(text string, refs map[string]int, missing *[]string) template.HTML {
 
 // paras 는 에이전트가 적은 글을 문단과 목록으로 나눈다. 빈 줄이 문단을 나누고, "- "로 시작하는 줄은 목록이 된다.
 func paras(text string, refs map[string]int, missing *[]string) []Para {
-	text = strings.NewReplacer("**", "", "\r", "").Replace(text)
+	text = strings.ReplaceAll(text, "\r", "")
 	var out []Para
 	var cur []string
 	var items []template.HTML
@@ -188,6 +191,7 @@ h1 { font-size:28px; line-height:1.35; margin:0 0 10px; letter-spacing:-.3px; }
 h2 { font-size:20px; margin:40px 0 12px; padding-bottom:6px; border-bottom:1px solid var(--line); }
 h2 .no { color:var(--accent); margin-right:8px; }
 p { margin:0 0 12px; }
+strong { font-weight:700; color:#16202b; }
 ul { margin:0 0 14px; padding-left:22px; } li { margin:2px 0; }
 .note { margin:16px 0; padding:12px 16px; border:1px solid var(--line); background:#fafbfc; font-size:14.5px; color:#3d4852; }
 .note p:last-child, .note ul:last-child { margin-bottom:0; }

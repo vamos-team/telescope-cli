@@ -131,7 +131,7 @@ func TestWriteReport(t *testing.T) {
 		return &Page{Name: "통신 3사", Cards: []Source{{Kind: "table", TableID: "tbl-1"}, {Kind: "doc", DocID: "7"}, {Kind: "doc", DocID: "8"}, {Kind: "memo", Text: "3분기가 가장 나빴다 <b>"}}}, nil
 	}}
 	blocks := []map[string]any{
-		{"type": "text", "text": "첫 문단입니다.\n이어지는 줄입니다.\n\n- 목록 하나 ==핵심 구절== [[손익]]\n- **굵게** <script>alert(1)</script> [[가이던스]]"},
+		{"type": "text", "text": "첫 문단입니다.\n이어지는 줄입니다.\n\n- 목록 하나 ==핵심 구절== [[손익]]\n- **굵게** <script>alert(1)</script> 짝 없는 **기호 [[가이던스]]"},
 		{"type": "chart", "kind": "kpis", "company": "skt"},
 		{"type": "chart", "kind": "perf_combo", "company": "SKT", "period": "q", "unit": "tril", "caption": "2025년에 이익률이 꺾였습니다."},
 		{"type": "chart", "kind": "stab_ratios", "company": "KT", "period": "q", "basis": "separate"},
@@ -161,7 +161,7 @@ func TestWriteReport(t *testing.T) {
 	}
 	h := string(b)
 	for _, want := range []string{
-		"사내 자료 포함", "telescope 페이지 「통신 3사」", `<li>굵게 &lt;script&gt;alert(1)&lt;/script&gt; <a class="ref" href="#ev-8">근거 8</a></li>`,
+		"사내 자료 포함", "telescope 페이지 「통신 3사」", `<li><strong>굵게</strong> &lt;script&gt;alert(1)&lt;/script&gt; 짝 없는 기호 <a class="ref" href="#ev-8">근거 8</a></li>`,
 		`<li>목록 하나 <mark>핵심 구절</mark> <a class="ref" href="#ev-6">근거 6</a></li>`,
 		// 표: 억원으로 바꾸고, 근거로 표시한 행은 고르지 않았어도 넣고, 금액이 작은 행은 원문 단위 그대로 둔다.
 		`<tr class="hl"><td class="lab" style="padding-left:14px">영업이익</td><td class="n hlc">10,732</td></tr>`,
