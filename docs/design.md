@@ -19,6 +19,7 @@
 - **페이지 화면** (`internal/view`): 터미널 안에서 작업 중인 페이지를 봅니다(`/view`). 메모마다 이어진 근거 카드를 묶어 보여 주고, 표와 문서를 낱말로 찾아 올리거나 카드를 지우고, 카드를 골라 질문합니다. 데이터는 telescope 페이지 그대로라 웹 화면과 같은 내용이 보입니다.
 - **에이전트 연결** (`internal/agent`): 설치된 Claude Code를 화면 없이 부릅니다. 읽기 도구만 주고, 파일 쓰기와 명령 실행, 웹 접근은 막습니다. 대화는 번호로 이어 갑니다.
 - **도구 묶음** (`internal/mcp`, `internal/tool`): 에이전트가 부르는 도구를 표준 입출력 MCP 서버로 내줍니다.
+- **보고서** (`internal/report`): `/report`나 "보고서로 만들어 줘"라고 하면 혼자 열리는 HTML 파일 하나를 `~/Documents/stella`에 만들어 브라우저에 띄웁니다. 에이전트는 글과 구성(어느 자리에 어떤 그림과 표)만 정하고, 그림과 표의 숫자는 도구가 telescope에서 받아 정해진 틀에 채웁니다. 밖에서 받아 오는 것이 없어 망이 막힌 곳에서도 열립니다.
 - **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다.
 - **사내 자료** (`internal/local`): 지정한 폴더 안의 파일만 읽습니다.
 - **설정과 비밀 값** (`internal/config`, `internal/keychain`): 설정은 `~/.config/stella/config.json`, 토큰은 키체인에 둡니다.
@@ -29,6 +30,7 @@
 |---|---|
 | 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard` |
 | 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
+| 보고서 | `write_report` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
 ## 작업 중인 페이지
@@ -39,7 +41,7 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 - 수집, 파싱, 적재, 임베딩 (telescope가 합니다)
 - 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
-- 자체 웹 화면과 따로 저장하는 페이지 (터미널 화면도 telescope 페이지를 그대로 읽고 씁니다)
+- 자체 웹 화면과 따로 저장하는 페이지 (터미널 화면도 telescope 페이지를 그대로 읽고 씁니다). 보고서 파일은 내보낸 결과물일 뿐이고, stella가 다시 읽어 작업하지 않습니다
 - telescope의 DB나 내부 경로에 직접 붙기
 
 ## telescope에 기대는 것
@@ -52,6 +54,8 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 ## 알아 둘 것
 
+- 에이전트는 파일을 직접 쓰지 못합니다. 보고서 파일은 도구가 정해진 폴더에만 씁니다. 사내 자료의 내용은 보고서에는 넣을 수 있고(첫머리에 표시됩니다), 페이지와 telescope 서버로는 보내지 않습니다.
+- 보고서의 그림은 telescope가 주는 9종(SKT, KT, LGU+)만 그립니다. 그 밖의 내용은 표로 넣습니다. 사내 자료로 그림을 그리는 일은 나중에 합니다.
 - 조회한 내용과 페이지의 카드·메모, 그리고 에이전트가 사내 자료 폴더에서 읽은 내용은 에이전트 모델(Claude)로 전송됩니다. 사내 자료는 telescope 서버로는 보내지 않습니다.
 - 페이지 조작은 로그인한 사용자의 권한으로 기록됩니다.
 - 이 도구의 예전 이름은 stela입니다. telescope는 페이지 변경의 출처를 `stela`라는 값으로 기록하므로(#561), 이름을 바꾼 뒤에도 `X-Client-Source: stela`를 그대로 보냅니다. 예전 이름의 설정 폴더와 키체인 값은 처음 켤 때 새 이름으로 옮깁니다.

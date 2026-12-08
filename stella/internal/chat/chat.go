@@ -194,6 +194,8 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /page           내 페이지 목록에서 ↑↓ 로 고릅니다
     /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
     /share          이 페이지를 함께 쓰는 사람을 봅니다
+    /report         페이지 내용으로 보고서를 만들어 브라우저에 띄웁니다
+    /report 요청    원하는 방향을 붙입니다 (예: /report 3사 수익성 비교 중심으로)
 
   대화
     /new            새 대화를 시작합니다 (앞의 대화를 잊습니다)
@@ -380,6 +382,10 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out, prompt+ask)
 			line = ask
 		}
+		// /report 는 에이전트에게 보고서를 부탁하는 말로 바꿔 보낸다.
+		if ask, ok := reportAsk(line); ok {
+			line = ask
+		}
 		if strings.HasPrefix(line, "/") {
 			parts := strings.Fields(line[1:])
 			if len(parts) == 0 {
@@ -416,4 +422,21 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
 		}
 	}
+}
+
+// reportAsk 는 "/report 요청"을 에이전트에게 보낼 말로 바꾼다.
+func reportAsk(line string) (string, bool) {
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return "", false
+	}
+	if c := strings.ToLower(f[0]); c != "/report" && c != "/보고서" {
+		return "", false
+	}
+	want := strings.TrimSpace(strings.Join(f[1:], " "))
+	ask := "지금 작업 중인 페이지의 카드와 메모를 읽고, 그 내용을 바탕으로 보고서를 만들어 주세요(write_report). 페이지는 고치지 않습니다."
+	if want != "" {
+		ask += " 요청: " + want
+	}
+	return ask, true
 }

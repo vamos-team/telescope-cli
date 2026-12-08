@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"runtime"
 	"stella/internal/agent"
 	"stella/internal/api"
 	"stella/internal/auth"
@@ -26,12 +27,13 @@ import (
 	"stella/internal/config"
 	"stella/internal/local"
 	"stella/internal/mcp"
+	"stella/internal/report"
 	"stella/internal/telescope"
 	"stella/internal/tool"
 	"stella/internal/view"
 )
 
-const version = "0.12.0"
+const version = "0.13.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -93,6 +95,7 @@ telescope 페이지에 정리합니다.
   stella page 통신              이름의 일부나 번호로 작업할 페이지를 정합니다
   stella page none              작업 중인 페이지를 비웁니다
   stella view                   작업 중인 페이지를 터미널 화면으로 엽니다
+  stella "…보고서로 만들어 줘"  그림과 표가 든 보고서 파일을 만들어 브라우저에 띄웁니다
   stella --page 통신 "질문"     그 페이지로 바꿔서 질문합니다
 
 함께 쓰기
@@ -129,7 +132,34 @@ func tools(cfg *config.Config) []tool.Tool {
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, current, setCurrent)...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
+	out = append(out, report.Tools(c, report.Options{Dir: reportDir(), Page: func() string { return cfg.CanvasName }, Open: openFile})...)
 	return out
+}
+
+// reportDir 은 보고서를 두는 폴더다. 사용자 문서 폴더 아래에 둔다.
+func reportDir() string {
+	if d := os.Getenv("STELLA_REPORT_DIR"); d != "" {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Documents", "stella")
+}
+
+// openFile 은 파일을 기본 프로그램(보고서는 브라우저)으로 띄운다.
+func openFile(path string) error {
+	if os.Getenv("STELLA_NO_OPEN") != "" {
+		return errors.New("띄우지 않음")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", path).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", path).Start()
+	}
+	return exec.Command("xdg-open", path).Start()
 }
 
 func ask(r *bufio.Reader, label, def string) string {

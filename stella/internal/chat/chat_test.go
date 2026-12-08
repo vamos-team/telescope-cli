@@ -193,3 +193,18 @@ func TestFooterShowsCanvasName(t *testing.T) {
 		t.Errorf("선의 너비 %d", width(r))
 	}
 }
+
+func TestReportAsk(t *testing.T) {
+	ask, ok := reportAsk("/report 3사 수익성 비교 중심으로")
+	if !ok || !strings.Contains(ask, "write_report") || !strings.Contains(ask, "요청: 3사 수익성 비교 중심으로") || !strings.Contains(ask, "페이지는 고치지 않습니다") {
+		t.Errorf("ask = %q, %v", ask, ok)
+	}
+	if ask, ok := reportAsk("/REPORT"); !ok || strings.Contains(ask, "요청:") {
+		t.Errorf("ask = %q, %v", ask, ok)
+	}
+	for _, line := range []string{"/reports", "보고서 만들어 줘", "/page"} {
+		if _, ok := reportAsk(line); ok {
+			t.Errorf("%q 를 보고서 명령으로 봄", line)
+		}
+	}
+}
