@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,9 +27,10 @@ import (
 	"stela/internal/mcp"
 	"stela/internal/telescope"
 	"stela/internal/tool"
+	"stela/internal/view"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -50,6 +52,8 @@ func main() {
 		err = runMCP()
 	case "tools":
 		err = runTools()
+	case "view":
+		err = runView()
 	case "canvas":
 		err = runCanvas(args[1:])
 	case "model":
@@ -77,6 +81,7 @@ func usage() {
 
   stela              대화를 시작합니다
   stela "질문"        질문 하나에 답하고 끝냅니다
+  stela view         작업 중인 캔버스를 터미널 화면으로 엽니다 (대화 중에는 /view)
   stela canvas       내 캔버스 목록을 보여 줍니다 (* 는 지금 작업 중인 캔버스)
   stela canvas 177   작업할 캔버스를 정합니다. 이후의 카드와 메모는 이 캔버스에 올라갑니다
   stela canvas none  작업 중인 캔버스를 비웁니다
@@ -588,6 +593,7 @@ func runChat(o chatOpts) error {
 			return "", false
 		},
 		Explain: auth.Explain,
+		View:    openView,
 	}
 	if !dialog {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -595,6 +601,70 @@ func runChat(o chatOpts) error {
 		return sess.Once(ctx, o.prompt, tty)
 	}
 	return sess.Run(tty)
+}
+
+// openView 는 지금 작업 중인 캔버스를 터미널 화면으로 연다. 설정을 다시 읽어, 대화 중에 바뀐 캔버스를 따른다.
+func openView() (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	if cfg.Server == "" {
+		return "", api.ErrNotLoggedIn
+	}
+	if cfg.CanvasID == "" {
+		return "", errors.New("작업 중인 캔버스가 없습니다. /canvas 로 목록을 보고 /canvas <번호> 로 정해 주세요")
+	}
+	c := api.New(cfg.Server, auth.TokenSource(cfg))
+	c.Renew = auth.Renewer(cfg)
+	id := cfg.CanvasID
+	user := canvas.ForUser(c)
+	lookup := telescope.Tools(c)
+	src := view.Source{
+		Canvas: func(ctx context.Context) (map[string]any, error) { return user.Read(ctx, id) },
+		Tool: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+			for _, t := range lookup {
+				if t.Name != name {
+					continue
+				}
+				raw, _ := json.Marshal(args)
+				v, err := t.Run(ctx, raw)
+				if err != nil {
+					return nil, err
+				}
+				b, err := json.Marshal(v)
+				if err != nil {
+					return nil, err
+				}
+				var m map[string]any
+				return m, json.Unmarshal(b, &m)
+			}
+			return nil, errors.New("없는 도구입니다: " + name)
+		},
+		AddTable: func(ctx context.Context, tableID string, rows, cols []int) error {
+			return user.AddTable(ctx, id, tableID, rows, cols)
+		},
+		AddDoc:  func(ctx context.Context, docID string) error { return user.AddDoc(ctx, id, docID) },
+		Remove:  func(ctx context.Context, cardID string) error { return user.Remove(ctx, id, cardID) },
+		Explain: auth.Explain,
+	}
+	return view.Run(view.Options{Src: src, In: os.Stdin, Out: os.Stdout,
+		Color: os.Getenv("NO_COLOR") == "",
+		Open:  func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() },
+	})
+}
+
+// runView 는 캔버스 화면만 연다. 화면에서 카드를 골라 질문을 적으면 그 질문에 답하고 끝낸다.
+func runView() error {
+	if !isTTY(os.Stdout) {
+		return errors.New("캔버스 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다")
+	}
+	ask, err := openView()
+	if err != nil || ask == "" {
+		return err
+	}
+	fmt.Println("› " + ask)
+	return runChat(chatOpts{prompt: ask})
 }
 
 // runClaude 는 Claude Code 의 화면을 그대로 띄운다(stela 의 도구가 연결된 채로). 문제를 살필 때 쓴다.

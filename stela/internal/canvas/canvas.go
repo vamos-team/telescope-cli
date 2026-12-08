@@ -232,7 +232,10 @@ func summaryView(m summary) map[string]any {
 }
 
 // cardView 는 카드 하나를 에이전트가 읽기 쉬운 모양으로 줄인다.
-func cardView(c map[string]any) map[string]any {
+func cardView(c map[string]any) map[string]any { return cardViewN(c, maxText) }
+
+// cardViewN 은 메모 글을 n 자까지 담는다.
+func cardViewN(c map[string]any, n int) map[string]any {
 	v := map[string]any{"card_id": str(c, "id"), "kind": str(c, "kind"), "x": num(c, "x"), "y": num(c, "y")}
 	for from, to := range map[string]string{"tableId": "table_id", "docId": "doc_id", "panel": "panel"} {
 		if s := str(c, from); s != "" {
@@ -255,10 +258,10 @@ func cardView(c map[string]any) map[string]any {
 		v["edited_cells"] = len(e)
 	}
 	if t := str(c, "text"); t != "" {
-		v["text"] = cut(t, maxText)
+		v["text"] = cut(t, n)
 	}
 	if t := str(c, "memo"); t != "" {
-		v["memo"] = cut(t, maxText)
+		v["memo"] = cut(t, n)
 		if by := personOf(c["memoBy"]); by != "" {
 			v["memo_by"] = by
 		}

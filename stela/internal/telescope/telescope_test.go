@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"stela/internal/api"
@@ -20,13 +21,16 @@ type fake struct {
 	routes map[string]func(w http.ResponseWriter, r *http.Request)
 	seen   []*http.Request
 	paths  []string // EscapedPath
+	mu     sync.Mutex
 }
 
 func newFake(t *testing.T) (*fake, []tool.Tool) {
 	f := &fake{t: t, routes: map[string]func(http.ResponseWriter, *http.Request){}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock() // find_in_document 는 여러 단위를 동시에 읽는다
 		f.seen = append(f.seen, r)
 		f.paths = append(f.paths, r.URL.EscapedPath())
+		f.mu.Unlock()
 		if r.Method != http.MethodGet {
 			t.Errorf("GET 이 아닌 요청: %s %s", r.Method, r.URL.Path)
 		}
@@ -91,7 +95,7 @@ func call(t *testing.T, tools []tool.Tool, name, args string) (map[string]any, e
 func TestToolsShape(t *testing.T) {
 	_, tools := newFake(t)
 	want := []string{"search_filing_tables", "get_filing_table", "list_filing_tables", "get_document_table",
-		"list_documents", "get_document", "list_document_units", "get_document_unit", "get_dashboard"}
+		"list_documents", "get_document", "list_document_units", "get_document_unit", "find_in_document", "get_dashboard"}
 	if len(tools) != len(want) {
 		t.Fatalf("도구 수 = %d", len(tools))
 	}
@@ -444,5 +448,62 @@ func TestNotLoggedIn(t *testing.T) {
 	_, err := call(t, Tools(c), "list_documents", `{}`)
 	if err == nil || !strings.Contains(err.Error(), "stela login") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestFindInDocument(t *testing.T) {
+	f, tools := newFake(t)
+	f.data("/api/v1/documents/7/units", []map[string]any{
+		{"unitId": "p1", "title": "1쪽", "page": 1}, {"unitId": "p2", "title": "2쪽", "page": 2}, {"unitId": "p3", "title": "3쪽", "page": 3},
+	})
+	f.data("/api/v1/documents/7/units/p1", map[string]any{"unitId": "p1", "page": 1, "text": "[VLM 판독, 확인 필요] 표지\n[VLM 판독, 확인 필요] 2분기 실적"})
+	f.data("/api/v1/documents/7/units/p2", map[string]any{"unitId": "p2", "page": 2, "tableIds": []string{"ir:x#vp2-1"},
+		"text": "[VLM 판독, 확인 필요] 사고 재무 영향\n[VLM 판독, 확인 필요] - 보상 프로그램 100억 원\n[VLM 판독, 확인 필요] 그 밖의 줄"})
+	f.data("/api/v1/documents/7/units/p3", map[string]any{"unitId": "p3", "page": 3, "text": "주주 환원"})
+
+	res, err := call(t, tools, "find_in_document", `{"documentId":7,"q":"보상, 사고 재무"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := res["hits"].([]any)
+	if len(hits) != 1 || res["searchedUnits"].(float64) != 3 {
+		t.Fatalf("결과 = %v", res)
+	}
+	h := hits[0].(map[string]any)
+	lines := h["lines"].([]any)
+	if h["unitId"] != "p2" || h["page"].(float64) != 2 || len(lines) != 2 || lines[0] != "사고 재무 영향" || lines[1] != "- 보상 프로그램 100억 원" ||
+		len(h["tableIds"].([]any)) != 1 {
+		t.Errorf("맞은 곳 = %v", h)
+	}
+
+	// 없으면 없다고 알리되, 표 안은 찾지 않았음을 함께 알린다.
+	res, err = call(t, tools, "find_in_document", `{"documentId":7,"q":"과징금"}`)
+	if err != nil || len(res["hits"].([]any)) != 0 || !strings.Contains(res["note"].(string), "표 안의 글자는 찾지 않았") {
+		t.Errorf("없을 때 = %v %v", res, err)
+	}
+
+	// 읽지 못한 단위가 있으면 "없다"고 단정하지 못하게 알린다.
+	delete(f.routes, "/api/v1/documents/7/units/p2")
+	res, err = call(t, tools, "find_in_document", `{"documentId":7,"q":"보상"}`)
+	if err != nil || res["unreadUnits"].(float64) != 1 || len(res["hits"].([]any)) != 0 || strings.Contains(res["note"].(string), "나오지 않습니다") {
+		t.Errorf("일부를 못 읽었을 때 = %v %v", res, err)
+	}
+
+	if _, err := call(t, tools, "find_in_document", `{"documentId":7,"q":" , "}`); err == nil {
+		t.Error("빈 낱말을 받았다")
+	}
+}
+
+func TestUnitTextDropsRepeatedReadingMark(t *testing.T) {
+	f, tools := newFake(t)
+	f.data("/api/v1/documents/7/units/p2", map[string]any{"unitId": "p2", "page": 2, "text": "[VLM 판독, 확인 필요] 첫 줄\n[VLM 판독, 확인 필요] 둘째 줄"})
+	res, err := call(t, tools, "get_document_unit", `{"documentId":7,"unitId":"p2"}`)
+	if err != nil || res["text"] != "첫 줄\n둘째 줄" || res["reading"] == nil {
+		t.Errorf("%v %v", res, err)
+	}
+	f.data("/api/v1/documents/7/units/s1", map[string]any{"unitId": "s1", "text": "공시 본문"})
+	res, _ = call(t, tools, "get_document_unit", `{"documentId":7,"unitId":"s1"}`)
+	if res["text"] != "공시 본문" || res["reading"] != nil {
+		t.Errorf("표시가 없는 본문 = %v", res)
 	}
 }

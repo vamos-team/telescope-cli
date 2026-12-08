@@ -33,6 +33,8 @@ type Session struct {
 	Command func(name string, args []string) (text string, ok bool)
 	// Explain 은 오류를 사용자에게 보일 한 줄로 바꾼다.
 	Explain func(error) string
+	// View 는 캔버스 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
+	View func() (ask string, err error)
 
 	shown string // 화면에 마지막으로 알린 모델
 }
@@ -165,6 +167,7 @@ const help = `  그냥 질문을 쓰면 됩니다. 예:
     방금 내용을 캔버스에 정리해 줘
     지금 캔버스 기준으로 다시 분석해 줘
 
+  /view            캔버스 화면 열기 (카드 보기, 찾아서 올리기, 지우기)
   /canvas          내 캔버스 목록
   /canvas 177      작업할 캔버스 정하기
   /canvas none     작업 중인 캔버스 비우기
@@ -264,6 +267,24 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out, "새 대화를 시작합니다.")
 			fmt.Fprintln(s.Out)
 			continue
+		}
+		if l := strings.ToLower(line); l == "/view" || l == "/v" || l == "/보기" {
+			if s.View == nil || !live {
+				fmt.Fprintln(s.Out, "캔버스 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			ask, err := s.View()
+			if err != nil {
+				fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+				continue
+			}
+			if ask == "" {
+				continue
+			}
+			// 화면에서 카드를 골라 적은 질문을 그대로 이어서 묻는다.
+			fmt.Fprintln(s.Out, prompt+ask)
+			line = ask
 		}
 		if strings.HasPrefix(line, "/") {
 			parts := strings.Fields(line[1:])

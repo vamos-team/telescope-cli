@@ -16,6 +16,7 @@
 ```
 
 - **대화 화면** (`internal/chat`): 질문을 받고, 에이전트가 하는 일을 한 줄씩 보여 주고, 답을 그립니다. 입력 칸 앞에 작업 중인 캔버스가 `[177번 이름]`으로 보입니다.
+- **캔버스 화면** (`internal/view`): 터미널 안에서 작업 중인 캔버스를 봅니다(`/view`). 메모마다 이어진 근거 카드를 묶어 보여 주고, 표와 문서를 낱말로 찾아 올리거나 카드를 지우고, 카드를 골라 질문합니다. 데이터는 telescope 캔버스 그대로라 웹 화면과 같은 내용이 보입니다.
 - **에이전트 연결** (`internal/agent`): 설치된 Claude Code를 화면 없이 부릅니다. 읽기 도구만 주고, 파일 쓰기와 명령 실행, 웹 접근은 막습니다. 대화는 번호로 이어 갑니다.
 - **도구 묶음** (`internal/mcp`, `internal/tool`): 에이전트가 부르는 도구를 표준 입출력 MCP 서버로 내줍니다.
 - **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다.
@@ -26,7 +27,7 @@
 
 | 묶음 | 도구 |
 |---|---|
-| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `get_dashboard` |
+| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `find_in_document`, `get_dashboard` |
 | 캔버스 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
@@ -38,14 +39,14 @@ stela는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 - 수집, 파싱, 적재, 임베딩 (telescope가 합니다)
 - 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
-- 자체 웹 화면 (telescope 캔버스를 씁니다)
+- 자체 웹 화면과 따로 저장하는 캔버스 (터미널 화면도 telescope 캔버스를 그대로 읽고 씁니다)
 - telescope의 DB나 내부 경로에 직접 붙기
 
 ## telescope에 기대는 것
 
 | 필요한 것 | 상태 |
 |---|---|
-| 문서 내용 검색 (`GET /api/v1/documents/search`) | telescope 이슈 #539. 반영되면 도구를 더합니다 |
+| 문서 내용 검색 (`GET /api/v1/documents/search`) | telescope 이슈 #539. 반영되면 도구를 더합니다. 그때까지는 `find_in_document`가 문서 하나의 본문을 받아 낱말로 찾습니다 |
 | 계정별·분기별 수치와 계정 키 목록 | telescope 이슈 #540 |
 | 오래 유지되는 로그인 (리프레시 토큰) | 반영됨. 한 번 로그인하면 14일 동안 유지됩니다 |
 

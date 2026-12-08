@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"stela/internal/api"
 	"stela/internal/tool"
@@ -138,6 +139,18 @@ func Tools(c *api.Client) []tool.Tool {
 				"maxChars":   tool.Prop("integer", fmt.Sprintf("돌려받을 본문의 글자 수입니다. 기본 %d, 최대 %d입니다.", defChars, maxChars)),
 			}, "documentId", "unitId"),
 			Run: s.getDocumentUnit,
+		},
+		{
+			Name: "find_in_document",
+			Description: "문서 하나의 본문 전체에서 낱말이 나오는 곳을 찾습니다. IR 자료는 목차가 \"1쪽, 2쪽\"뿐이라 어느 쪽에 무엇이 있는지 알 수 없으므로, 읽을 쪽을 고르기 전에 이 도구로 먼저 찾습니다. " +
+				"문서에 그 내용이 없다고 말하기 전에도 이 도구로 확인합니다. 뜻이 비슷한 말은 찾지 못하므로 같은 뜻의 낱말을 여러 개 넣습니다(예: \"해킹, 침해, 유심, 보상, 과징금\"). " +
+				"documentId 는 list_documents 결과의 documentId 입니다. 여러 문서를 한 번에 찾지는 못하므로 문서마다 부릅니다. " +
+				"결과는 낱말이 나온 단위마다 번호(unitId), 쪽 번호나 절 제목, 맞은 줄(lines), 그 단위의 표 번호(tableIds, 표가 많으면 수만 tableCount 로)입니다. 맞은 줄은 일부이므로 내용은 get_document_unit 으로 그 단위를 읽어 확인합니다.",
+			Schema: tool.Object(map[string]any{
+				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"q":          tool.Prop("string", "찾을 낱말입니다. 쉼표로 여러 개를 넣으면 하나라도 나오는 곳을 찾습니다."),
+			}, "documentId", "q"),
+			Run: s.findInDocument,
 		},
 		{
 			Name: "get_dashboard",
@@ -774,7 +787,8 @@ func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, e
 	if u.UnitID == "" {
 		u.UnitID = unit
 	}
-	r := []rune(u.Text)
+	text, byModel := plain(u.Text)
+	r := []rune(text)
 	total := len(r)
 	lo, hi := window(total, in.StartChar.offset(), in.MaxChars.or(defChars, maxChars))
 	if u.TableIDs == nil {
@@ -788,9 +802,173 @@ func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, e
 	if u.Page != nil {
 		out["page"] = *u.Page
 	}
+	if byModel {
+		out["reading"] = modelRead
+	}
 	if hi < total {
 		out["nextStartChar"] = hi
 		out["note"] = fmt.Sprintf("본문 %d자 가운데 %d~%d번째 글자만 담았습니다. 이어서 읽으려면 startChar 에 %d 을 넣어 다시 불러 주세요.", total, lo+1, hi, hi)
+	}
+	return out, nil
+}
+
+// vlmMark 는 telescope 가 그림을 모델로 읽은 줄마다 앞에 붙이는 표시다.
+const vlmMark = "[VLM 판독, 확인 필요]"
+
+const modelRead = "이 본문은 그림을 모델이 읽은 것이라 원문과 다를 수 있습니다. 중요한 숫자는 원문과 맞춰 볼 필요가 있다고 알려 주세요."
+
+// plain 은 줄마다 되풀이되는 판독 표시를 떼어 낸다. 표시가 있었는지는 byModel 로 알려 결과에 한 번만 적는다.
+func plain(text string) (out string, byModel bool) {
+	if !strings.Contains(text, vlmMark) {
+		return text, false
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(text, vlmMark+" ", ""), vlmMark, ""), true
+}
+
+const (
+	findWorkers  = 6   // 한 번에 읽는 단위 수
+	findLines    = 6   // 단위 하나에서 돌려주는 줄 수
+	findLineChar = 200 // 줄 하나의 글자 수
+	findHits     = 40  // 돌려주는 단위 수
+	findTables   = 6   // 단위 하나에서 번호까지 돌려주는 표의 수
+)
+
+func (s *svc) findInDocument(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		DocumentID flexInt `json:"documentId"`
+		Q          string  `json:"q"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	if !in.DocumentID.set || in.DocumentID.v <= 0 {
+		return nil, errors.New("documentId 값을 넣어 주세요")
+	}
+	var words []string
+	for _, w := range strings.FieldsFunc(in.Q, func(r rune) bool { return r == ',' || r == '\n' }) {
+		if w = strings.ToLower(strings.TrimSpace(w)); w != "" {
+			words = append(words, w)
+		}
+	}
+	if len(words) == 0 {
+		return nil, errors.New("q 에 찾을 낱말을 넣어 주세요")
+	}
+	var units []struct {
+		UnitID string `json:"unitId"`
+		Title  string `json:"title"`
+		Page   *int   `json:"page"`
+	}
+	if err := s.get(ctx, fmt.Sprintf("/api/v1/documents/%d/units", in.DocumentID.v), nil, &units); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"documentId": in.DocumentID.v, "words": words, "searchedUnits": len(units)}
+	if len(units) == 0 {
+		out["hits"] = []any{}
+		out["note"] = "이 문서에는 읽을 수 있는 본문 단위가 없습니다. 사용자가 올린 문서는 본문 단위를 제공하지 않습니다."
+		return out, nil
+	}
+	if len(units) > maxUnits {
+		out["note"] = fmt.Sprintf("단위 %d개 가운데 앞의 %d개만 찾았습니다.", len(units), maxUnits)
+		out["searchedUnits"] = maxUnits
+		units = units[:maxUnits]
+	}
+
+	type found struct {
+		hit map[string]any
+		err error
+	}
+	res := make([]found, len(units))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < findWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				var u struct {
+					Text     string   `json:"text"`
+					TableIDs []string `json:"tableIds"`
+				}
+				path := fmt.Sprintf("/api/v1/documents/%d/units/%s", in.DocumentID.v, url.PathEscape(units[i].UnitID))
+				if err := s.get(ctx, path, nil, &u); err != nil {
+					res[i].err = err
+					continue
+				}
+				text, _ := plain(u.Text)
+				var lines []string
+				more := 0
+				for _, line := range strings.Split(text, "\n") {
+					line = strings.TrimSpace(line)
+					low := strings.ToLower(line)
+					for _, w := range words {
+						if strings.Contains(low, w) {
+							if len(lines) < findLines {
+								lines = append(lines, clip(line, findLineChar))
+							} else {
+								more++
+							}
+							break
+						}
+					}
+				}
+				if len(lines) == 0 {
+					continue
+				}
+				h := map[string]any{"unitId": units[i].UnitID, "lines": lines}
+				if units[i].Page != nil {
+					h["page"] = *units[i].Page
+				} else if units[i].Title != "" {
+					h["title"] = units[i].Title
+				}
+				if more > 0 {
+					h["moreLines"] = more
+				}
+				// 긴 절에는 표가 수십 개라 번호를 다 실으면 읽기 어렵다. 그때는 수만 알리고, 번호는 그 단위를 읽을 때 받는다.
+				if n := len(u.TableIDs); n > 0 && n <= findTables {
+					h["tableIds"] = u.TableIDs
+				} else if n > findTables {
+					h["tableCount"] = n
+				}
+				res[i].hit = h
+			}
+		}()
+	}
+	for i := range units {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	hits := []any{}
+	failed, extra := 0, 0
+	var firstErr error
+	for _, r := range res {
+		switch {
+		case r.err != nil:
+			failed++
+			if firstErr == nil {
+				firstErr = r.err
+			}
+		case r.hit != nil && len(hits) < findHits:
+			hits = append(hits, r.hit)
+		case r.hit != nil:
+			extra++
+		}
+	}
+	if failed == len(units) {
+		return nil, firstErr
+	}
+	out["hits"] = hits
+	if failed > 0 {
+		// 읽지 못한 단위가 있으면 "없다"고 단정하지 못하게 알린다.
+		out["unreadUnits"] = failed
+		out["note"] = fmt.Sprintf("단위 %d개는 읽지 못했습니다. 그 안에 찾는 내용이 있을 수 있습니다.", failed)
+	}
+	if extra > 0 {
+		out["moreUnits"] = extra
+	}
+	if len(hits) == 0 && failed == 0 {
+		out["note"] = "이 문서의 본문에는 그 낱말이 나오지 않습니다. 표 안의 글자는 찾지 않았으니, 다른 낱말로 다시 찾거나 관련 쪽의 표를 읽어 확인해 주세요."
 	}
 	return out, nil
 }
