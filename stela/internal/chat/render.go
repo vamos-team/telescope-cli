@@ -13,7 +13,7 @@ func newStyle(color bool) style {
 	if !color {
 		return style{}
 	}
-	return style{bold: "\033[1m", dim: "\033[2m", accent: "\033[38;5;75m", ok: "\033[38;5;114m", warn: "\033[38;5;221m", reset: "\033[0m"}
+	return style{bold: "\033[1m", dim: "\033[2m", accent: "\033[38;5;111m", ok: "\033[38;5;151m", warn: "\033[38;5;222m", reset: "\033[0m"}
 }
 
 // width 는 화면에서 차지하는 칸 수다. 한글과 한자, 전각 문자는 두 칸.

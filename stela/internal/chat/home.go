@@ -19,13 +19,14 @@ type CanvasInfo struct {
 	Updated  string         // 마지막으로 고친 때를 알리는 말. 모르면 빈 글
 }
 
-// 카드 종류의 이름과 색. 캔버스 화면에서도 같은 색을 쓴다.
+// 카드 종류의 이름과 색(옅은 보라, 청록, 살구). 캔버스 화면에서도 같은 색을 쓴다.
 var kinds = []struct{ key, name, color string }{
-	{"memo", "메모", "\033[35m"}, {"table", "표", "\033[36m"}, {"doc", "문서", "\033[33m"},
+	{"memo", "메모", "\033[38;5;183m"}, {"table", "표", "\033[38;5;116m"}, {"doc", "문서", "\033[38;5;216m"},
 	{"compare", "비교", ""}, {"chart", "시각화", ""}, {"dash", "지표", ""},
 }
 
-const star = "\033[33m"
+// 별은 옅은 노랑이다.
+const star = "\033[38;5;229m"
 
 func (s *Session) paint(code, text string) string {
 	if !s.Color || code == "" {
