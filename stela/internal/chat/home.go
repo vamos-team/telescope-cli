@@ -57,16 +57,17 @@ func fitWidth(s string, w int) string {
 func (s *Session) home(st style, h Home, w int) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
-	// 로고 옆에 작은 별을 둔다. 블록 글자만 써서 색이 없어도 같은 모양이다.
-	logo := []string{"╭─╮╶┬╴╭─╴╷  ╭─╮", "╰─╮ │ ├╴ │  ├─┤", "╰─╯ ╵ ╰─╴╰─╴╵ ╵"}
-	stars := []string{"  ▄█▄  ", "▀█ █ █▀", " ▄▀ ▀▄ "}
+	logo := []string{"✦ ╭─╮╶┬╴╭─╴╷  ╭─╮", "  ╰─╮ │ ├╴ │  ├─┤", "  ╰─╯ ╵ ╰─╴╰─╴╵ ╵"}
+	y := func(t string) string { return s.paint(star, t) }
 	d := func(t string) string { return st.dim + t + st.reset }
+	// 로고 옆의 작은 별. 블록 글자만 써서 색이 없어도 같은 모양이다. 눈은 반 칸짜리 구멍 둘이다.
+	mascot := []string{
+		"   " + y("  ▄█▄  ") + " " + d("·"),
+		"   " + y("▀█▄█▄█▀") + "   " + d("telescope-cli "+s.Version),
+		" " + d("˙") + " " + y(" ▄▀ ▀▄ "),
+	}
 	for i := range logo {
-		side := ""
-		if i == 1 {
-			side = "   " + d("telescope-cli "+s.Version)
-		}
-		line("  %s%s%s%s  %s%s", st.bold, st.accent, logo[i], st.reset, s.paint(star, stars[i]), side)
+		line("  %s%s%s%s %s", st.bold, st.accent, logo[i], st.reset, mascot[i])
 	}
 	line("")
 	status := "· telescope 연결됨"
