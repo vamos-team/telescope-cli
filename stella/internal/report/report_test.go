@@ -88,7 +88,13 @@ func server(t *testing.T) (*api.Client, *[]map[string]any) {
 					{"label": "영업수익", "values": []any{17099200.5, 17940600}},
 					{"label": "영업비용 & 기타", "depth": d, "values": []any{16025985, nil}},
 					{"label": "영업이익", "values": []any{1073215, 1823400}},
+					{"label": "기본주당이익", "values": []any{0.001745, 0.006285}},
 				}})
+		case r.URL.Path == "/api/v1/documents/7/units/p11":
+			pg := 11
+			send(map[string]any{"unitId": "p11", "page": pg, "text": "[VLM 판독, 확인 필요] 사이버 침해 사고 재무 영향\n[원문 표 ir:x#vp11-1] 표 자리\n[VLM 판독, 확인 필요] 연결 매출 17.8조 → 17.0조 <하향>\n" + strings.Repeat("가", 900) + "\n고객 감사 패키지 5,000억 원"})
+		case r.URL.Path == "/api/v1/documents/7":
+			send(map[string]any{"id": 7, "company": "가나통신", "title": "2025년 2분기 실적발표"})
 		case r.URL.EscapedPath() == "/api/v1/filings/document-tables/ir:x%23t9":
 			send(map[string]any{"tableId": "ir:x#t9", "title": "가입자수", "unit": "천명", "origin": "vlm",
 				"rows": [][]string{{"구분", "1Q25", "2Q25"}, {"MNO 가입자", "31,885", "31,006"}, {"순증", "98", "(879)"}}})
@@ -121,15 +127,19 @@ func TestWriteReport(t *testing.T) {
 		dir = d // 눈으로 볼 견본을 남길 때만 쓴다
 	}
 	opened := ""
-	o := Options{Dir: dir, Page: func() string { return "통신 3사" }, Open: func(p string) error { opened = p; return nil }}
+	o := Options{Dir: dir, Open: func(p string) error { opened = p; return nil }, Page: func(context.Context) (*Page, error) {
+		return &Page{Name: "통신 3사", Cards: []Source{{Kind: "table", TableID: "tbl-1"}, {Kind: "doc", DocID: "7"}, {Kind: "doc", DocID: "8"}, {Kind: "memo", Text: "3분기가 가장 나빴다 <b>"}}}, nil
+	}}
 	blocks := []map[string]any{
-		{"type": "text", "text": "첫 문단입니다.\n이어지는 줄입니다.\n\n- 목록 하나\n- **굵게** <script>alert(1)</script>"},
+		{"type": "text", "text": "첫 문단입니다.\n이어지는 줄입니다.\n\n- 목록 하나 ==핵심 구절== [[손익]]\n- **굵게** <script>alert(1)</script> [[가이던스]]"},
 		{"type": "chart", "kind": "kpis", "company": "skt"},
 		{"type": "chart", "kind": "perf_combo", "company": "SKT", "period": "q", "unit": "tril", "caption": "2025년에 이익률이 꺾였습니다."},
 		{"type": "chart", "kind": "stab_ratios", "company": "KT", "period": "q", "basis": "separate"},
 		{"type": "chart", "kind": "growth_rev_op", "company": "LGU+"},
 		{"type": "chart", "kind": "peer_opm"},
-		{"type": "table", "tableId": "tbl-1", "rows": []int{0, 2}, "caption": "손익계산서 요약입니다."},
+		{"type": "table", "id": "손익", "tableId": "tbl-1", "rows": []int{0, 3}, "cols": []int{0}, "marks": []map[string]any{{"row": 2, "col": 0}}, "caption": "손익계산서 요약입니다."},
+		{"type": "table", "tableId": "tbl-1", "unit": "raw"},
+		{"type": "quote", "id": "가이던스", "documentId": 7, "unitId": "ir:x#p11", "highlights": []string{"17.8조 → 17.0조 <하향>", "고객 감사 패키지 5,000억 원"}, "caption": "가이던스를 낮췄습니다."},
 		{"type": "table", "tableId": "ir:x#t9", "title": "분기별 가입자"},
 		{"type": "note", "text": "확인하지 못한 것\n- 하나"},
 	}
@@ -139,7 +149,7 @@ func TestWriteReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := res["path"].(string)
-	if opened != path || res["opened"] != true || res["charts"] != 5 || res["tables"] != 2 {
+	if opened != path || res["opened"] != true || res["charts"] != 5 || res["tables"] != 3 || res["quotes"] != 1 {
 		t.Errorf("결과 = %v, 띄운 파일 = %q", res, opened)
 	}
 	if filepath.Dir(path) != dir || !strings.HasPrefix(filepath.Base(path), "2026-01-02 가나통신 수익성 2025년 급락") {
@@ -151,18 +161,28 @@ func TestWriteReport(t *testing.T) {
 	}
 	h := string(b)
 	for _, want := range []string{
-		"사내 자료 포함", "telescope 페이지 「통신 3사」", "<li>굵게 &lt;script&gt;alert(1)&lt;/script&gt;</li>",
+		"사내 자료 포함", "telescope 페이지 「통신 3사」", `<li>굵게 &lt;script&gt;alert(1)&lt;/script&gt; <a class="ref" href="#ev-8">근거 8</a></li>`,
+		`<li>목록 하나 <mark>핵심 구절</mark> <a class="ref" href="#ev-6">근거 6</a></li>`,
+		// 표: 억원으로 바꾸고, 근거로 표시한 행은 고르지 않았어도 넣고, 금액이 작은 행은 원문 단위 그대로 둔다.
+		`<tr class="hl"><td class="lab" style="padding-left:14px">영업이익</td><td class="n hlc">10,732</td></tr>`,
+		"단위 억원(원문의 백만원 단위를 바꿔 반올림), 단위를 따로 적은 행은 원문 그대로", "기본주당이익 (백만원)", "전체 4행 가운데 3행만",
+		`<figure id="ev-6">`, `<span class="onpage">페이지 카드</span>`, "단위 백만원 · 접수일",
+		// 인용: 원문에서 가져오고 구절을 칠한다. 판독 표시는 뗀다.
+		"<mark>17.8조 → 17.0조 &lt;하향&gt;</mark>", "<mark>고객 감사 패키지 5,000억 원</mark>", "telescope 문서 7 · 11쪽", "그림을 모델이 읽은 글이라",
+		"참고한 페이지 「통신 3사」", `<li class="used"><span class="kind">문서</span>가나통신 2025년 2분기 실적발표<span class="onpage">보고서에 실림</span>`,
+		`<li class="used"><span class="kind">표</span>가나통신 연결 손익계산서<span`, "이 보고서에 싣지 않은 카드: 문서 1장",
+		"3분기가 가장 나빴다 &lt;b&gt;",
 		"<p>첫 문단입니다. 이어지는 줄입니다.</p>",
 		"가나통신 매출·영업이익 &lt;추이&gt;", `<svg class="chart"`, "매출(억원)", "영업이익률(%)", "170,992", "6.3%",
 		"전기 대비 -4.7%", "전기 대비 -3.9%p", "값이 없는 칸 1개", "근거 공시 표 1개", "가장 늦은 공시 접수일 2026-03-10",
-		"1  다라통신", "17,099,200.50", "전체 3행 가운데 2행만", "단위 백만원", "(879)", "그림을 모델이 읽은 표", "<h3>분기별 가입자</h3>", "<h3>가나통신 연결 손익계산서</h3>",
+		"1  다라통신", "17,099,200.50", "(879)", "그림을 모델이 읽은 표", "분기별 가입자</h3>", "가나통신 연결 손익계산서<span",
 		`<div class="note">`,
 	} {
 		if !strings.Contains(h, want) {
 			t.Errorf("보고서에 %q 가 없음", want)
 		}
 	}
-	for _, bad := range []string{"<script>alert", "영업비용 &amp; 기타", "http://", "https://", "<link", "src="} {
+	for _, bad := range []string{"<script>alert", "VLM 판독", "원문 표 ir:x#vp11", strings.Repeat("가", 400), "http://", "https://", "<link", "src="} {
 		if bad == "http://" {
 			h = strings.ReplaceAll(h, `xmlns="http://www.w3.org/2000/svg"`, "")
 		}
@@ -176,7 +196,7 @@ func TestWriteReport(t *testing.T) {
 		t.Errorf("그림 요청 = %v", r)
 	}
 	// 같은 제목으로 다시 만들면 덮어쓰지 않는다.
-	res2, err := run(t, o, c, map[string]any{"title": "가나통신 수익성: 2025년 급락", "sections": []map[string]any{{"title": "a", "blocks": blocks[:1]}}})
+	res2, err := run(t, o, c, map[string]any{"title": "가나통신 수익성: 2025년 급락", "sections": []map[string]any{{"title": "a", "blocks": blocks[1:2]}}})
 	if err != nil || res2["path"] == path {
 		t.Errorf("둘째 파일 = %v, %v", res2, err)
 	}
@@ -192,12 +212,15 @@ func TestWriteReportStopsOnProblems(t *testing.T) {
 		{"type": "chart", "kind": "cf_act", "company": "SKT"},
 		{"type": "table", "tableId": "없는표"},
 		{"type": "table", "tableId": "tbl-1", "rows": []int{9}},
+		{"type": "table", "tableId": "tbl-1", "marks": []map[string]any{{"row": 0, "col": 5}}},
+		{"type": "quote", "documentId": 7, "unitId": "p11", "highlights": []string{"원문에 없는 말"}},
+		{"type": "text", "text": "없는 근거 [[없음]]"},
 		{"type": "image"},
 	}}}})
 	if err == nil {
 		t.Fatal("문제가 있는데 만듦")
 	}
-	for _, want := range []string{"1장 1번째 블록", "SKT, KT, LGU+ 만", "없는 그림 종류", "그릴 값이 없습니다", "받지 않았습니다", "찾지 못했습니다", "없는 행", "type 은"} {
+	for _, want := range []string{"1장 1번째 블록", "SKT, KT, LGU+ 만", "없는 그림 종류", "그릴 값이 없습니다", "받지 않았습니다", "찾지 못했습니다", "없는 행", "없는 열", "원문에 없습니다", "[[없음]] 라는 id", "type 은"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("오류에 %q 가 없음: %v", want, err)
 		}

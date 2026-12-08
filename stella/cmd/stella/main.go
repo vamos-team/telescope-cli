@@ -33,7 +33,7 @@ import (
 	"stella/internal/view"
 )
 
-const version = "0.13.0"
+const version = "0.14.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -132,8 +132,39 @@ func tools(cfg *config.Config) []tool.Tool {
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, current, setCurrent)...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
-	out = append(out, report.Tools(c, report.Options{Dir: reportDir(), Page: func() string { return cfg.CanvasName }, Open: openFile})...)
+	out = append(out, report.Tools(c, report.Options{Dir: reportDir(), Open: openFile, Page: func(ctx context.Context) (*report.Page, error) {
+		if cfg.CanvasID == "" {
+			return nil, nil
+		}
+		return reportPage(ctx, c, cfg.CanvasID)
+	}})...)
 	return out
+}
+
+// reportPage 는 보고서 끝에 붙일 페이지의 이름과 카드를 읽는다.
+func reportPage(ctx context.Context, c *api.Client, id string) (*report.Page, error) {
+	d, err := canvas.ForUser(c).Read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	p := &report.Page{}
+	if m, ok := d["canvas"].(map[string]any); ok {
+		p.Name, _ = m["name"].(string)
+	}
+	cards, _ := d["cards"].([]any)
+	for _, x := range cards {
+		m, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		get := func(k string) string { v, _ := m[k].(string); return v }
+		text := get("text")
+		if text == "" {
+			text = get("memo")
+		}
+		p.Cards = append(p.Cards, report.Source{Kind: get("kind"), TableID: get("table_id"), DocID: get("doc_id"), Panel: get("panel"), Text: text})
+	}
+	return p, nil
 }
 
 // reportDir 은 보고서를 두는 폴더다. 사용자 문서 폴더 아래에 둔다.
