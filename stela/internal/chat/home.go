@@ -63,7 +63,7 @@ func (s *Session) home(st style, h Home, w int) string {
 	mascot := []string{
 		"   " + y("╭──▴──╮") + " " + d("·"),
 		"   " + y("│") + " •‿• " + y("│") + "   " + d("telescope-cli "+s.Version),
-		" " + d("˙") + " " + y("╰─────╯"),
+		" " + d("˙") + "  " + y("╰───╯"), // 아래를 한 칸씩 좁혀 위가 뾰족한 오각형으로 보이게 한다
 	}
 	for i := range logo {
 		line("  %s%s%s%s %s", st.bold, st.accent, logo[i], st.reset, mascot[i])
