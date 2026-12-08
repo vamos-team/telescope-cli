@@ -33,21 +33,21 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 	var out bytes.Buffer
 	var resumes []string
 	s := &Session{
-		Version: "t", User: "가나", In: strings.NewReader("첫 질문\n/canvas\n/new\n둘째 질문\nexit\n"), Out: &out,
-		Canvas: func() (string, string) { return "7", "시험 캔버스" },
+		Version: "t", User: "가나", In: strings.NewReader("첫 질문\n/page\n/new\n둘째 질문\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(_ context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
 			resumes = append(resumes, resume)
 			on(agent.Event{Tool: "open_canvas"})
 			return agent.Result{Text: "답: " + prompt, SessionID: "s1"}, nil
 		},
-		Command: func(name string, _ []string) (string, bool) { return "캔버스 목록", name == "canvas" },
+		Command: func(name string, _ []string) (string, bool) { return "페이지 목록", name == "page" },
 		Explain: func(err error) string { return err.Error() },
 	}
 	if err := s.Run(false); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 캔버스", "▀█✦█✦█▀", "  7번 시험 캔버스 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
@@ -59,7 +59,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 
 func TestHomeScreen(t *testing.T) {
 	s := &Session{Version: "9.9", User: "가나", Model: func() string { return "" }}
-	h := Home{Keep: "12월 22일까지 로그인 유지", Canvas: &CanvasInfo{ID: "7", Name: "아주 긴 이름의 시험 캔버스 " + strings.Repeat("가", 40),
+	h := Home{Keep: "12월 22일까지 로그인 유지", Canvas: &CanvasInfo{ID: "7", Name: "아주 긴 이름의 시험 페이지 " + strings.Repeat("가", 40),
 		Kinds: map[string]int{"memo": 3, "table": 5, "doc": 9, "compare": 1}, With: 2, Updated: "12월 8일 09:32 고침"}}
 	for _, w := range []int{120, 80, 40} {
 		out := s.home(newStyle(false), h, w)
@@ -86,7 +86,7 @@ func TestHomeScreen(t *testing.T) {
 	}
 	out := s.home(newStyle(false), Home{}, 80)
 	if !strings.Contains(out, "아직 정하지 않았습니다") || strings.Contains(out, "/view") {
-		t.Errorf("캔버스가 없을 때:\n%s", out)
+		t.Errorf("페이지가 없을 때:\n%s", out)
 	}
 }
 
@@ -96,7 +96,7 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 	views := 0
 	s := &Session{
 		Version: "t", User: "가나", In: strings.NewReader("2\n질문\n1\nexit\n"), Out: &out,
-		Canvas: func() (string, string) { return "7", "시험 캔버스" },
+		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(_ context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
 			asked = append(asked, prompt)
 			return agent.Result{Text: "답"}, nil
@@ -108,8 +108,8 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 	if err := s.Run(false); err != nil {
 		t.Fatal(err)
 	}
-	// 첫 입력의 2 는 /canvas 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
-	if len(cmds) != 1 || cmds[0] != "canvas" || len(asked) != 2 || asked[1] != "1" || views != 0 {
+	// 첫 입력의 2 는 /page 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
+	if len(cmds) != 1 || cmds[0] != "page" || len(asked) != 2 || asked[1] != "1" || views != 0 {
 		t.Errorf("명령 %v, 질문 %v, 화면 %d", cmds, asked, views)
 	}
 }
@@ -132,8 +132,8 @@ func TestSuggestCommands(t *testing.T) {
 		t.Errorf("/s: %v", names(found))
 	}
 	// 값을 넣는 중에는 그 명령의 쓰는 법만 보이고, 고르는 중이 아니다.
-	if found, picking := suggest("/canvas 17"); picking || names(found) != "/canvas" {
-		t.Errorf("/canvas 17: %v %v", names(found), picking)
+	if found, picking := suggest("/page 통"); picking || names(found) != "/page" {
+		t.Errorf("/page 통: %v %v", names(found), picking)
 	}
 	for _, text := range []string{"질문입니다", "", "/없는명령", "/view 뒤에 값"} {
 		if found, _ := suggest(text); len(found) != 0 {
@@ -180,13 +180,13 @@ func TestFooterShowsCanvasName(t *testing.T) {
 	s := &Session{Canvas: func() (string, string) { return "177", "통신 3사 2025년 유출 사고 영향 분석 (SKT 중심)" }}
 	for _, w := range []int{120, 80, 40} {
 		f := s.footer(newStyle(false), w)
-		if width(f) > w || !strings.Contains(f, "✦ 통신 3사") || !strings.Contains(f, "177번") || !strings.HasSuffix(f, "/ 명령") {
+		if width(f) > w || !strings.Contains(f, "✦ 통신 3사") || strings.Contains(f, "177") || !strings.HasSuffix(f, "/ 명령") {
 			t.Errorf("너비 %d (%d칸): %q", w, width(f), f)
 		}
 	}
 	s.Canvas = func() (string, string) { return "", "" }
-	if f := s.footer(newStyle(false), 80); !strings.Contains(f, "캔버스 없음") {
-		t.Errorf("캔버스가 없을 때: %q", f)
+	if f := s.footer(newStyle(false), 80); !strings.Contains(f, "페이지 없음") {
+		t.Errorf("페이지가 없을 때: %q", f)
 	}
 	e := &lineEditor{}
 	if r := e.rule(40); width(r) != 39 {

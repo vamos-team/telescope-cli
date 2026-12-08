@@ -29,9 +29,9 @@ type command struct{ name, args, desc string }
 
 // commands 는 / 를 치면 보여 줄 명령들이다.
 var commands = []command{
-	{"/view", "", "캔버스 화면 열기 (카드 보기, 찾아서 올리기, 지우기)"},
-	{"/canvas", "177", "내 캔버스 목록. 번호를 붙이면 작업할 캔버스를 바꿉니다"},
-	{"/share", "", "이 캔버스를 함께 쓰는 사람"},
+	{"/view", "", "페이지 화면 열기 (카드 보기, 찾아서 올리기, 지우기)"},
+	{"/page", "통신", "내 페이지에서 고르기. 이름의 일부나 번호를 붙이면 바로 바꿉니다"},
+	{"/share", "", "이 페이지를 함께 쓰는 사람"},
 	{"/model", "sonnet", "지금 모델 보기. 이름을 붙이면 바꿉니다 (opus, sonnet, haiku, default)"},
 	{"/new", "", "새 대화 시작 (앞의 대화를 잊습니다)"},
 	{"/status", "", "로그인과 연결 상태"},
@@ -368,5 +368,91 @@ func (e *lineEditor) escape() string {
 		if c >= '@' && c <= '~' {
 			return seq
 		}
+	}
+}
+
+// Page 는 고를 수 있는 페이지 하나다.
+type Page struct{ ID, Name, Info string }
+
+// pick 은 목록을 보여 주고 방향키로 하나를 고르게 한다. 고르지 않았으면 -1 이다. current 는 지금 작업 중인 페이지의 번호다.
+func (e *lineEditor) pick(title string, pages []Page, current string) int {
+	if !e.raw() {
+		return -1
+	}
+	defer e.restore()
+	paint := func(code, t string) string {
+		if !e.color {
+			return t
+		}
+		return code + t + "\033[0m"
+	}
+	sel := 0
+	for i, p := range pages {
+		if p.ID == current {
+			sel = i
+		}
+	}
+	const window = 10 // 한 번에 보이는 줄 수
+	w := cols()
+	drawn := 0
+	draw := func() {
+		var b strings.Builder
+		if drawn > 0 {
+			fmt.Fprintf(&b, "\033[%dA", drawn)
+		}
+		b.WriteString("\r\033[J")
+		lines := []string{paint("\033[2m", "  "+title)}
+		top := 0
+		if sel >= window {
+			top = sel - window + 1
+		}
+		for i := top; i < len(pages) && i < top+window; i++ {
+			p := pages[i]
+			mark := "  "
+			if p.ID == current {
+				mark = "* "
+			}
+			text := fitWidth(mark+p.Name, w-6)
+			if room := w - 6 - width(text) - 2; room > 10 && p.Info != "" {
+				text += "  " + fitWidth(p.Info, room)
+			}
+			if i == sel {
+				lines = append(lines, paint("\033[1;38;5;111m", "  ▸ "+text))
+			} else {
+				lines = append(lines, "    "+text)
+			}
+		}
+		if len(pages) > window {
+			lines = append(lines, paint("\033[2m", fmt.Sprintf("    %d개 가운데 %d번째", len(pages), sel+1)))
+		}
+		lines = append(lines, paint("\033[2m", "    ↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 페이지)"))
+		b.WriteString(strings.Join(lines, "\r\n") + "\r\n")
+		drawn = len(lines)
+		fmt.Fprint(e.out, b.String())
+	}
+	draw()
+	for {
+		r, _, err := e.in.ReadRune()
+		if err != nil {
+			return -1
+		}
+		switch r {
+		case '\r', '\n':
+			return sel
+		case 'q', 'Q', 'ㅂ', 0x04:
+			return -1
+		case 'k':
+			sel = max(0, sel-1)
+		case 'j':
+			sel = min(len(pages)-1, sel+1)
+		case 0x1b:
+			switch e.escape() {
+			case "[A":
+				sel = max(0, sel-1)
+			case "[B":
+				sel = min(len(pages)-1, sel+1)
+			}
+		}
+		draw()
 	}
 }

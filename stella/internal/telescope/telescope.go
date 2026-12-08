@@ -40,7 +40,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Description: "낱말이나 짧은 문장으로 공시 표(재무제표와 주석 표)를 찾습니다. " +
 				"q 에는 찾고 싶은 계정이나 주제를 넣습니다(예: \"영업이익\", \"리스부채 만기\"). 회사 이름이나 연도를 함께 넣으면 범위를 좁힐 수 있습니다. " +
 				"결과는 관련도가 높은 순서이며, 표마다 표 번호(tableId), 회사, 제목, 연결·별도 구분, 기간, 단위와 검색어에 맞은 행(행 번호 r, 계정 이름 label, 맞은 이유 why)이 들어 있습니다. " +
-				"표의 내용은 여기서 받은 tableId 로 get_filing_table 을 불러 읽습니다. 캔버스에 카드로 올릴 때도 이 tableId 를 씁니다.",
+				"표의 내용은 여기서 받은 tableId 로 get_filing_table 을 불러 읽습니다. 페이지에 카드로 올릴 때도 이 tableId 를 씁니다.",
 			Schema: tool.Object(map[string]any{
 				"q":     tool.Prop("string", "검색어입니다. 낱말이나 짧은 문장을 200자 안으로 넣습니다."),
 				"limit": tool.Prop("integer", fmt.Sprintf("돌려받을 표의 수입니다. 기본 %d, 최대 %d입니다(한 번의 검색이 찾는 표는 %d개까지입니다).", defSearch, maxSearch, maxSearch)),
@@ -92,7 +92,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적)의 목록을 보거나 제목과 회사로 찾습니다. 본문 내용으로는 찾지 않습니다. " +
 				"kind 로 종류를, company 로 회사를, q 로 제목의 낱말을 좁힙니다. 아무것도 넣지 않으면 전체를 발행일 최신순으로 돌려줍니다. " +
 				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)입니다. " +
-				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 캔버스에 문서 카드를 올릴 때도 이 documentId 를 씁니다.",
+				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 페이지에 문서 카드를 올릴 때도 이 documentId 를 씁니다.",
 			Schema: tool.Object(map[string]any{
 				"kind":    tool.Prop("string", "문서 종류입니다. dart(공시 원문), ir(IR 자료), prelim(잠정실적) 가운데 고르며 쉼표로 여러 개를 넣을 수 있습니다. 비우면 전체입니다."),
 				"company": tool.Prop("string", "회사 이름입니다. 이 도구의 결과에 나오는 company 값과 똑같은 표기만 맞습니다. 표기를 모르면 비우고 q 에 회사 이름을 넣어 찾습니다."),
@@ -159,7 +159,7 @@ func Tools(c *api.Client) []tool.Tool {
 				"metrics 에는 지표 이름을 넣습니다: rev(매출), op(영업이익), ni(당기순이익), fee(지급수수료), dep(감가상각비), pay(종업원급여), finI(금융수익), finC(금융비용), tax(법인세비용), A(자산총계), L(부채총계), E(자본총계), cash(현금및현금성자산), curA(유동자산), curL(유동부채), ppe(유형자산), intg(무형자산), cfo·cfi·cff(영업·투자·재무활동 현금흐름), ppeDep(유형자산 감가상각비), capex(유형자산 취득), asset(유형·무형자산 계정별 장부금액). 분기 값은 rev 와 op 에만 있습니다. " +
 				"companies 를 비우면 telescope에 적재된 회사 전체를 돌려주므로, 회사 표기를 모를 때는 metrics 와 기간만 좁혀서 먼저 불러 결과의 company 값을 확인합니다. 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
 				"결과는 값 목록(지표 metric, 회사, 연결·별도 구분 basis(consolidated 는 연결, separate 는 별도), 기간, 값, 단위, tableId)과 값이 없는 칸의 사유(missing)입니다. " +
-				"값의 근거를 확인하거나 캔버스에 올리려면 tableId 로 get_filing_table 을 부릅니다.",
+				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다.",
 			Schema: tool.Object(map[string]any{
 				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 적재된 회사 전체입니다."),
 				"metrics":   tool.Prop("string", "지표 이름 목록입니다. 쉼표로 구분합니다(예: \"rev,op\"). 비우면 전체입니다."),

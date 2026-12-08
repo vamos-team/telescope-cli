@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 )
 
-var errNoTerminal = errors.New("캔버스 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다")
+var errNoTerminal = errors.New("페이지 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다")
 
 // Options 는 화면을 띄울 때 정하는 것들이다.
 type Options struct {
@@ -22,7 +22,7 @@ type Options struct {
 	In    *os.File
 	Out   io.Writer
 	Color bool
-	// Open 은 이 캔버스를 브라우저에서 연다. nil 이면 o 글쇠가 듣지 않는다.
+	// Open 은 이 페이지를 브라우저에서 연다. nil 이면 o 글쇠가 듣지 않는다.
 	Open func() error
 }
 
@@ -110,7 +110,7 @@ func size(in *os.File) (w, h int) {
 	return w, h
 }
 
-// Run 은 캔버스 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나가면 그 질문을 돌려준다.
+// Run 은 페이지 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나가면 그 질문을 돌려준다.
 func Run(opt Options) (ask string, err error) {
 	saved, err := stty(opt.In, "-g")
 	if err != nil || saved == "" {

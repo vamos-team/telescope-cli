@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// snapshot 은 마지막으로 읽은 캔버스 상태다. canvas_changes 가 지금 상태와 견준다.
+// snapshot 은 마지막으로 읽은 페이지 상태다. canvas_changes 가 지금 상태와 견준다.
 type snapshot struct {
 	Server       string              `json:"server"` // 읽어 온 서버 주소. 다른 서버의 같은 번호와 섞이지 않게 한다
 	CanvasID     string              `json:"canvas_id"`
@@ -327,7 +327,7 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 	if old == nil {
 		out["first_read"] = true
 		out["changed"] = false
-		out["note"] = "이 캔버스를 이전에 읽은 기록이 없어서 지금 상태를 기준으로 저장했습니다. 다음에 부르면 이때부터 달라진 것을 알려 드립니다. 지금 내용은 open_canvas 로 볼 수 있습니다."
+		out["note"] = "이 페이지를 이전에 읽은 기록이 없어서 지금 상태를 기준으로 저장했습니다. 다음에 부르면 이때부터 달라진 것을 알려 드립니다. 지금 내용은 open_canvas 로 볼 수 있습니다."
 		return out, nil
 	}
 	out["since"] = old.ReadAt
@@ -441,7 +441,7 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 	}
 	if old.Name != "" && old.Name != cur.Name {
-		add("캔버스 이름 변경: %q → %q", old.Name, cur.Name)
+		add("페이지 이름 변경: %q → %q", old.Name, cur.Name)
 	}
 
 	out["changed"] = len(lines) > 0

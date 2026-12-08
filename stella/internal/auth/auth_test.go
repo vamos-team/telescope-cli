@@ -197,7 +197,7 @@ func TestExplain(t *testing.T) {
 		{&api.Error{Status: 403, Code: "A007"}, []string{"승인", "(A007)"}},
 		{&api.Error{Status: 403, Code: "A008"}, []string{"거절", "(A008)"}},
 		{&api.Error{Status: 403, Code: "A009"}, []string{"중지", "(A009)"}},
-		{&api.Error{Status: 403, Code: "K001", Message: "이 캔버스를 볼 권한이 없습니다."}, []string{"이 캔버스를 볼 권한이 없습니다 (K001)"}},
+		{&api.Error{Status: 403, Code: "K001", Message: "이 페이지를 볼 권한이 없습니다."}, []string{"이 페이지를 볼 권한이 없습니다 (K001)"}},
 		{&api.Error{Status: 502}, []string{"HTTP 502"}},
 		{api.ErrNotLoggedIn, []string{"stella login"}},
 	}

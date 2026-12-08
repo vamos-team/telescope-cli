@@ -47,7 +47,7 @@ func (f *shareServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.puts = append(f.puts, strings.TrimSpace(string(b)))
 		if !f.owner {
 			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "error": map[string]any{"code": "K002", "message": "이 캔버스를 수정할 권한이 없습니다."}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "error": map[string]any{"code": "K002", "message": "이 페이지를 수정할 권한이 없습니다."}})
 			return
 		}
 		var body struct {

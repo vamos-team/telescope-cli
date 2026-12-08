@@ -25,19 +25,23 @@ type Session struct {
 	In      io.Reader
 	Out     io.Writer
 
-	// Canvas 는 지금 작업 중인 캔버스를 돌려준다: 번호, 이름. 없으면 빈 글.
+	// Canvas 는 지금 작업 중인 페이지를 돌려준다: 번호, 이름. 없으면 빈 글.
 	Canvas func() (id, name string)
 	// Ask 는 질문 하나를 에이전트에게 보낸다.
 	Ask func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error)
-	// Command 는 /canvas 같은 명령을 실행하고 보여 줄 글을 돌려준다. 모르는 명령이면 ok 가 false.
+	// Command 는 /page 같은 명령을 실행하고 보여 줄 글을 돌려준다. 모르는 명령이면 ok 가 false.
 	Command func(name string, args []string) (text string, ok bool)
 	// Explain 은 오류를 사용자에게 보일 한 줄로 바꾼다.
 	Explain func(error) string
 	// Logout 은 로그인 정보를 지운다. nil 이면 대화 안에서 로그아웃할 수 없다.
 	Logout func() error
-	// Home 은 첫 화면에 보일 정보를 모아 준다. nil 이면 캔버스 이름만 보인다.
+	// Pages 는 내 페이지 목록과 지금 작업 중인 페이지의 번호를 돌려준다. nil 이면 /page 는 목록만 보여 준다.
+	Pages func() (pages []Page, current string, err error)
+	// SetPage 는 작업할 페이지를 바꾸고 알릴 글을 돌려준다.
+	SetPage func(id string) (string, error)
+	// Home 은 첫 화면에 보일 정보를 모아 준다. nil 이면 페이지 이름만 보인다.
 	Home func() Home
-	// View 는 캔버스 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
+	// View 는 페이지 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
 	View func() (ask string, err error)
 
 	shown string // 화면에 마지막으로 알린 모델
@@ -131,39 +135,31 @@ func (p *progress) end() {
 
 const thinking = "생각하고 있습니다"
 
-// prompt 는 입력 칸 앞의 표시다. 터미널에서는 캔버스 이름을 입력 칸 아래 줄에 따로 보이므로 표시만 둔다.
+// prompt 는 입력 칸 앞의 표시다. 터미널에서는 페이지 이름을 입력 칸 아래 줄에 따로 보이므로 표시만 둔다.
 func (s *Session) prompt(st style, live bool) string {
 	if live {
 		return fmt.Sprintf("  %s%s›%s ", st.bold, st.accent, st.reset)
 	}
 	id, name := s.Canvas()
 	if id == "" {
-		return "  캔버스 없음 › "
+		return "  페이지 없음 › "
 	}
-	return fmt.Sprintf("  %s번 %s › ", id, name)
+	return fmt.Sprintf("  %s › ", name)
 }
 
-// footer 는 입력 칸 아래에 보이는 한 줄이다. 지금 어느 캔버스에서 일하는지를 이름으로 알려 준다.
+// footer 는 입력 칸 아래에 보이는 한 줄이다. 지금 어느 페이지에서 일하는지를 이름으로 알려 준다.
 func (s *Session) footer(st style, w int) string {
 	hint := "/ 명령"
 	id, name := s.Canvas()
 	if id == "" {
-		return fmt.Sprintf("  %s캔버스 없음 · /canvas 로 고릅니다%s", st.dim, st.reset)
+		return fmt.Sprintf("  %s페이지 없음 · /page 로 고릅니다%s", st.dim, st.reset)
 	}
 	if name == "" {
-		name = "이름 없는 캔버스"
+		name = id + "번 페이지" // 이름을 아직 받지 못했을 때만 번호를 보인다
 	}
-	tail := fmt.Sprintf(" · %s번", id)
-	room := w - 4 - width(tail) - width(hint) - 3
-	if room < 8 {
-		room = 8
-	}
-	left := "✦ " + fitWidth(name, room)
-	gap := w - 2 - width(left) - width(tail) - width(hint) - 1
-	if gap < 2 {
-		gap = 2
-	}
-	return fmt.Sprintf("  %s%s%s%s%s%s%s%s%s", st.accent, left, st.reset, st.dim, tail, strings.Repeat(" ", gap), hint, st.reset, "")
+	left := "✦ " + fitWidth(name, max(8, w-6-width(hint)))
+	gap := max(2, w-3-width(left)-width(hint))
+	return fmt.Sprintf("  %s%s%s%s%s%s%s", st.accent, left, st.reset, st.dim, strings.Repeat(" ", gap), hint, st.reset)
 }
 
 func (s *Session) banner(st style, live bool) (hasCanvas bool) {
@@ -187,17 +183,17 @@ func (s *Session) banner(st style, live bool) (hasCanvas bool) {
 const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     SKT 2025년 분기별 영업이익을 표로 보여 줘
     사업보고서에서 사고 관련 비용이 얼마인지 찾아 줘
-    방금 내용을 캔버스에 정리해 줘
-    지금 캔버스 기준으로 다시 분석해 줘
-    홍길동 님을 이 캔버스에 초대해 줘
+    방금 내용을 페이지에 정리해 줘
+    지금 페이지 기준으로 다시 분석해 줘
+    홍길동 님을 이 페이지에 초대해 줘
 
   / 를 치면 명령 목록이 뜹니다. ↑↓ 로 고르고 Enter 로 실행합니다.
 
-  캔버스
-    /view           캔버스 화면을 엽니다 (카드 보기, 찾아서 올리기, 지우기)
-    /canvas         내 캔버스 목록을 봅니다
-    /canvas 177     작업할 캔버스를 바꿉니다 (none 을 넣으면 비웁니다)
-    /share          이 캔버스를 함께 쓰는 사람을 봅니다
+  페이지
+    /view           페이지 화면을 엽니다 (카드 보기, 찾아서 올리기, 지우기)
+    /page           내 페이지 목록에서 ↑↓ 로 고릅니다
+    /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
+    /share          이 페이지를 함께 쓰는 사람을 봅니다
 
   대화
     /new            새 대화를 시작합니다 (앞의 대화를 잊습니다)
@@ -209,7 +205,7 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /logout         로그아웃하고 끝냅니다
     /exit           끝냅니다 (exit 만 쳐도 됩니다)
 
-  캔버스 화면에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
+  페이지 화면에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
   a 로 고른 카드에 대해 질문하고, d 로 지우고, q 로 돌아옵니다.
 
   답을 기다리는 중에 Ctrl-C 를 누르면 멈춥니다.`
@@ -312,6 +308,32 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out)
 			continue
 		}
+		// /page 만 치면 목록에서 방향키로 고른다. 번호나 이름을 붙이면 바로 바꾼다.
+		if l := strings.ToLower(line); (l == "/page" || l == "/canvas") && live && s.Pages != nil && s.SetPage != nil {
+			pages, cur, err := s.Pages()
+			if err != nil {
+				fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+				continue
+			}
+			if len(pages) == 0 {
+				fmt.Fprintln(s.Out, "아직 페이지가 없습니다. \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			i := ed.pick("작업할 페이지를 고릅니다", pages, cur)
+			if i < 0 {
+				fmt.Fprintln(s.Out, "바꾸지 않았습니다.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			text, err := s.SetPage(pages[i].ID)
+			if err != nil {
+				text = s.Explain(err)
+			}
+			fmt.Fprintln(s.Out, text)
+			fmt.Fprintln(s.Out)
+			continue
+		}
 		if strings.ToLower(line) == "/logout" {
 			if s.Logout == nil {
 				fmt.Fprintln(s.Out, "여기서는 로그아웃할 수 없습니다. 대화 밖에서 stella logout 을 실행해 주세요.")
@@ -342,7 +364,7 @@ func (s *Session) Run(live bool) error {
 		}
 		if l := strings.ToLower(line); l == "/view" || l == "/v" || l == "/보기" {
 			if s.View == nil || !live {
-				fmt.Fprintln(s.Out, "캔버스 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다.")
+				fmt.Fprintln(s.Out, "페이지 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}

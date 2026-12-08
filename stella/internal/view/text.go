@@ -1,4 +1,4 @@
-// Package view 는 터미널 안에서 캔버스를 보고 고치는 화면이다. 데이터는 telescope 캔버스 그대로이고, 여기서는 보는 방식만 다르다.
+// Package view 는 터미널 안에서 페이지를 보고 고치는 화면이다. 데이터는 telescope 페이지 그대로이고, 여기서는 보는 방식만 다르다.
 package view
 
 import (

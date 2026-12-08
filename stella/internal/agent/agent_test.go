@@ -119,7 +119,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" {
 		t.Fatalf("disallowedTools = %s", got)
 	}
-	if got := flag(t, args, "--append-system-prompt"); !strings.HasPrefix(got, SystemPrompt(dir)) || !strings.Contains(got, "[지금 작업 중인 캔버스]") {
+	if got := flag(t, args, "--append-system-prompt"); !strings.HasPrefix(got, SystemPrompt(dir)) || !strings.Contains(got, "[지금 작업 중인 페이지]") {
 		t.Fatal("시스템 지침이 다르다")
 	}
 	path := flag(t, args, "--mcp-config")

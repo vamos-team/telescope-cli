@@ -21,7 +21,7 @@ const (
 	linkL = "44444444-4444-4444-8444-444444444444"
 )
 
-// fake 는 캔버스 서비스의 가짜 서버다.
+// fake 는 페이지 서비스의 가짜 서버다.
 type fake struct {
 	mu         sync.Mutex
 	t          *testing.T
@@ -46,7 +46,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("인증 헤더가 없습니다: %s", r.URL.Path)
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/canvases") {
-		f.t.Errorf("공개 캔버스 API 밖의 경로를 불렀습니다: %s", r.URL.Path)
+		f.t.Errorf("공개 페이지 API 밖의 경로를 불렀습니다: %s", r.URL.Path)
 	}
 	write := func(status int, data any, code string) {
 		w.Header().Set("Content-Type", "application/json")
@@ -221,7 +221,7 @@ func TestListCreateOpen(t *testing.T) {
 
 	e.current = ""
 	if _, err := e.call("open_canvas", `{}`); err == nil {
-		t.Error("캔버스 번호 없이 열렸습니다")
+		t.Error("페이지 번호 없이 열렸습니다")
 	}
 	e.f.cards = []map[string]any{
 		{"id": cardA, "kind": "table", "x": 40, "y": 40, "tableId": "T-1", "rows": []int{1, 2}, "cols": []int{0}, "vcol": 0,
@@ -381,7 +381,7 @@ func TestServerErrorKeepsCode(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	if _, err := e.call("open_canvas", `{"canvas_id":"../x"}`); err == nil {
-		t.Error("숫자가 아닌 캔버스 번호를 받았습니다")
+		t.Error("숫자가 아닌 페이지 번호를 받았습니다")
 	}
 }
 

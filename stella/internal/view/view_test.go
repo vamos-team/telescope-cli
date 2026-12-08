@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// fakeSrc 는 가짜 캔버스와 조회 결과다. 회사와 숫자는 지어낸 것이다.
+// fakeSrc 는 가짜 페이지와 조회 결과다. 회사와 숫자는 지어낸 것이다.
 type fakeSrc struct {
 	cards   []any
 	links   []any
@@ -21,7 +21,7 @@ type fakeSrc struct {
 func (f *fakeSrc) source() Source {
 	return Source{
 		Canvas: func(context.Context) (map[string]any, error) {
-			return map[string]any{"canvas": map[string]any{"canvas_id": "9", "name": "시험 캔버스"}, "cards": f.cards, "links": f.links}, nil
+			return map[string]any{"canvas": map[string]any{"canvas_id": "9", "name": "시험 페이지"}, "cards": f.cards, "links": f.links}, nil
 		},
 		Tool: func(_ context.Context, name string, args map[string]any) (map[string]any, error) {
 			f.mu.Lock()
@@ -126,7 +126,7 @@ func TestListGroupsCardsUnderMemo(t *testing.T) {
 		t.Fatalf("목록 = %v", got)
 	}
 	s := screen(m, 130, 20)
-	for _, want := range []string{"[9번 시험 캔버스]", "카드 4 · 연결 1", "▸ 메모   [결론] 비용이 늘었습니다", "└ 표     가나전자 기타영업비용 (주석 28",
+	for _, want := range []string{"[9번 시험 페이지]", "카드 4 · 연결 1", "▸ 메모   [결론] 비용이 늘었습니다", "└ 표     가나전자 기타영업비용 (주석 28",
 		"문서   2025년 2분기 실적발표", "만든 사람: 홍길동", "둘째 줄", "이어진 카드:"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("화면에 %q 가 없습니다:\n%s", want, s)
@@ -298,7 +298,7 @@ func TestEmptyCanvasAndError(t *testing.T) {
 	m := newModel(f.source(), false)
 	m.reload("")
 	if s := screen(m, 100, 10); !strings.Contains(s, "아직 카드가 없습니다") {
-		t.Errorf("빈 캔버스:\n%s", s)
+		t.Errorf("빈 페이지:\n%s", s)
 	}
 	keys(m, "down", "enter", "d", "a") // 고를 것이 없어도 멈추지 않는다
 	src := f.source()

@@ -252,9 +252,9 @@ func (m *model) detailLines(w int) []string {
 	c := m.current()
 	if c == nil {
 		if !m.loaded {
-			return []string{"캔버스를 읽는 중입니다…"}
+			return []string{"페이지를 읽는 중입니다…"}
 		}
-		return wrap("이 캔버스에는 아직 카드가 없습니다. / 를 눌러 표나 문서를 찾아 올리거나, q 로 대화로 돌아가 정리해 달라고 해 보세요.", w)
+		return wrap("이 페이지에는 아직 카드가 없습니다. / 를 눌러 표나 문서를 찾아 올리거나, q 로 대화로 돌아가 정리해 달라고 해 보세요.", w)
 	}
 	out := wrap(kindName[c.kind]+"  "+m.title(c), w)
 	out[0] = m.paint(bold, out[0])
@@ -385,11 +385,11 @@ func (m *model) hints() string {
 	switch m.mode {
 	case modeSearch:
 		if m.detail {
-			return "↑↓ 내용 넘기기  Enter 캔버스에 올리기  Tab 결과 목록으로"
+			return "↑↓ 내용 넘기기  Enter 페이지에 올리기  Tab 결과 목록으로"
 		}
-		return "낱말 입력  ↑↓ 고르기  Enter 캔버스에 올리기  Tab 내용 보기  Esc 닫기"
+		return "낱말 입력  ↑↓ 고르기  Enter 페이지에 올리기  Tab 내용 보기  Esc 닫기"
 	case modeConfirm:
-		return "이 카드를 캔버스에서 지울까요?  y 지우기  그 밖의 글쇠 그만두기"
+		return "이 카드를 페이지에서 지울까요?  y 지우기  그 밖의 글쇠 그만두기"
 	case modeInput:
 		return "Enter 보내기  Esc 그만두기"
 	}
@@ -409,7 +409,7 @@ func (m *model) frame(w, h int) []string {
 	}
 	head := " [" + m.name + "]"
 	if m.name == "" {
-		head = " 캔버스"
+		head = " 페이지"
 	}
 	info := fmt.Sprintf("카드 %d · 연결 %d ", len(m.cards), len(m.links))
 	if m.busy > 0 || len(m.loading) > 0 {

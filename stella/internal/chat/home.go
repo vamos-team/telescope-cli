@@ -8,10 +8,10 @@ import (
 // Home 은 첫 화면에 보일 것들이다. 모르는 값은 비워 둔다.
 type Home struct {
 	Keep   string      // 로그인이 유지되는 기한을 알리는 말(예: "12월 22일까지 로그인 유지")
-	Canvas *CanvasInfo // 작업 중인 캔버스. 없으면 nil
+	Canvas *CanvasInfo // 작업 중인 페이지. 없으면 nil
 }
 
-// CanvasInfo 는 작업 중인 캔버스를 한눈에 보여 줄 정보다.
+// CanvasInfo 는 작업 중인 페이지를 한눈에 보여 줄 정보다.
 type CanvasInfo struct {
 	ID, Name string
 	Kinds    map[string]int // 카드 종류별 수 (memo, table, doc, compare, chart, dash)
@@ -19,7 +19,7 @@ type CanvasInfo struct {
 	Updated  string         // 마지막으로 고친 때를 알리는 말. 모르면 빈 글
 }
 
-// 카드 종류의 이름과 색(옅은 보라, 청록, 살구). 캔버스 화면에서도 같은 색을 쓴다.
+// 카드 종류의 이름과 색(옅은 보라, 청록, 살구). 페이지 화면에서도 같은 색을 쓴다.
 var kinds = []struct{ key, name, color string }{
 	{"memo", "메모", "\033[38;5;183m"}, {"table", "표", "\033[38;5;116m"}, {"doc", "문서", "\033[38;5;216m"},
 	{"compare", "비교", ""}, {"chart", "시각화", ""}, {"dash", "지표", ""},
@@ -126,16 +126,16 @@ func (s *Session) home(st style, h Home, w int) string {
 		if c.Updated != "" {
 			add("· "+c.Updated, "\033[2m")
 		}
-		box("작업 중인 캔버스", name, strings.Join(parts, "  "))
+		box("작업 중인 페이지", name, strings.Join(parts, "  "))
 		line("")
 		line("  %s", d("이어서 할 수 있는 일"))
-		line("  %s  1%s  캔버스 화면 열기            %s", st.accent, st.reset, d("/view"))
-		line("  %s  2%s  다른 캔버스로 바꾸기        %s", st.accent, st.reset, d("/canvas"))
+		line("  %s  1%s  페이지 화면 열기            %s", st.accent, st.reset, d("/view"))
+		line("  %s  2%s  다른 페이지로 바꾸기        %s", st.accent, st.reset, d("/page"))
 	} else {
-		box("작업 중인 캔버스", "아직 정하지 않았습니다")
+		box("작업 중인 페이지", "아직 정하지 않았습니다")
 		line("")
 		line("  %s", d("먼저 할 수 있는 일"))
-		line("  %s  1%s  내 캔버스에서 고르기        %s", st.accent, st.reset, d("/canvas"))
+		line("  %s  1%s  내 페이지에서 고르기        %s", st.accent, st.reset, d("/page"))
 	}
 	line("")
 	line("  %s", d("번호를 누르거나, 궁금한 것을 평소 말하듯 물어보세요.  /help"))
@@ -149,7 +149,7 @@ func shortcut(line string, hasCanvas bool) string {
 	case line == "1" && hasCanvas:
 		return "/view"
 	case line == "2" && hasCanvas, line == "1":
-		return "/canvas"
+		return "/page"
 	}
 	return ""
 }

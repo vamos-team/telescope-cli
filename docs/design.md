@@ -4,19 +4,19 @@
 
 1. 공개 데이터는 telescope에서 조회합니다. 새로 수집하거나 파싱하지 않습니다.
 2. 사내 자료는 사용자 컴퓨터의 지정한 폴더에서만 읽습니다.
-3. 사용자가 평소 말하듯 요청하면 에이전트가 두 곳에서 자료를 찾아 답하고, telescope 캔버스에 정리합니다.
-4. 사용자가 캔버스를 직접 고치면, 에이전트가 그 상태를 읽고 다시 분석합니다.
+3. 사용자가 평소 말하듯 요청하면 에이전트가 두 곳에서 자료를 찾아 답하고, telescope 페이지에 정리합니다.
+4. 사용자가 페이지를 직접 고치면, 에이전트가 그 상태를 읽고 다시 분석합니다.
 5. 최종 목적은 분석과 검토로 의사결정을 돕는 것입니다.
 
 ## 구조
 
 ```
 사용자 ── stella 대화 화면 ── Claude Code(에이전트) ── stella 도구 묶음 ── telescope 공개 API
-                                        └─ 사내 자료 폴더(읽기만)          └─ telescope 캔버스(브라우저)
+                                        └─ 사내 자료 폴더(읽기만)          └─ telescope 페이지(브라우저)
 ```
 
-- **대화 화면** (`internal/chat`): 질문을 받고, 에이전트가 하는 일을 한 줄씩 보여 주고, 답을 그립니다. 켜면 첫 화면에 연결 상태와 작업 중인 캔버스(카드 구성, 함께 쓰는 사람)가 보이고, 입력 칸은 위아래 선으로 감싸고, 그 아래 줄에 작업 중인 캔버스의 이름과 번호가 보입니다.
-- **캔버스 화면** (`internal/view`): 터미널 안에서 작업 중인 캔버스를 봅니다(`/view`). 메모마다 이어진 근거 카드를 묶어 보여 주고, 표와 문서를 낱말로 찾아 올리거나 카드를 지우고, 카드를 골라 질문합니다. 데이터는 telescope 캔버스 그대로라 웹 화면과 같은 내용이 보입니다.
+- **대화 화면** (`internal/chat`): 질문을 받고, 에이전트가 하는 일을 한 줄씩 보여 주고, 답을 그립니다. 켜면 첫 화면에 연결 상태와 작업 중인 페이지(카드 구성, 함께 쓰는 사람)가 보이고, 입력 칸은 위아래 선으로 감싸고, 그 아래 줄에 작업 중인 페이지의 이름과 번호가 보입니다.
+- **페이지 화면** (`internal/view`): 터미널 안에서 작업 중인 페이지를 봅니다(`/view`). 메모마다 이어진 근거 카드를 묶어 보여 주고, 표와 문서를 낱말로 찾아 올리거나 카드를 지우고, 카드를 골라 질문합니다. 데이터는 telescope 페이지 그대로라 웹 화면과 같은 내용이 보입니다.
 - **에이전트 연결** (`internal/agent`): 설치된 Claude Code를 화면 없이 부릅니다. 읽기 도구만 주고, 파일 쓰기와 명령 실행, 웹 접근은 막습니다. 대화는 번호로 이어 갑니다.
 - **도구 묶음** (`internal/mcp`, `internal/tool`): 에이전트가 부르는 도구를 표준 입출력 MCP 서버로 내줍니다.
 - **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다.
@@ -28,18 +28,18 @@
 | 묶음 | 도구 |
 |---|---|
 | 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `find_in_document`, `get_dashboard` |
-| 캔버스 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
+| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
-## 작업 중인 캔버스
+## 작업 중인 페이지
 
-stella는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 캔버스에 올리고, 새 캔버스는 사용자가 분명히 말했을 때만 만듭니다. `stella canvas`, `/canvas`로 바꿉니다.
+stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 페이지에 올리고, 새 페이지는 사용자가 분명히 말했을 때만 만듭니다. `stella page`, `/page`로 바꿉니다.
 
 ## 하지 않는 것
 
 - 수집, 파싱, 적재, 임베딩 (telescope가 합니다)
 - 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
-- 자체 웹 화면과 따로 저장하는 캔버스 (터미널 화면도 telescope 캔버스를 그대로 읽고 씁니다)
+- 자체 웹 화면과 따로 저장하는 페이지 (터미널 화면도 telescope 페이지를 그대로 읽고 씁니다)
 - telescope의 DB나 내부 경로에 직접 붙기
 
 ## telescope에 기대는 것
@@ -52,9 +52,9 @@ stella는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 ## 알아 둘 것
 
-- 조회한 내용과 캔버스의 카드·메모는 에이전트 모델(Claude)로 전송됩니다.
-- 캔버스 조작은 로그인한 사용자의 권한으로 기록됩니다.
-- 이 도구의 예전 이름은 stela입니다. telescope는 캔버스 변경의 출처를 `stela`라는 값으로 기록하므로(#561), 이름을 바꾼 뒤에도 `X-Client-Source: stela`를 그대로 보냅니다. 예전 이름의 설정 폴더와 키체인 값은 처음 켤 때 새 이름으로 옮깁니다.
-- 캔버스 공유는 소유자만 바꿀 수 있고, 초대는 수락 없이 바로 반영됩니다. 사람을 찾으면 이름, 부서, 직무가 에이전트 모델로 전송됩니다(사번은 보내지 않습니다).
+- 조회한 내용과 페이지의 카드·메모는 에이전트 모델(Claude)로 전송됩니다.
+- 페이지 조작은 로그인한 사용자의 권한으로 기록됩니다.
+- 이 도구의 예전 이름은 stela입니다. telescope는 페이지 변경의 출처를 `stela`라는 값으로 기록하므로(#561), 이름을 바꾼 뒤에도 `X-Client-Source: stela`를 그대로 보냅니다. 예전 이름의 설정 폴더와 키체인 값은 처음 켤 때 새 이름으로 옮깁니다.
+- 페이지 공유는 소유자만 바꿀 수 있고, 초대는 수락 없이 바로 반영됩니다. 사람을 찾으면 이름, 부서, 직무가 에이전트 모델로 전송됩니다(사번은 보내지 않습니다).
 - 숫자를 "조·억"으로 옮겨 말할 때 가벼운 모델은 틀릴 수 있습니다. 도구가 읽기 좋은 표기를 함께 주는 보완은 나중에 합니다.
 - Claude Code가 없을 때 모델 API를 직접 부르는 방식은 아직 없습니다.

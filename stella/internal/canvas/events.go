@@ -165,7 +165,7 @@ func freeSpot(taken []point) point {
 	return point{gridX0, gridY0}
 }
 
-// place 는 좌표가 빠진 카드 추가 이벤트에 빈자리를 채운다. 지금 캔버스를 읽어 있는 카드를 피한다.
+// place 는 좌표가 빠진 카드 추가 이벤트에 빈자리를 채운다. 지금 페이지를 읽어 있는 카드를 피한다.
 func (s *svc) place(ctx context.Context, id string, events []event) error {
 	need := false
 	for _, e := range events {
@@ -409,7 +409,7 @@ func (s *svc) linkCards(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if resp.nothing(events) {
-		return nil, errors.New("카드를 잇지 못했습니다. 두 카드 가운데 이 캔버스에 없는 것이 있습니다. open_canvas 로 card_id 를 다시 확인해 주세요")
+		return nil, errors.New("카드를 잇지 못했습니다. 두 카드 가운데 이 페이지에 없는 것이 있습니다. open_canvas 로 card_id 를 다시 확인해 주세요")
 	}
 	out := result(id, resp, retried)
 	out["link_id"] = lid
@@ -480,7 +480,7 @@ func (s *svc) moveCard(ctx context.Context, raw json.RawMessage) (any, error) {
 			found = found || strings.EqualFold(str(c, "id"), in.CardID)
 		}
 		if !found {
-			return nil, errors.New("그 card_id 의 카드가 이 캔버스에 없습니다. open_canvas 로 다시 확인해 주세요")
+			return nil, errors.New("그 card_id 의 카드가 이 페이지에 없습니다. open_canvas 로 다시 확인해 주세요")
 		}
 	}
 	out, err := s.simple(ctx, in.CanvasID, event{"type": "move_card", "cardId": in.CardID, "x": *in.X, "y": *in.Y}, "card_id", in.CardID)
@@ -536,7 +536,7 @@ func (s *svc) updateMemo(ctx context.Context, raw json.RawMessage) (any, error) 
 		}
 	}
 	if e == nil {
-		return nil, errors.New("그 ID 의 카드나 연결이 이 캔버스에 없습니다. open_canvas 로 다시 확인해 주세요")
+		return nil, errors.New("그 ID 의 카드나 연결이 이 페이지에 없습니다. open_canvas 로 다시 확인해 주세요")
 	}
 	resp, retried, err := s.post(ctx, id, []event{e})
 	if err != nil {

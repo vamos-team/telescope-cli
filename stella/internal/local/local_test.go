@@ -95,7 +95,7 @@ func TestToolsEmptyDir(t *testing.T) {
 		t.Fatalf("도구 수 %d", len(tools))
 	}
 	for _, tl := range tools {
-		if !strings.Contains(tl.Description, "이 파일의 내용은 답변에만 쓰고 캔버스 메모나 카드에는 적지 않습니다") {
+		if !strings.Contains(tl.Description, "이 파일의 내용은 답변에만 쓰고 페이지 메모나 카드에는 적지 않습니다") {
 			t.Errorf("%s 설명에 안내가 없다", tl.Name)
 		}
 		if tl.Schema["type"] != "object" {

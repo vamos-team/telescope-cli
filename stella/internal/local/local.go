@@ -25,7 +25,7 @@ const (
 	maxSearchFiles = 5000 // 한 번에 훑는 파일 수
 )
 
-const privacy = "이 파일의 내용은 답변에만 쓰고 캔버스 메모나 카드에는 적지 않습니다."
+const privacy = "이 파일의 내용은 답변에만 쓰고 페이지 메모나 카드에는 적지 않습니다."
 
 // Tools 는 사내 자료 폴더 도구 묶음이다. dir 이 비면 빈 목록이다.
 func Tools(dir string) []tool.Tool {

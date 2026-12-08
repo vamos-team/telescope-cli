@@ -43,7 +43,7 @@ var ErrNotLoggedIn = errors.New("로그인이 필요합니다. stella login 을 
 // UserAgent 는 모든 요청에 붙는 이름이다.
 var UserAgent = "stella"
 
-// telescope 는 캔버스 변경을 보낸 곳을 이 헤더로 구분한다(브라우저는 web). 이 도구의 예전 이름인 "stela" 로 정해져 있어,
+// telescope 는 페이지 변경을 보낸 곳을 이 헤더로 구분한다(브라우저는 web). 이 도구의 예전 이름인 "stela" 로 정해져 있어,
 // 이름을 stella 로 바꾼 뒤에도 값은 그대로 보낸다. 바꾸면 telescope 가 브라우저에서 한 변경으로 기록한다.
 const (
 	sourceHeader = "X-Client-Source"

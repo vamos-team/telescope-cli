@@ -30,7 +30,7 @@ type Member struct {
 	Dept   string `json:"dept"`
 }
 
-// Shares 는 캔버스의 공유 명단이다(CanvasSharesResponse). 소유자는 Members 에 없다.
+// Shares 는 페이지의 공유 명단이다(CanvasSharesResponse). 소유자는 Members 에 없다.
 type Shares struct {
 	OwnerID int64    `json:"ownerId"`
 	Owner   userRef  `json:"owner"`
@@ -110,7 +110,7 @@ func (s *svc) share(ctx context.Context, id string, userID int64, role string) (
 	}
 	if !found {
 		if role == "none" {
-			return nil, "", errors.New("그 사람은 이 캔버스의 공유 명단에 없습니다")
+			return nil, "", errors.New("그 사람은 이 페이지의 공유 명단에 없습니다")
 		}
 		what = "added"
 		next = append(next, entry{userID, role})
@@ -118,7 +118,7 @@ func (s *svc) share(ctx context.Context, id string, userID int64, role string) (
 	after = &Shares{}
 	err = s.c.Do(ctx, http.MethodPut, base+"/"+id+"/shares", nil, map[string]any{"members": next}, after)
 	if api.IsCode(err, "K002") {
-		return nil, "", errors.New("공유는 캔버스의 소유자만 바꿀 수 있습니다 (K002)")
+		return nil, "", errors.New("공유는 페이지의 소유자만 바꿀 수 있습니다 (K002)")
 	}
 	if err != nil {
 		return nil, "", explain(err)
@@ -221,7 +221,7 @@ func shareTools(s *svc) []tool.Tool {
 	return []tool.Tool{
 		{
 			Name: "find_people",
-			Description: "telescope 사용자 가운데 이름, 부서, 사번의 일부로 사람을 찾습니다. 캔버스에 초대할 사람의 user_id 를 얻을 때 씁니다. " +
+			Description: "telescope 사용자 가운데 이름, 부서, 사번의 일부로 사람을 찾습니다. 페이지에 초대할 사람의 user_id 를 얻을 때 씁니다. " +
 				"결과는 사람마다 user_id, 이름, 부서, 직무입니다. 같은 이름이 여럿일 수 있으니, 둘 이상이 나오면 부서와 직무를 사용자에게 보여 주고 누구인지 확인합니다.",
 			Schema: tool.Object(map[string]any{
 				"q": tool.Prop("string", "찾을 낱말입니다. 이름이나 부서의 일부를 넣습니다."),
@@ -230,16 +230,16 @@ func shareTools(s *svc) []tool.Tool {
 		},
 		{
 			Name:        "list_canvas_members",
-			Description: "캔버스를 누구와 함께 쓰는지 봅니다. 소유자와, 초대된 사람마다 user_id, 이름, 부서, 권한(edit 편집, view 보기)을 돌려줍니다.",
+			Description: "페이지를 누구와 함께 쓰는지 봅니다. 소유자와, 초대된 사람마다 user_id, 이름, 부서, 권한(edit 편집, view 보기)을 돌려줍니다.",
 			Schema:      tool.Object(withCanvas(map[string]any{})),
 			Run:         s.listMembers,
 		},
 		{
 			Name: "share_canvas",
-			Description: "캔버스에 사람을 초대하거나, 권한을 바꾸거나, 명단에서 뺍니다. 초대는 수락 없이 바로 반영되고 그 사람이 캔버스의 카드와 메모를 모두 보게 됩니다. " +
+			Description: "페이지에 사람을 초대하거나, 권한을 바꾸거나, 명단에서 뺍니다. 초대는 수락 없이 바로 반영되고 그 사람이 페이지의 카드와 메모를 모두 보게 됩니다. " +
 				"사용자가 분명히 부탁했을 때만 부릅니다. user_id 는 find_people 이나 list_canvas_members 결과에서 받은 값만 넣고, 이름으로 짐작하지 않습니다. " +
 				"role 은 edit(편집), view(보기), none(명단에서 빼기)입니다. 사용자가 권한을 말하지 않았으면 edit 로 초대합니다. " +
-				"다른 사람의 권한은 그대로 둡니다. 캔버스의 소유자만 할 수 있습니다. 바뀐 뒤의 명단을 돌려주니 답에 누구를 어떤 권한으로 넣었는지 알립니다.",
+				"다른 사람의 권한은 그대로 둡니다. 페이지의 소유자만 할 수 있습니다. 바뀐 뒤의 명단을 돌려주니 답에 누구를 어떤 권한으로 넣었는지 알립니다.",
 			Schema: tool.Object(withCanvas(map[string]any{
 				"user_id": tool.Prop("integer", "대상 사람의 user_id 입니다."),
 				"role":    map[string]any{"type": "string", "enum": []string{"edit", "view", "none"}, "description": "edit 는 편집, view 는 보기, none 은 명단에서 빼기입니다."},

@@ -7,14 +7,14 @@ import (
 	"stella/internal/api"
 )
 
-// User 는 사용자가 stella 의 캔버스 화면에서 직접 하는 조작이다.
+// User 는 사용자가 stella 의 페이지 화면에서 직접 하는 조작이다.
 // 에이전트 도구와 달리 "마지막으로 읽은 상태"를 건드리지 않는다. 그래서 여기서 지우거나 올린 카드는
 // 다음 canvas_changes 에서 사용자가 고친 것으로 나온다.
 type User struct{ s *svc }
 
 func ForUser(c *api.Client) *User { return &User{s: &svc{c: c}} }
 
-// Read 는 캔버스 하나를 open_canvas 와 같은 모양으로 읽는다. 메모는 줄이지 않고 다 담는다.
+// Read 는 페이지 하나를 open_canvas 와 같은 모양으로 읽는다. 메모는 줄이지 않고 다 담는다.
 func (u *User) Read(ctx context.Context, id string) (map[string]any, error) {
 	d, err := u.s.get(ctx, id)
 	if err != nil {

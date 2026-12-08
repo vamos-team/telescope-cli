@@ -121,7 +121,7 @@ func Login(ctx context.Context, cfg *config.Config, server, employeeNo, password
 	if no == "" {
 		no = employeeNo
 	}
-	// 서버나 사람이 바뀌면 보던 캔버스는 잊는다.
+	// 서버나 사람이 바뀌면 보던 페이지는 잊는다.
 	if cfg.Server != base || cfg.EmployeeNo != no {
 		cfg.CanvasID = ""
 	}
@@ -316,7 +316,7 @@ func renew(cfg *config.Config, rejected string) (string, error) {
 }
 
 // saveTimes 는 만료 시각과 유지 기한을 메모리와 설정 파일에 적는다. 잠금을 잡은 채 부른다.
-// 다른 stella 가 그사이 바꾼 설정(작업 중인 캔버스 등)을 덮지 않도록, 파일을 지금 다시 읽어 시각만 고쳐 쓴다.
+// 다른 stella 가 그사이 바꾼 설정(작업 중인 페이지 등)을 덮지 않도록, 파일을 지금 다시 읽어 시각만 고쳐 쓴다.
 // 그사이 다른 서버나 다른 사람으로 로그인이 바뀌었으면 파일은 건드리지 않는다.
 func saveTimes(cfg *config.Config, expiresAt, keepUntil int64) {
 	cfg.ExpiresAt, cfg.KeepUntil = expiresAt, keepUntil

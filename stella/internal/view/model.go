@@ -10,7 +10,7 @@ import (
 
 // Source 는 화면이 쓰는 데이터와 조작이다. 모두 telescope 의 공개 API 를 거친다.
 type Source struct {
-	// Canvas 는 캔버스를 open_canvas 와 같은 모양으로 읽는다.
+	// Canvas 는 페이지를 open_canvas 와 같은 모양으로 읽는다.
 	Canvas func(ctx context.Context) (map[string]any, error)
 	// Tool 은 조회 도구(get_filing_table, search_filing_tables, list_documents, get_document, find_in_document)를 부른다.
 	Tool     func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
@@ -149,7 +149,7 @@ func list(v any) []map[string]any {
 	return out
 }
 
-// reload 는 캔버스를 다시 읽는다. keep 은 다시 읽은 뒤에도 고르고 있을 카드다.
+// reload 는 페이지를 다시 읽는다. keep 은 다시 읽은 뒤에도 고르고 있을 카드다.
 func (m *model) reload(keep string) {
 	m.busy++
 	m.dirty = true
@@ -518,7 +518,7 @@ func (m *model) setQuery(q []rune) {
 	})
 }
 
-// add 는 고른 검색 결과를 캔버스에 올린다.
+// add 는 고른 검색 결과를 페이지에 올린다.
 func (m *model) add() {
 	if m.hsel >= len(m.hits) {
 		return
@@ -554,7 +554,7 @@ func (m *model) add() {
 	m.change("표를 올렸습니다: "+h.label, "", func(c context.Context) error { return m.src.AddTable(c, h.id, rows, cols) })
 }
 
-// change 는 캔버스를 바꾸는 일을 하고, 끝나면 다시 읽는다.
+// change 는 페이지를 바꾸는 일을 하고, 끝나면 다시 읽는다.
 func (m *model) change(okText, keep string, do func(context.Context) error) {
 	m.busy++
 	m.dirty = true
@@ -666,7 +666,7 @@ func (m *model) keyInput(k Key) {
 			m.find(c.docID, text)
 			return
 		}
-		m.ask = fmt.Sprintf("캔버스의 %s 카드 「%s」(card_id %s)를 기준으로 답해 주세요. %s", kindName[c.kind], m.title(c), c.id, text)
+		m.ask = fmt.Sprintf("페이지의 %s 카드 「%s」(card_id %s)를 기준으로 답해 주세요. %s", kindName[c.kind], m.title(c), c.id, text)
 		m.done = true
 		return
 	}

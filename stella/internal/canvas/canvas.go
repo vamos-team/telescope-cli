@@ -1,4 +1,4 @@
-// Package canvas 는 telescope 캔버스 서비스의 공개 API(/api/v1/canvases)를 부르는 도구 묶음이다.
+// Package canvas 는 telescope 페이지 서비스의 공개 API(/api/v1/canvases)를 부르는 도구 묶음이다.
 // 실시간 구독은 쓰지 않고, 읽기(GET)와 이벤트 묶음 보내기(POST .../events)만 쓴다.
 package canvas
 
@@ -33,7 +33,7 @@ type userRef struct {
 	Dept string `json:"dept,omitempty"`
 }
 
-// 캔버스 목록 한 줄이자 열기 응답의 meta.
+// 페이지 목록 한 줄이자 열기 응답의 meta.
 type summary struct {
 	ID        int64    `json:"id"`
 	Name      string   `json:"name"`
@@ -54,7 +54,7 @@ type link struct {
 	MemoBy      *userRef `json:"memoBy"`
 }
 
-// 캔버스 열기 응답. 카드는 종류마다 필드가 달라 map 으로 받는다.
+// 페이지 열기 응답. 카드는 종류마다 필드가 달라 map 으로 받는다.
 type detail struct {
 	Meta     summary          `json:"meta"`
 	Cards    []map[string]any `json:"cards"`
@@ -76,10 +76,10 @@ type svc struct {
 	setCurrent func(id string) error
 
 	mu   sync.Mutex
-	seen map[string]*snapshot // 마지막으로 읽은 상태(캔버스 번호별)
+	seen map[string]*snapshot // 마지막으로 읽은 상태(페이지 번호별)
 }
 
-// flexID 는 글이나 숫자로 온 캔버스 번호를 받는다.
+// flexID 는 글이나 숫자로 온 페이지 번호를 받는다.
 type flexID string
 
 func (f *flexID) UnmarshalJSON(b []byte) error {
@@ -103,17 +103,17 @@ var (
 	uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
-// canvasID 는 입력의 번호, 없으면 지금 보고 있는 캔버스 번호를 돌려준다.
+// canvasID 는 입력의 번호, 없으면 지금 보고 있는 페이지 번호를 돌려준다.
 func (s *svc) canvasID(given flexID) (string, error) {
 	id := string(given)
 	if id == "" && s.current != nil {
 		id = strings.TrimSpace(s.current())
 	}
 	if id == "" {
-		return "", errors.New("지금 보고 있는 캔버스가 없습니다. list_canvases 로 번호를 찾아 open_canvas 로 먼저 열어 주세요")
+		return "", errors.New("지금 보고 있는 페이지가 없습니다. list_canvases 로 번호를 찾아 open_canvas 로 먼저 열어 주세요")
 	}
 	if !digits.MatchString(id) {
-		return "", fmt.Errorf("캔버스 번호는 숫자여야 합니다: %q", id)
+		return "", fmt.Errorf("페이지 번호는 숫자여야 합니다: %q", id)
 	}
 	return id, nil
 }
@@ -146,9 +146,9 @@ func explain(err error) error {
 	msg := ""
 	switch e.Code {
 	case "K001":
-		msg = "이 캔버스를 볼 권한이 없습니다"
+		msg = "이 페이지를 볼 권한이 없습니다"
 	case "K002":
-		msg = "이 캔버스를 고칠 권한이 없습니다(보기 권한만 있습니다)"
+		msg = "이 페이지를 고칠 권한이 없습니다(보기 권한만 있습니다)"
 	case "K003":
 		msg = "다른 곳에서 같은 글을 먼저 고쳤습니다. open_canvas 로 지금 글을 확인한 뒤 다시 시도해 주세요"
 	case "K004":
@@ -159,7 +159,7 @@ func explain(err error) error {
 			msg += ": " + e.Message
 		}
 	case "C002":
-		msg = "캔버스나 대상을 찾을 수 없습니다"
+		msg = "페이지나 대상을 찾을 수 없습니다"
 	case "A002", "A003":
 		msg = "로그인이 만료되었습니다. stella login 을 다시 실행해 주세요"
 	}
@@ -291,7 +291,7 @@ func (s *svc) list(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	out := map[string]any{"total": len(xs)}
 	if len(xs) > maxCards {
-		out["note"] = fmt.Sprintf("캔버스가 %d개라서 최근에 고친 %d개만 보였습니다.", len(xs), maxCards)
+		out["note"] = fmt.Sprintf("페이지가 %d개라서 최근에 고친 %d개만 보였습니다.", len(xs), maxCards)
 		xs = xs[:maxCards]
 	}
 	views := make([]map[string]any, 0, len(xs))
@@ -320,7 +320,7 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, errors.New(`quarter 는 "2026년 1분기" 같은 모양이어야 합니다`)
 	}
 	if len([]rune(in.Name)) > 200 {
-		return nil, errors.New("캔버스 이름은 200자를 넘을 수 없습니다")
+		return nil, errors.New("페이지 이름은 200자를 넘을 수 없습니다")
 	}
 	body := map[string]any{"name": in.Name, "quarter": in.Quarter}
 	if len(in.EditorIDs) > 0 {
@@ -334,9 +334,9 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	out := summaryView(m)
 	s.remember(&snapshot{CanvasID: id, Name: m.Name, ReadAt: now(), Cards: map[string]snapCard{}, Links: map[string]snapLink{}})
 	if err := s.setCur(id); err != nil {
-		out["note"] = "캔버스는 만들었지만 지금 보는 캔버스로 저장하지 못했습니다: " + err.Error()
+		out["note"] = "페이지는 만들었지만 지금 보는 페이지로 저장하지 못했습니다: " + err.Error()
 	} else {
-		out["note"] = "새 캔버스를 만들고 지금 보는 캔버스로 정했습니다."
+		out["note"] = "새 페이지를 만들고 지금 보는 페이지로 정했습니다."
 	}
 	return out, nil
 }
@@ -401,7 +401,7 @@ func (s *svc) open(ctx context.Context, raw json.RawMessage) (any, error) {
 		out["warnings"] = d.Warnings
 	}
 	if err := s.setCur(id); err != nil {
-		notes = append(notes, "지금 보는 캔버스로 저장하지 못했습니다: "+err.Error())
+		notes = append(notes, "지금 보는 페이지로 저장하지 못했습니다: "+err.Error())
 	}
 	if len(notes) > 0 {
 		out["note"] = strings.Join(notes, " ")
@@ -419,7 +419,7 @@ func decode(raw json.RawMessage, v any) error {
 	return nil
 }
 
-const canvasIDDesc = "캔버스 번호(숫자)입니다. 비우면 지금 보고 있는 캔버스(open_canvas 로 마지막에 연 것)를 씁니다."
+const canvasIDDesc = "페이지 번호(숫자)입니다. 비우면 지금 보고 있는 페이지(open_canvas 로 마지막에 연 것)를 씁니다."
 
 func withCanvas(props map[string]any) map[string]any {
 	props["canvas_id"] = tool.Prop("string", canvasIDDesc)
@@ -438,16 +438,16 @@ func arrayOf(kind, description string) map[string]any {
 	return p
 }
 
-// Tools 는 캔버스 도구 묶음을 돌려준다.
-// current 는 지금 보고 있는 캔버스 번호(비어 있을 수 있다), setCurrent 는 바꾼 번호를 저장한다.
+// Tools 는 페이지 도구 묶음을 돌려준다.
+// current 는 지금 보고 있는 페이지 번호(비어 있을 수 있다), setCurrent 는 바꾼 번호를 저장한다.
 func Tools(c *api.Client, current func() string, setCurrent func(id string) error) []tool.Tool {
 	s := &svc{c: c, current: current, setCurrent: setCurrent, seen: map[string]*snapshot{}}
 	out := []tool.Tool{
 		{
 			Name: "list_canvases",
-			Description: "내가 볼 수 있는 캔버스 목록을 최근에 고친 순서로 보여 줍니다. " +
-				"캔버스마다 번호(canvas_id), 이름, 분기, 소유자, 내 권한(owner·edit·view), 카드 수를 돌려줍니다. " +
-				"캔버스 번호를 모를 때 먼저 부르고, 이어서 open_canvas 로 엽니다.",
+			Description: "내가 볼 수 있는 페이지 목록을 최근에 고친 순서로 보여 줍니다. " +
+				"페이지마다 번호(canvas_id), 이름, 분기, 소유자, 내 권한(owner·edit·view), 카드 수를 돌려줍니다. " +
+				"페이지 번호를 모를 때 먼저 부르고, 이어서 open_canvas 로 엽니다.",
 			Schema: tool.Object(map[string]any{
 				"filter": map[string]any{"type": "string", "enum": []string{"all", "mine", "shared"},
 					"description": "all 은 전체(기본값), mine 은 내가 만든 것, shared 는 초대받은 것만 보여 줍니다."},
@@ -456,19 +456,19 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "create_canvas",
-			Description: "새 캔버스를 만들고 지금 보는 캔버스로 정합니다. 만든 사람이 소유자가 됩니다. " +
-				"캔버스 이름은 서버에 저장되므로 사내 자료의 내용은 이름에 적지 않습니다. " +
+			Description: "새 페이지를 만들고 지금 보는 페이지로 정합니다. 만든 사람이 소유자가 됩니다. " +
+				"페이지 이름은 서버에 저장되므로 사내 자료의 내용은 이름에 적지 않습니다. " +
 				"돌려주는 canvas_id 로 바로 카드 추가 도구(add_table_card, add_memo 등)를 부를 수 있습니다.",
 			Schema: tool.Object(map[string]any{
-				"name":       tool.Prop("string", "캔버스 이름입니다(200자까지). 비우면 서버가 \"제목 없는 캔버스\"로 정합니다."),
-				"quarter":    tool.Prop("string", "캔버스가 다루는 분기입니다. 반드시 \"2026년 1분기\" 모양으로 적습니다."),
+				"name":       tool.Prop("string", "페이지 이름입니다(200자까지). 비우면 서버가 \"제목 없는 페이지\"로 정합니다."),
+				"quarter":    tool.Prop("string", "페이지가 다루는 분기입니다. 반드시 \"2026년 1분기\" 모양으로 적습니다."),
 				"editor_ids": arrayOf("integer", "편집 권한으로 바로 초대할 사용자의 숫자 ID 목록입니다. 비우면 나만 씁니다."),
 			}, "quarter"),
 			Run: s.create,
 		},
 		{
 			Name: "open_canvas",
-			Description: "캔버스 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 캔버스로 정합니다. " +
+			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
 				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화), 좌표, 메모 글을 돌려주고, " +
 				"연결마다 link_id 와 양 끝 카드를 돌려줍니다. 긴 메모는 앞부분만 보여 줍니다. " +
 				"다른 도구에 넣을 card_id 와 link_id 는 여기서 얻습니다. 이때 읽은 상태가 canvas_changes 의 비교 기준이 됩니다.",
@@ -477,7 +477,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "add_table_card",
-			Description: "공시 표를 캔버스에 카드로 올립니다. 표 번호와, 그 표에서 보여 줄 행·열을 넣습니다. " +
+			Description: "공시 표를 페이지에 카드로 올립니다. 표 번호와, 그 표에서 보여 줄 행·열을 넣습니다. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다. 이어서 link_cards 로 다른 카드와 잇거나 create_compare_card 로 표끼리 비교할 수 있습니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"table_id":   tool.Prop("string", "공시 표 번호입니다. 공시 표 검색 결과의 tableId 를 그대로 넣습니다."),
@@ -489,7 +489,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "add_document_card",
-			Description: "IR 자료, 공시 원문, 뉴스 같은 문서를 캔버스에 카드로 올립니다. " +
+			Description: "IR 자료, 공시 원문, 뉴스 같은 문서를 페이지에 카드로 올립니다. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"doc_id": tool.Prop("string", "문서 번호입니다. 문서 검색 결과의 id 를 글자 그대로 넣습니다."),
@@ -498,7 +498,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "add_dashboard_card",
-			Description: "대시보드의 차트 한 칸을 캔버스에 카드로 올립니다. " +
+			Description: "대시보드의 차트 한 칸을 페이지에 카드로 올립니다. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"panel": tool.Prop("string", "대시보드 칸의 이름(ID)입니다. 화면에서 쓰는 값을 그대로 넣습니다. 예: kpis, op_bridge, cf_fcf, peer_opm"),
@@ -507,7 +507,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "add_memo",
-			Description: "캔버스에 메모 카드를 새로 만듭니다. 메모 글은 telescope 서버에 저장되고 캔버스를 함께 쓰는 사람 모두에게 보입니다. " +
+			Description: "페이지에 메모 카드를 새로 만듭니다. 메모 글은 telescope 서버에 저장되고 페이지를 함께 쓰는 사람 모두에게 보입니다. " +
 				"사내 자료의 내용은 메모에 적지 않습니다. 공개 자료에서 확인한 내용이나 생각만 적어 주세요. " +
 				"새 메모의 card_id 와 놓인 좌표를 돌려줍니다. 메모를 근거 카드와 이으려면 이어서 link_cards 를 부릅니다.",
 			Schema: tool.Object(withPos(map[string]any{
@@ -517,7 +517,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "create_compare_card",
-			Description: "캔버스에 있는 공시 표 카드 여러 장을 묶어 비교 카드나 시각화 카드를 만듭니다. " +
+			Description: "페이지에 있는 공시 표 카드 여러 장을 묶어 비교 카드나 시각화 카드를 만듭니다. " +
 				"원본은 표 카드(kind 가 table)만 됩니다. 표가 아닌 카드나 이미 지워진 카드는 서버가 원본에서 뺍니다. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
@@ -529,8 +529,8 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "link_cards",
-			Description: "캔버스의 카드 두 장을 선으로 잇습니다. 선에 짧은 메모를 함께 달 수 있습니다. " +
-				"두 카드가 모두 이 캔버스에 있어야 합니다. 새 연결의 link_id 를 돌려줍니다. 선 메모도 서버에 저장되므로 사내 자료의 내용은 적지 않습니다.",
+			Description: "페이지의 카드 두 장을 선으로 잇습니다. 선에 짧은 메모를 함께 달 수 있습니다. " +
+				"두 카드가 모두 이 페이지에 있어야 합니다. 새 연결의 link_id 를 돌려줍니다. 선 메모도 서버에 저장되므로 사내 자료의 내용은 적지 않습니다.",
 			Schema: tool.Object(withCanvas(map[string]any{
 				"source_card_id": tool.Prop("string", "선이 시작하는 카드의 card_id 입니다."),
 				"target_card_id": tool.Prop("string", "선이 닿는 카드의 card_id 입니다. 시작 카드와 달라야 합니다."),
@@ -548,7 +548,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name:        "move_card",
-			Description: "카드를 캔버스의 다른 자리로 옮깁니다. 옮긴 뒤의 좌표를 돌려줍니다.",
+			Description: "카드를 페이지의 다른 자리로 옮깁니다. 옮긴 뒤의 좌표를 돌려줍니다.",
 			Schema: tool.Object(withCanvas(map[string]any{
 				"card_id": tool.Prop("string", "옮길 카드의 card_id 입니다."),
 				"x":       tool.Prop("number", "옮길 가로 좌표입니다."),
@@ -558,7 +558,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "remove_card",
-			Description: "캔버스에서 카드 한 장을 지웁니다. 그 카드에 닿은 연결도 함께 사라지고 되돌릴 수 없으니, 사용자가 지우라고 했을 때만 부릅니다. " +
+			Description: "페이지에서 카드 한 장을 지웁니다. 그 카드에 닿은 연결도 함께 사라지고 되돌릴 수 없으니, 사용자가 지우라고 했을 때만 부릅니다. " +
 				"다른 사람이 만든 메모 카드나 다른 사람의 메모가 달린 카드는 지울 수 없습니다.",
 			Schema: tool.Object(withCanvas(map[string]any{
 				"card_id": tool.Prop("string", "지울 카드의 card_id 입니다."),
@@ -578,7 +578,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "send_canvas_events",
-			Description: "다른 캔버스 도구로 할 수 없는 조작을 서버 이벤트 그대로 보냅니다. 한 묶음은 모두 반영되거나 모두 반영되지 않습니다(최대 500건). " +
+			Description: "다른 페이지 도구로 할 수 없는 조작을 서버 이벤트 그대로 보냅니다. 한 묶음은 모두 반영되거나 모두 반영되지 않습니다(최대 500건). " +
 				"이벤트마다 type 과 그 종류의 필드를 camelCase 로 적습니다. 카드를 만드는 이벤트에서 cardId, x, y 를 비우거나 add_link 에서 linkId 를 비우면 자동으로 채웁니다. " +
 				"쓸 수 있는 종류와 필드: " +
 				"add_rows{cardId, rows:[행 번호]} 표 카드에 행 추가, remove_row{cardId, r} 행 하나 빼기, " +
@@ -598,9 +598,9 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "canvas_changes",
-			Description: "마지막으로 캔버스를 읽은 뒤에 달라진 것을 사람이 읽기 쉬운 목록으로 보여 줍니다. " +
+			Description: "마지막으로 페이지를 읽은 뒤에 달라진 것을 사람이 읽기 쉬운 목록으로 보여 줍니다. " +
 				"추가되거나 지워지거나 옮겨진 카드, 새 메모와 그 글, 고쳐진 메모, 새로 생기거나 끊긴 연결을 알려 주고, 알 수 있으면 누가 했는지도 함께 적습니다. " +
-				"사용자가 화면에서 캔버스를 고친 뒤 무엇이 바뀌었는지 확인할 때 부릅니다. 부르고 나면 지금 상태가 다음 비교의 기준이 됩니다. " +
+				"사용자가 화면에서 페이지를 고친 뒤 무엇이 바뀌었는지 확인할 때 부릅니다. 부르고 나면 지금 상태가 다음 비교의 기준이 됩니다. " +
 				"이전에 읽은 적이 없으면 지금 상태를 기준으로 저장하고 그 사실을 알려 줍니다.",
 			Schema: tool.Object(withCanvas(map[string]any{})),
 			Run:    s.changes,

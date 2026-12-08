@@ -135,7 +135,7 @@ func TestRenewUsesWhatAnotherProcessAlreadyGot(t *testing.T) {
 func TestRenewKeepsCanvasChosenMeanwhile(t *testing.T) {
 	_, _, cfg := login(t)
 	disk, _ := config.Load()
-	disk.CanvasID, disk.CanvasName = "177", "새로 고른 캔버스"
+	disk.CanvasID, disk.CanvasName = "177", "새로 고른 페이지"
 	if err := disk.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +144,8 @@ func TestRenewKeepsCanvasChosenMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := config.Load()
-	if after.CanvasID != "177" || after.CanvasName != "새로 고른 캔버스" {
-		t.Errorf("다른 쪽이 고른 캔버스를 덮었다: %+v", after)
+	if after.CanvasID != "177" || after.CanvasName != "새로 고른 페이지" {
+		t.Errorf("다른 쪽이 고른 페이지를 덮었다: %+v", after)
 	}
 }
 

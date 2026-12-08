@@ -58,21 +58,21 @@ func Activity(tool string, in map[string]any) string {
 		if arg(in, "role") == "none" {
 			return "공유 명단에서 뺍니다"
 		}
-		return "캔버스에 초대합니다"
+		return "페이지에 초대합니다"
 	case "list_canvases":
-		return "캔버스 목록을 봅니다"
+		return "페이지 목록을 봅니다"
 	case "create_canvas":
-		return with("새 캔버스를 만듭니다", arg(in, "name"))
+		return with("새 페이지를 만듭니다", arg(in, "name"))
 	case "open_canvas":
-		return "캔버스를 읽습니다"
+		return "페이지를 읽습니다"
 	case "add_table_card":
-		return "캔버스에 표를 올립니다"
+		return "페이지에 표를 올립니다"
 	case "add_document_card":
-		return "캔버스에 문서를 올립니다"
+		return "페이지에 문서를 올립니다"
 	case "add_dashboard_card":
-		return "캔버스에 차트를 올립니다"
+		return "페이지에 차트를 올립니다"
 	case "add_memo":
-		return "캔버스에 메모를 남깁니다"
+		return "페이지에 메모를 남깁니다"
 	case "create_compare_card":
 		return "비교 카드를 만듭니다"
 	case "link_cards":
@@ -86,9 +86,9 @@ func Activity(tool string, in map[string]any) string {
 	case "update_memo":
 		return "메모를 고칩니다"
 	case "send_canvas_events":
-		return "캔버스를 고칩니다"
+		return "페이지를 고칩니다"
 	case "canvas_changes":
-		return "캔버스에서 바뀐 내용을 확인합니다"
+		return "페이지에서 바뀐 내용을 확인합니다"
 	case "list_internal_files", "Glob":
 		return "사내 자료 폴더를 봅니다 (밖으로 보내지 않음)"
 	case "read_internal_file", "Read":

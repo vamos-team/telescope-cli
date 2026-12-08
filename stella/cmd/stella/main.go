@@ -1,5 +1,5 @@
 // stella 는 telescope-cli 의 실행 파일이다.
-// 공개 데이터는 telescope 에서 찾고, 사내 자료는 내 컴퓨터에서만 읽고, 결과를 telescope 캔버스에 정리한다.
+// 공개 데이터는 telescope 에서 찾고, 사내 자료는 내 컴퓨터에서만 읽고, 결과를 telescope 페이지에 정리한다.
 package main
 
 import (
@@ -31,7 +31,7 @@ import (
 	"stella/internal/view"
 )
 
-const version = "0.10.0"
+const version = "0.11.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -57,8 +57,8 @@ func main() {
 		err = runView()
 	case "share":
 		err = runShare(args[1:])
-	case "canvas":
-		err = runCanvas(args[1:])
+	case "page", "canvas": // canvas 는 예전 이름
+		err = runPage(args[1:])
 	case "model":
 		err = runModel(args[1:])
 	case "statusline":
@@ -81,22 +81,22 @@ func main() {
 
 func usage() {
 	fmt.Print("stella " + version + " · telescope-cli\n" + `터미널에서 평소 말하듯 물으면 telescope의 공시와 재무 자료를 찾아 답하고,
-telescope 캔버스에 정리합니다.
+telescope 페이지에 정리합니다.
 
 시작하기
   stella login                  telescope 계정으로 로그인합니다 (한 번 하면 14일 동안 유지됩니다)
   stella                        대화를 시작합니다
   stella "질문"                 질문 하나에 답하고 끝냅니다
 
-캔버스
-  stella canvas                 내 캔버스 목록을 봅니다 (* 가 작업 중인 캔버스)
-  stella canvas 177             작업할 캔버스를 정합니다. 카드와 메모는 이 캔버스에 올라갑니다
-  stella canvas none            작업 중인 캔버스를 비웁니다
-  stella view                   작업 중인 캔버스를 터미널 화면으로 엽니다
-  stella --canvas 177 "질문"    그 캔버스로 바꿔서 질문합니다
+페이지
+  stella page                   내 페이지 목록을 봅니다 (* 가 작업 중인 페이지)
+  stella page 통신              이름의 일부나 번호로 작업할 페이지를 정합니다
+  stella page none              작업 중인 페이지를 비웁니다
+  stella view                   작업 중인 페이지를 터미널 화면으로 엽니다
+  stella --page 통신 "질문"     그 페이지로 바꿔서 질문합니다
 
 함께 쓰기
-  stella share                  이 캔버스를 함께 쓰는 사람을 봅니다
+  stella share                  이 페이지를 함께 쓰는 사람을 봅니다
   stella share add 홍길동       찾아서 편집 권한으로 초대합니다 (보기 권한은 끝에 view)
   stella share remove 홍길동    공유 명단에서 뺍니다
 
@@ -345,7 +345,7 @@ func runModel(args []string) error {
 // chatOpts 는 대화에 넘기는 인자다.
 type chatOpts struct {
 	prompt string
-	canvas string // --canvas 로 준 번호. 비면 설정의 캔버스
+	canvas string // --page 로 준 번호. 비면 설정의 페이지
 	model  string // --model 로 준 모델. 이번 실행에만 쓴다
 }
 
@@ -353,7 +353,7 @@ func chatArgs(args []string) chatOpts {
 	var o chatOpts
 	var rest []string
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--canvas" && i+1 < len(args) {
+		if (args[i] == "--page" || args[i] == "--canvas") && i+1 < len(args) {
 			o.canvas = args[i+1]
 			i++
 			continue
@@ -416,13 +416,13 @@ func canvasLabel(list []map[string]any, id string) string {
 	return ""
 }
 
-// runStatusline 은 대화 화면 아래 한 줄을 낸다: [캔버스] telescope · 사용자. 서버를 부르지 않고 저장해 둔 값만 쓴다.
+// runStatusline 은 대화 화면 아래 한 줄을 낸다: [페이지] telescope · 사용자. 서버를 부르지 않고 저장해 둔 값만 쓴다.
 func runStatusline() {
 	cfg, err := config.Load()
 	if err != nil {
 		return
 	}
-	canvas := "캔버스 없음"
+	canvas := "페이지 없음"
 	if cfg.CanvasID != "" {
 		canvas = cfg.CanvasID + "번"
 		if cfg.CanvasName != "" {
@@ -457,7 +457,52 @@ func canvasName(list []map[string]any, id string) string {
 	return ""
 }
 
-func runCanvas(args []string) error {
+// roleName 은 페이지에서의 내 권한을 사람이 읽는 말로 바꾼다.
+func roleName(role string) string {
+	switch role {
+	case "owner":
+		return "내가 만든 페이지"
+	case "edit":
+		return "편집"
+	case "view":
+		return "보기"
+	}
+	return role
+}
+
+// findPage 는 번호나 이름의 일부로 페이지를 찾는다. 번호가 꼭 맞으면 그 페이지이고, 아니면 이름에 그 글이 든 페이지들이다.
+func findPage(list []map[string]any, text string) []map[string]any {
+	text = strings.TrimSpace(text)
+	var found []map[string]any
+	for _, m := range list {
+		if fmt.Sprint(m["canvas_id"]) == text {
+			return []map[string]any{m}
+		}
+		if text != "" && strings.Contains(strings.ToLower(fmt.Sprint(m["name"])), strings.ToLower(text)) {
+			found = append(found, m)
+		}
+	}
+	return found
+}
+
+// pickPage 는 번호나 이름으로 페이지 하나를 정한다. 없거나 여럿이면 무엇을 해야 할지 알려 주는 오류를 돌려준다.
+func pickPage(list []map[string]any, text string) (map[string]any, error) {
+	found := findPage(list, text)
+	switch len(found) {
+	case 0:
+		return nil, fmt.Errorf("\"%s\"에 맞는 페이지를 찾지 못했습니다. stella page 로 목록을 확인해 주세요", text)
+	case 1:
+		return found[0], nil
+	}
+	var names []string
+	for _, m := range found {
+		names = append(names, fmt.Sprintf("  %v  %v", m["canvas_id"], m["name"]))
+	}
+	return nil, fmt.Errorf("\"%s\"에 맞는 페이지가 %d개입니다. 이름을 더 자세히 넣거나 번호를 넣어 주세요.\n%s", text, len(found), strings.Join(names, "\n"))
+}
+
+// runPage 는 내 페이지 목록을 보여 주거나, 번호나 이름으로 작업할 페이지를 정한다.
+func runPage(args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -471,7 +516,7 @@ func runCanvas(args []string) error {
 	}
 	if len(args) == 0 {
 		if len(list) == 0 {
-			fmt.Println("아직 캔버스가 없습니다. stella 에서 \"새 캔버스를 만들어 줘\"라고 하면 만들어 줍니다.")
+			fmt.Println("아직 페이지가 없습니다. stella 에서 \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
 			return nil
 		}
 		for _, m := range list {
@@ -482,7 +527,7 @@ func runCanvas(args []string) error {
 			fmt.Printf("%s %4v  %v  (%v, 카드 %v장, %v)\n", mark, m["canvas_id"], m["name"], m["quarter"], m["card_count"], m["my_role"])
 		}
 		if cfg.CanvasID == "" {
-			fmt.Println("\n작업할 캔버스를 정하려면: stella canvas <번호>")
+			fmt.Println("\n작업할 페이지를 정하려면: stella page <이름이나 번호>")
 		}
 		return nil
 	}
@@ -491,19 +536,18 @@ func runCanvas(args []string) error {
 		if err := cfg.Save(); err != nil {
 			return err
 		}
-		fmt.Println("작업 중인 캔버스를 비웠습니다.")
+		fmt.Println("작업 중인 페이지를 비웠습니다.")
 		return nil
 	}
-	label := canvasLabel(list, args[0])
-	if label == "" {
-		return errors.New("그 번호의 캔버스를 찾지 못했습니다. stella canvas 로 목록을 확인해 주세요")
+	m, err := pickPage(list, strings.Join(args, " "))
+	if err != nil {
+		return err
 	}
-	cfg.CanvasID = args[0]
-	cfg.CanvasName = canvasName(list, args[0])
+	cfg.CanvasID, cfg.CanvasName = fmt.Sprint(m["canvas_id"]), fmt.Sprint(m["name"])
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("✓ 이제 %s 캔버스에서 작업합니다.\n", label)
+	fmt.Printf("✓ 이제 「%s」 페이지에서 작업합니다.\n", cfg.CanvasName)
 	return nil
 }
 
@@ -529,21 +573,22 @@ func runChat(o chatOpts) error {
 	if err != nil {
 		return err
 	}
-	// 작업 중인 캔버스: --canvas 가 있으면 그 캔버스로 바꾼다. 지워졌거나 볼 수 없으면 비운다
+	// 작업 중인 페이지: --page 가 있으면 그 페이지로 바꾼다. 지워졌거나 볼 수 없으면 비운다
 	if o.canvas != "" {
 		list, err := canvasList(cfg)
 		if err != nil {
 			return err
 		}
-		if canvasLabel(list, o.canvas) == "" {
-			return errors.New("그 번호의 캔버스를 찾지 못했습니다. stella canvas 로 목록을 확인해 주세요")
+		m, err := pickPage(list, o.canvas)
+		if err != nil {
+			return err
 		}
-		cfg.CanvasID, cfg.CanvasName = o.canvas, canvasName(list, o.canvas)
+		cfg.CanvasID, cfg.CanvasName = fmt.Sprint(m["canvas_id"]), fmt.Sprint(m["name"])
 		if err := cfg.Save(); err != nil {
 			return err
 		}
 	}
-	// current 는 설정을 다시 읽어 지금 캔버스를 돌려준다(에이전트가 대화 중에 바꿀 수 있다). 이름이 비면 한 번 채운다
+	// current 는 설정을 다시 읽어 지금 페이지를 돌려준다(에이전트가 대화 중에 바꿀 수 있다). 이름이 비면 한 번 채운다
 	current := func() (string, string) {
 		c, err := config.Load()
 		if err != nil || c.CanvasID == "" {
@@ -599,13 +644,13 @@ func runChat(o chatOpts) error {
 		},
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
-			case "canvas":
-				return capture(func() error { return runCanvas(args) }), true
+			case "page", "canvas":
+				return capture(func() error { return runPage(args) }), true
 			case "status":
 				return capture(runStatus), true
 			case "share":
 				if len(args) > 0 {
-					return "대화 중에는 \"홍길동 님을 이 캔버스에 초대해 줘\"처럼 말로 부탁해 주세요. 직접 하려면 대화 밖에서 stella share add <이름> 을 씁니다.", true
+					return "대화 중에는 \"홍길동 님을 이 페이지에 초대해 줘\"처럼 말로 부탁해 주세요. 직접 하려면 대화 밖에서 stella share add <이름> 을 씁니다.", true
 				}
 				return capture(func() error { return runShare(nil) }), true
 			case "model":
@@ -617,6 +662,23 @@ func runChat(o chatOpts) error {
 		Explain: auth.Explain,
 		View:    openView,
 		Home:    home,
+		Pages: func() ([]chat.Page, string, error) {
+			c, err := config.Load()
+			if err != nil {
+				return nil, "", err
+			}
+			list, err := canvasList(c)
+			if err != nil {
+				return nil, "", err
+			}
+			var out []chat.Page
+			for _, m := range list {
+				out = append(out, chat.Page{ID: fmt.Sprint(m["canvas_id"]), Name: fmt.Sprint(m["name"]),
+					Info: fmt.Sprintf("%v · 카드 %v장 · %v", m["quarter"], m["card_count"], roleName(fmt.Sprint(m["my_role"])))})
+			}
+			return out, c.CanvasID, nil
+		},
+		SetPage: func(id string) (string, error) { return capture(func() error { return runPage([]string{id}) }), nil },
 		Logout: func() error {
 			c, err := config.Load()
 			if err != nil {
@@ -633,7 +695,7 @@ func runChat(o chatOpts) error {
 	return sess.Run(tty)
 }
 
-// runShare 는 작업 중인 캔버스의 공유 명단을 보여 주거나, 사람을 초대하거나 뺀다.
+// runShare 는 작업 중인 페이지의 공유 명단을 보여 주거나, 사람을 초대하거나 뺀다.
 func runShare(args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -643,7 +705,7 @@ func runShare(args []string) error {
 		return api.ErrNotLoggedIn
 	}
 	if cfg.CanvasID == "" {
-		return errors.New("작업 중인 캔버스가 없습니다. stella canvas <번호> 로 먼저 정해 주세요")
+		return errors.New("작업 중인 페이지가 없습니다. stella page <번호> 로 먼저 정해 주세요")
 	}
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
@@ -656,7 +718,7 @@ func runShare(args []string) error {
 		title += " 「" + cfg.CanvasName + "」"
 	}
 	show := func(sh *canvas.Shares) {
-		fmt.Printf("%s 캔버스를 함께 쓰는 사람\n", title)
+		fmt.Printf("%s 페이지를 함께 쓰는 사람\n", title)
 		fmt.Printf("  소유자  %s\n", sh.OwnerName())
 		for _, m := range sh.Members {
 			fmt.Printf("  %-4s  %s\n", canvas.RoleName(m.Role), who(m.Name, m.Dept, ""))
@@ -715,12 +777,12 @@ func runShare(args []string) error {
 			ids = append(ids, p.ID)
 		}
 		if len(ids) == 0 && len(people) > 0 {
-			return errors.New("찾은 사람이 이 캔버스의 소유자입니다. 소유자는 초대할 필요가 없습니다")
+			return errors.New("찾은 사람이 이 페이지의 소유자입니다. 소유자는 초대할 필요가 없습니다")
 		}
 		if len(ids) == 0 {
 			return fmt.Errorf("\"%s\"에 맞는 사람을 찾지 못했습니다. 이름의 일부나 부서로 다시 찾아 보세요", q)
 		}
-		i, err := choose(names, fmt.Sprintf("%s 캔버스에 %s 권한으로 초대할까요?", title, canvas.RoleName(role)), yes)
+		i, err := choose(names, fmt.Sprintf("%s 페이지에 %s 권한으로 초대할까요?", title, canvas.RoleName(role)), yes)
 		if err != nil || i < 0 {
 			return err
 		}
@@ -758,7 +820,7 @@ func runShare(args []string) error {
 		if len(ids) == 0 {
 			return fmt.Errorf("공유 명단에 \"%s\"에 맞는 사람이 없습니다. stella share 로 명단을 확인해 주세요", q)
 		}
-		i, err := choose(names, title+" 캔버스의 공유 명단에서 뺄까요? 빼면 이 캔버스를 더 볼 수 없게 됩니다.", yes)
+		i, err := choose(names, title+" 페이지의 공유 명단에서 뺄까요? 빼면 이 페이지를 더 볼 수 없게 됩니다.", yes)
 		if err != nil || i < 0 {
 			return err
 		}
@@ -878,7 +940,7 @@ func home() chat.Home {
 	return h
 }
 
-// openView 는 지금 작업 중인 캔버스를 터미널 화면으로 연다. 설정을 다시 읽어, 대화 중에 바뀐 캔버스를 따른다.
+// openView 는 지금 작업 중인 페이지를 터미널 화면으로 연다. 설정을 다시 읽어, 대화 중에 바뀐 페이지를 따른다.
 func openView() (string, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -888,7 +950,7 @@ func openView() (string, error) {
 		return "", api.ErrNotLoggedIn
 	}
 	if cfg.CanvasID == "" {
-		return "", errors.New("작업 중인 캔버스가 없습니다. /canvas 로 목록을 보고 /canvas <번호> 로 정해 주세요")
+		return "", errors.New("작업 중인 페이지가 없습니다. /page 로 목록을 보고 /page <번호> 로 정해 주세요")
 	}
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
@@ -929,10 +991,10 @@ func openView() (string, error) {
 	})
 }
 
-// runView 는 캔버스 화면만 연다. 화면에서 카드를 골라 질문을 적으면 그 질문에 답하고 끝낸다.
+// runView 는 페이지 화면만 연다. 화면에서 카드를 골라 질문을 적으면 그 질문에 답하고 끝낸다.
 func runView() error {
 	if !isTTY(os.Stdout) {
-		return errors.New("캔버스 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다")
+		return errors.New("페이지 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다")
 	}
 	ask, err := openView()
 	if err != nil || ask == "" {
