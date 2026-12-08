@@ -131,13 +131,39 @@ func (p *progress) end() {
 
 const thinking = "생각하고 있습니다"
 
-func (s *Session) prompt(st style) string {
-	// 이름은 첫 화면과 /canvas 에서 보이므로, 입력 칸 앞에는 번호만 둔다.
-	id, _ := s.Canvas()
-	if id == "" {
-		return fmt.Sprintf("  %s캔버스 없음 ›%s ", st.dim, st.reset)
+// prompt 는 입력 칸 앞의 표시다. 터미널에서는 캔버스 이름을 입력 칸 아래 줄에 따로 보이므로 표시만 둔다.
+func (s *Session) prompt(st style, live bool) string {
+	if live {
+		return fmt.Sprintf("  %s%s›%s ", st.bold, st.accent, st.reset)
 	}
-	return fmt.Sprintf("  %s%s%s ›%s ", st.bold, st.accent, id, st.reset)
+	id, name := s.Canvas()
+	if id == "" {
+		return "  캔버스 없음 › "
+	}
+	return fmt.Sprintf("  %s번 %s › ", id, name)
+}
+
+// footer 는 입력 칸 아래에 보이는 한 줄이다. 지금 어느 캔버스에서 일하는지를 이름으로 알려 준다.
+func (s *Session) footer(st style, w int) string {
+	hint := "/ 명령"
+	id, name := s.Canvas()
+	if id == "" {
+		return fmt.Sprintf("  %s캔버스 없음 · /canvas 로 고릅니다%s", st.dim, st.reset)
+	}
+	if name == "" {
+		name = "이름 없는 캔버스"
+	}
+	tail := fmt.Sprintf(" · %s번", id)
+	room := w - 4 - width(tail) - width(hint) - 3
+	if room < 8 {
+		room = 8
+	}
+	left := "✦ " + fitWidth(name, room)
+	gap := w - 2 - width(left) - width(tail) - width(hint) - 1
+	if gap < 2 {
+		gap = 2
+	}
+	return fmt.Sprintf("  %s%s%s%s%s%s%s%s%s", st.accent, left, st.reset, st.dim, tail, strings.Repeat(" ", gap), hint, st.reset, "")
 }
 
 func (s *Session) banner(st style, live bool) (hasCanvas bool) {
@@ -220,7 +246,8 @@ func (s *Session) Run(live bool) error {
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
 	for {
-		prompt := s.prompt(st)
+		prompt := s.prompt(st, live)
+		ed.frame = func(w int) string { return s.footer(st, w) }
 		type lineRes struct {
 			text string
 			err  error
@@ -282,6 +309,7 @@ func (s *Session) Run(live bool) error {
 			question := "  로그아웃할까요? 다시 쓰려면 사번과 비밀번호로 로그인해야 합니다. [y/N] "
 			var answer string
 			if live {
+				ed.frame = nil // 확인 질문은 감싸지 않는다
 				answer, _ = ed.read(question)
 			} else {
 				fmt.Fprint(s.Out, question)

@@ -47,7 +47,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 캔버스", "▀█✦█✦█▀", "  7 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 캔버스", "▀█✦█✦█▀", "  7번 시험 캔버스 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
@@ -173,5 +173,23 @@ func TestLogoutAsksFirst(t *testing.T) {
 	}
 	if out, n := run("/logout\ny\n질문\n"); n != 1 || !strings.Contains(out, "로그아웃했습니다") || strings.Contains(out, "답") {
 		t.Errorf("y 면 로그아웃하고 끝낸다: %d\n%s", n, out)
+	}
+}
+
+func TestFooterShowsCanvasName(t *testing.T) {
+	s := &Session{Canvas: func() (string, string) { return "177", "통신 3사 2025년 유출 사고 영향 분석 (SKT 중심)" }}
+	for _, w := range []int{120, 80, 40} {
+		f := s.footer(newStyle(false), w)
+		if width(f) > w || !strings.Contains(f, "✦ 통신 3사") || !strings.Contains(f, "177번") || !strings.HasSuffix(f, "/ 명령") {
+			t.Errorf("너비 %d (%d칸): %q", w, width(f), f)
+		}
+	}
+	s.Canvas = func() (string, string) { return "", "" }
+	if f := s.footer(newStyle(false), 80); !strings.Contains(f, "캔버스 없음") {
+		t.Errorf("캔버스가 없을 때: %q", f)
+	}
+	e := &lineEditor{}
+	if r := e.rule(40); width(r) != 39 {
+		t.Errorf("선의 너비 %d", width(r))
 	}
 }
