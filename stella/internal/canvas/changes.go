@@ -1,0 +1,484 @@
+package canvas
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// snapshot 은 마지막으로 읽은 캔버스 상태다. canvas_changes 가 지금 상태와 견준다.
+type snapshot struct {
+	Server       string              `json:"server"` // 읽어 온 서버 주소. 다른 서버의 같은 번호와 섞이지 않게 한다
+	CanvasID     string              `json:"canvas_id"`
+	Name         string              `json:"name"`
+	LastSeq      int64               `json:"last_seq"`
+	ReadAt       string              `json:"read_at"`
+	ActivityMark string              `json:"activity_mark"` // 읽을 때 가장 최근이던 활동의 시각
+	NoActivities bool                `json:"no_activities"` // 읽을 때 활동 기록을 받지 못했다(기준 시각을 모른다)
+	Cards        map[string]snapCard `json:"cards"`
+	Links        map[string]snapLink `json:"links"`
+}
+
+type snapCard struct {
+	Kind  string  `json:"kind"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	Label string  `json:"label"` // 표 번호, 문서 번호, 대시보드 칸 이름
+	Text  string  `json:"text"`  // 메모 카드 본문
+	Memo  string  `json:"memo"`  // 카드에 붙은 메모
+	Props string  `json:"props"` // 나머지 내용(행, 열, 고친 값, 원본 목록 등)
+	By    string  `json:"by"`    // 만든 사람
+}
+
+type snapLink struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+	Memo   string `json:"memo"`
+}
+
+// 시험에서 바꿔 끼울 수 있게 변수로 둔다.
+var cacheDir = os.UserCacheDir
+
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+func cachePath(id string) (string, error) {
+	dir, err := cacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "stella", "canvas-"+id+".json"), nil
+}
+
+// 견줄 때 따로 보는 필드와 사람·판 번호는 props 에서 뺀다.
+var notProps = map[string]bool{"id": true, "kind": true, "x": true, "y": true, "text": true, "textVersion": true,
+	"memo": true, "memoVersion": true, "memoBy": true, "createdBy": true}
+
+func snapshotOf(id string, d *detail) *snapshot {
+	s := &snapshot{CanvasID: id, Name: d.Meta.Name, LastSeq: d.LastSeq, ReadAt: now(),
+		Cards: map[string]snapCard{}, Links: map[string]snapLink{}}
+	for _, c := range d.Cards {
+		rest := map[string]any{}
+		for k, v := range c {
+			if !notProps[k] {
+				rest[k] = v
+			}
+		}
+		props, _ := json.Marshal(rest)
+		label := str(c, "tableId")
+		if label == "" {
+			label = str(c, "docId")
+		}
+		if label == "" {
+			label = str(c, "panel")
+		}
+		s.Cards[strings.ToLower(str(c, "id"))] = snapCard{Kind: str(c, "kind"), X: num(c, "x"), Y: num(c, "y"), Label: label,
+			Text: str(c, "text"), Memo: str(c, "memo"), Props: string(props), By: personOf(c["createdBy"])}
+	}
+	for _, l := range d.Links {
+		memo := ""
+		if l.Memo != nil {
+			memo = *l.Memo
+		}
+		s.Links[strings.ToLower(l.ID)] = snapLink{Source: strings.ToLower(l.Source), Target: strings.ToLower(l.Target), Memo: memo}
+	}
+	return s
+}
+
+// remember 는 읽은 상태를 메모리와 파일에 둔다. 파일 쓰기 실패는 넘어간다(메모리에는 남는다).
+func (s *svc) remember(snap *snapshot) {
+	snap.Server = s.c.BaseURL
+	s.mu.Lock()
+	s.seen[snap.CanvasID] = snap
+	s.mu.Unlock()
+	p, err := cachePath(snap.CanvasID)
+	if err != nil {
+		return
+	}
+	b, err := json.Marshal(snap)
+	if err != nil || os.MkdirAll(filepath.Dir(p), 0o700) != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+// recall 은 이전에 읽은 상태를 메모리, 없으면 파일에서 찾는다.
+func (s *svc) recall(id string) *snapshot {
+	s.mu.Lock()
+	snap := s.seen[id]
+	s.mu.Unlock()
+	if snap != nil {
+		return snap
+	}
+	p, err := cachePath(id)
+	if err != nil {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	snap = &snapshot{}
+	if json.Unmarshal(b, snap) != nil || snap.CanvasID != id || snap.Server != s.c.BaseURL {
+		return nil
+	}
+	if snap.Cards == nil {
+		snap.Cards = map[string]snapCard{}
+	}
+	if snap.Links == nil {
+		snap.Links = map[string]snapLink{}
+	}
+	return snap
+}
+
+// applyOwn 은 stella 가 방금 보낸 이벤트를 기억한 상태에 반영한다.
+// 그래야 canvas_changes 가 stella 자신이 한 일을 남이 바꾼 것처럼 알리지 않는다.
+func (s *svc) applyOwn(id string, events []event) {
+	old := s.recall(id)
+	if old == nil {
+		return
+	}
+	snap := *old
+	snap.Cards = map[string]snapCard{}
+	for k, v := range old.Cards {
+		snap.Cards[k] = v
+	}
+	snap.Links = map[string]snapLink{}
+	for k, v := range old.Links {
+		snap.Links[k] = v
+	}
+	for _, e := range events {
+		t, _ := e["type"].(string)
+		cid := strings.ToLower(str(e, "cardId"))
+		lid := strings.ToLower(str(e, "linkId"))
+		x, _ := toFloat(e["x"])
+		y, _ := toFloat(e["y"])
+		switch t {
+		case "add_card":
+			snap.Cards[cid] = snapCard{Kind: "table", X: x, Y: y, Label: str(e, "tableId"), Props: ownProps}
+		case "add_doc":
+			snap.Cards[cid] = snapCard{Kind: "doc", X: x, Y: y, Label: str(e, "docId"), Props: ownProps}
+		case "add_dash":
+			snap.Cards[cid] = snapCard{Kind: "dash", X: x, Y: y, Label: str(e, "panel"), Props: ownProps}
+		case "add_memo":
+			snap.Cards[cid] = snapCard{Kind: "memo", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
+		case "create_compare":
+			kind := "compare"
+			if str(e, "view") == "chart" {
+				kind = "chart"
+			}
+			snap.Cards[cid] = snapCard{Kind: kind, X: x, Y: y, Props: ownProps}
+		case "move_card":
+			if c, ok := snap.Cards[cid]; ok {
+				c.X, c.Y = x, y
+				snap.Cards[cid] = c
+			}
+		case "edit_memo":
+			if c, ok := snap.Cards[cid]; ok {
+				c.Text = str(e, "text")
+				snap.Cards[cid] = c
+			}
+		case "set_card_memo":
+			if c, ok := snap.Cards[cid]; ok {
+				c.Memo = strings.TrimSpace(str(e, "text"))
+				if c.Memo != "" {
+					c.Memo = str(e, "text")
+				}
+				snap.Cards[cid] = c
+			}
+		case "add_rows", "remove_row", "select_period", "sort_card", "edit_cell", "revert_card":
+			if c, ok := snap.Cards[cid]; ok {
+				c.Props = ownProps
+				snap.Cards[cid] = c
+			}
+		case "remove_card":
+			delete(snap.Cards, cid)
+			for k, l := range snap.Links {
+				if l.Source == cid || l.Target == cid {
+					delete(snap.Links, k)
+				}
+			}
+			for k, c := range snap.Cards {
+				if c.Kind == "compare" || c.Kind == "chart" {
+					c.Props = ownProps
+					snap.Cards[k] = c
+				}
+			}
+		case "clear_cards":
+			snap.Cards = map[string]snapCard{}
+			snap.Links = map[string]snapLink{}
+		case "add_link":
+			src, dst := strings.ToLower(str(e, "source")), strings.ToLower(str(e, "target"))
+			_, a := snap.Cards[src]
+			_, b := snap.Cards[dst]
+			if a && b {
+				snap.Links[lid] = snapLink{Source: src, Target: dst}
+			}
+		case "set_link_memo":
+			if l, ok := snap.Links[lid]; ok {
+				l.Memo = str(e, "text")
+				if strings.TrimSpace(l.Memo) == "" {
+					l.Memo = ""
+				}
+				snap.Links[lid] = l
+			}
+		case "remove_link":
+			delete(snap.Links, lid)
+		}
+	}
+	s.remember(&snap)
+}
+
+// ownProps 는 stella 가 직접 바꿔 서버가 정리한 내용을 아직 모르는 카드의 표시다. 이런 카드는 내용 변경으로 알리지 않는다.
+const ownProps = "?"
+
+var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
+	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드"}
+
+func describe(id string, c snapCard) string {
+	name := kindName[c.Kind]
+	if name == "" {
+		name = c.Kind + " 카드"
+	}
+	switch {
+	case c.Label != "":
+		name += " " + c.Label
+	case c.Kind == "memo" && c.Text != "":
+		r := []rune(strings.Join(strings.Fields(c.Text), " "))
+		if len(r) > 30 {
+			r = append(r[:30], '…')
+		}
+		name += " \"" + string(r) + "\""
+	}
+	return name + " [" + id + "]"
+}
+
+func parseTime(s string) (time.Time, bool) {
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02T15:04", time.RFC3339Nano} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// after 는 활동 시각 a 가 기준 mark 보다 뒤인지 본다. 기준이 없으면 모두 새것으로 본다.
+func after(a, mark string) bool {
+	if mark == "" {
+		return true
+	}
+	ta, ok1 := parseTime(a)
+	tm, ok2 := parseTime(mark)
+	if ok1 && ok2 {
+		return ta.After(tm)
+	}
+	return a > mark
+}
+
+func newestActivity(xs []activity) string {
+	best := ""
+	for _, a := range xs {
+		if best == "" || after(a.CreatedAt, best) {
+			best = a.CreatedAt
+		}
+	}
+	return best
+}
+
+func pos(x, y float64) string { return fmt.Sprintf("(%.0f, %.0f)", x, y) }
+
+func by(name string) string {
+	if name == "" {
+		return ""
+	}
+	return " · " + name
+}
+
+func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		CanvasID flexID `json:"canvas_id"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	d, err := s.get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	acts, actsOK := s.activities(ctx, id)
+	cur := snapshotOf(id, d)
+	cur.ActivityMark, cur.NoActivities = newestActivity(acts), !actsOK
+	old := s.recall(id)
+	s.remember(cur)
+
+	out := map[string]any{"canvas_id": id, "name": d.Meta.Name, "last_seq": d.LastSeq,
+		"card_count": len(cur.Cards), "link_count": len(cur.Links)}
+	if old == nil {
+		out["first_read"] = true
+		out["changed"] = false
+		out["note"] = "이 캔버스를 이전에 읽은 기록이 없어서 지금 상태를 기준으로 저장했습니다. 다음에 부르면 이때부터 달라진 것을 알려 드립니다. 지금 내용은 open_canvas 로 볼 수 있습니다."
+		return out, nil
+	}
+	out["since"] = old.ReadAt
+
+	// 기준 뒤에 생긴 활동. 카드별로 가장 최근 것을 누가 했는지 찾는 데 쓴다.
+	// 이전에 읽을 때 활동 기록을 받지 못했으면 어디부터가 새 활동인지 몰라 쓰지 않는다.
+	var fresh []activity
+	for _, a := range acts {
+		if !old.NoActivities && after(a.CreatedAt, old.ActivityMark) {
+			fresh = append(fresh, a)
+		}
+	}
+	if !actsOK || old.NoActivities {
+		out["activity_note"] = "활동 기록을 읽지 못해서 누가 바꿨는지는 일부만 알 수 있습니다."
+	}
+	who := func(cardID, text string) string {
+		for _, a := range fresh { // 최근 순
+			if a.CardID != nil && strings.EqualFold(*a.CardID, cardID) && (text == "" || a.Text == text) {
+				return person(a.Author)
+			}
+		}
+		return ""
+	}
+	// 누가 달았는지는 지금 응답의 memoBy 에서 읽는다.
+	memoBy := map[string]string{}
+	for _, c := range d.Cards {
+		memoBy[strings.ToLower(str(c, "id"))] = personOf(c["memoBy"])
+	}
+	for _, l := range d.Links {
+		memoBy[strings.ToLower(l.ID)] = person(l.MemoBy)
+	}
+	name := func(cardID string) string {
+		if c, ok := cur.Cards[cardID]; ok {
+			return describe(cardID, c)
+		}
+		if c, ok := old.Cards[cardID]; ok {
+			return describe(cardID, c) + "(지워짐)"
+		}
+		return "[" + cardID + "]"
+	}
+
+	lines := []string{}
+	add := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
+
+	for _, cid := range sortedKeys(cur.Cards) {
+		c := cur.Cards[cid]
+		o, had := old.Cards[cid]
+		if !had {
+			line := "카드 추가: " + describe(cid, c) + " " + pos(c.X, c.Y) + by(c.By)
+			if c.Kind == "memo" && c.Text != "" {
+				line += "\n  글: " + cut(c.Text, maxText)
+			}
+			if c.Memo != "" {
+				line += "\n  카드 메모: " + cut(c.Memo, maxText)
+			}
+			lines = append(lines, line)
+			continue
+		}
+		if o.X != c.X || o.Y != c.Y {
+			add("카드 이동: %s %s → %s", describe(cid, c), pos(o.X, o.Y), pos(c.X, c.Y))
+		}
+		if o.Text != c.Text {
+			add("메모 수정: %s%s\n  새 글: %s", describe(cid, c), by(who(cid, "메모를 고침")), cut(c.Text, maxText))
+		}
+		if o.Memo != c.Memo {
+			switch {
+			case c.Memo == "":
+				add("카드 메모 삭제: %s%s", describe(cid, c), by(who(cid, "카드 메모를 고침")))
+			case o.Memo == "":
+				add("카드 메모 추가: %s%s\n  글: %s", describe(cid, c), by(memoBy[cid]), cut(c.Memo, maxText))
+			default:
+				add("카드 메모 수정: %s%s\n  새 글: %s", describe(cid, c), by(memoBy[cid]), cut(c.Memo, maxText))
+			}
+		}
+		if o.Props != c.Props && o.Props != ownProps {
+			what := "행·열·고친 값 등"
+			if c.Kind == "compare" || c.Kind == "chart" {
+				what = "원본 표 목록"
+			}
+			add("카드 내용 변경: %s (%s이 달라졌습니다)%s", describe(cid, c), what, by(who(cid, "")))
+		}
+	}
+	for _, cid := range sortedKeys(old.Cards) {
+		if _, ok := cur.Cards[cid]; !ok {
+			add("카드 삭제: %s%s", describe(cid, old.Cards[cid]), by(who(cid, "카드를 지움")))
+		}
+	}
+	for _, lid := range sortedKeys(cur.Links) {
+		l := cur.Links[lid]
+		o, had := old.Links[lid]
+		if !had {
+			line := fmt.Sprintf("연결 추가: %s → %s [%s]", name(l.Source), name(l.Target), lid)
+			if l.Memo != "" {
+				line += by(memoBy[lid]) + "\n  선 메모: " + cut(l.Memo, maxText)
+			}
+			lines = append(lines, line)
+			continue
+		}
+		if o.Memo != l.Memo {
+			if l.Memo == "" {
+				add("선 메모 삭제: %s → %s [%s]", name(l.Source), name(l.Target), lid)
+			} else {
+				add("선 메모 변경: %s → %s [%s]%s\n  새 글: %s", name(l.Source), name(l.Target), lid, by(memoBy[lid]), cut(l.Memo, maxText))
+			}
+		}
+	}
+	for _, lid := range sortedKeys(old.Links) {
+		if _, ok := cur.Links[lid]; !ok {
+			l := old.Links[lid]
+			add("연결 삭제: %s → %s [%s]", name(l.Source), name(l.Target), lid)
+		}
+	}
+	if old.Name != "" && old.Name != cur.Name {
+		add("캔버스 이름 변경: %q → %q", old.Name, cur.Name)
+	}
+
+	out["changed"] = len(lines) > 0
+	out["change_count"] = len(lines)
+	if len(lines) > maxChanges {
+		out["note"] = fmt.Sprintf("달라진 것이 %d건이라서 앞의 %d건만 보였습니다. 전체 상태는 open_canvas 로 확인해 주세요.", len(lines), maxChanges)
+		lines = lines[:maxChanges]
+	} else if len(lines) == 0 {
+		out["note"] = "마지막으로 읽은 뒤에 달라진 것이 없습니다."
+	}
+	out["changes"] = lines
+
+	// 활동 기록: 누가 무엇을 했는지(서버가 남긴 최근 기록). stella 가 한 일도 들어 있다.
+	if len(fresh) > 0 {
+		total := len(fresh)
+		if total > 30 {
+			fresh = fresh[:30]
+			out["activity_note"] = fmt.Sprintf("그동안의 활동 %d건 가운데 최근 30건만 보였습니다.", total)
+		}
+		al := make([]string, 0, len(fresh))
+		for _, a := range fresh {
+			line := a.CreatedAt + " " + person(a.Author) + ": " + a.Text
+			if a.CardID != nil {
+				line += " — " + name(strings.ToLower(*a.CardID))
+			}
+			al = append(al, line)
+		}
+		out["activities"] = al
+	}
+	return out, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}

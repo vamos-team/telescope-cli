@@ -1,6 +1,6 @@
-# telescope-cli (stela)
+# telescope-cli (stella)
 
-stela는 터미널에서 평소 말하듯 물으면 telescope의 공시·재무 데이터를 찾아 답하고, telescope 캔버스에 정리해 주는 도구입니다. 캔버스를 직접 고친 뒤 "지금 캔버스 기준으로 다시 분석해 줘"라고 하면 그 상태로 다시 분석합니다.
+stella는 터미널에서 평소 말하듯 물으면 telescope의 공시·재무 데이터를 찾아 답하고, telescope 캔버스에 정리해 주는 도구입니다. 캔버스를 직접 고친 뒤 "지금 캔버스 기준으로 다시 분석해 줘"라고 하면 그 상태로 다시 분석합니다.
 
 ## 준비
 
@@ -11,17 +11,17 @@ stela는 터미널에서 평소 말하듯 물으면 telescope의 공시·재무 
 ## 설치
 
 ```bash
-cd stela
-go build -o bin/stela ./cmd/stela
+cd stella
+go build -o bin/stella ./cmd/stella
 ```
 
-만든 `bin/stela`를 PATH에 있는 폴더로 옮기거나 링크합니다.
+만든 `bin/stella`를 PATH에 있는 폴더로 옮기거나 링크합니다.
 
 ## 시작하기
 
 ```bash
-stela login     # 사번과 비밀번호, 사내 자료 폴더(선택)
-stela           # 대화 시작
+stella login     # 사번과 비밀번호, 사내 자료 폴더(선택)
+stella           # 대화 시작
 ```
 
 ```
@@ -38,17 +38,17 @@ stela           # 대화 시작
 
 | 명령 | 하는 일 |
 |---|---|
-| `stela` | 대화를 시작합니다 |
-| `stela "질문"` | 질문 하나에 답하고 끝냅니다 |
-| `stela login` / `logout` / `status` | 로그인, 로그아웃, 상태 보기 |
-| `stela view` | 작업 중인 캔버스를 터미널 화면으로 엽니다 |
-| `stela canvas` | 내 캔버스 목록 (`*`는 작업 중인 캔버스) |
-| `stela canvas 177` | 작업할 캔버스를 정합니다 |
-| `stela share` | 작업 중인 캔버스를 함께 쓰는 사람을 봅니다 |
-| `stela share add 홍길동` | 찾아서 편집 권한으로 초대합니다 (보기 권한은 끝에 `view`) |
-| `stela share remove 홍길동` | 공유 명단에서 뺍니다 |
-| `stela model sonnet` | 에이전트 모델을 정합니다 (`opus`, `sonnet`, `haiku`, `default`) |
-| `stela tools` | 에이전트가 쓸 수 있는 도구 목록 |
+| `stella` | 대화를 시작합니다 |
+| `stella "질문"` | 질문 하나에 답하고 끝냅니다 |
+| `stella login` / `logout` / `status` | 로그인, 로그아웃, 상태 보기 |
+| `stella view` | 작업 중인 캔버스를 터미널 화면으로 엽니다 |
+| `stella canvas` | 내 캔버스 목록 (`*`는 작업 중인 캔버스) |
+| `stella canvas 177` | 작업할 캔버스를 정합니다 |
+| `stella share` | 작업 중인 캔버스를 함께 쓰는 사람을 봅니다 |
+| `stella share add 홍길동` | 찾아서 편집 권한으로 초대합니다 (보기 권한은 끝에 `view`) |
+| `stella share remove 홍길동` | 공유 명단에서 뺍니다 |
+| `stella model sonnet` | 에이전트 모델을 정합니다 (`opus`, `sonnet`, `haiku`, `default`) |
+| `stella tools` | 에이전트가 쓸 수 있는 도구 목록 |
 
 대화 안에서 `/`를 치면 쓸 수 있는 명령이 아래에 뜹니다. `/view`(캔버스 화면), `/canvas`, `/model`, `/new`(새 대화), `/status`, `/help`, `exit`를 씁니다.
 
@@ -56,7 +56,7 @@ stela           # 대화 시작
 
 ## 알아 둘 것
 
-- 한 번 로그인하면 14일 동안 유지됩니다. 기한이 지나면 `stela login`을 다시 실행합니다.
+- 한 번 로그인하면 14일 동안 유지됩니다. 기한이 지나면 `stella login`을 다시 실행합니다.
 - 사내 자료 폴더의 내용은 답변에만 쓰이고, 캔버스나 telescope 서버로 올라가지 않습니다.
 - 조회한 내용과 캔버스의 카드·메모는 에이전트 모델(Claude)로 전송됩니다.
 - 숫자가 중요한 분석은 `opus`나 `sonnet`을 권합니다.

@@ -1,0 +1,606 @@
+package canvas
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"net/http"
+	"strings"
+
+	"stella/internal/api"
+)
+
+// newUUID 는 UUID v4 를 만든다.
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+type event = map[string]any
+
+// 카드를 새로 만드는 이벤트. 좌표(x, y)를 함께 보낸다.
+var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true}
+
+type eventsResponse struct {
+	LastSeq           int64   `json:"lastSeq"`
+	FirstChangedLayer *string `json:"firstChangedLayer"`
+}
+
+// 409 K003 응답의 data: 지금 서버에 저장된 글.
+type textConflict struct {
+	TargetID string  `json:"targetId"`
+	Field    string  `json:"field"`
+	Text     *string `json:"text"`
+	Version  int     `json:"version"`
+}
+
+// postOnce 는 묶음을 한 번 보낸다. 응답을 받지 못했으면(연결 끊김, 시간 초과, 게이트웨이 오류)
+// 같은 requestId 로 한 번 더 보낸다. 서버는 같은 requestId 를 처음 응답으로 답하므로 두 번 반영되지 않는다.
+func (s *svc) postOnce(ctx context.Context, id string, events []event) (*eventsResponse, error) {
+	rid, err := newUUID()
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{"requestId": rid, "events": events}
+	out := &eventsResponse{}
+	err = s.c.Do(ctx, http.MethodPost, base+"/"+id+"/events", nil, body, out)
+	if err != nil && noAnswer(ctx, err) {
+		out = &eventsResponse{}
+		err = s.c.Do(ctx, http.MethodPost, base+"/"+id+"/events", nil, body, out)
+	}
+	return out, err
+}
+
+// noAnswer 는 서버가 요청을 반영했는지 알 수 없는 실패인지 본다.
+func noAnswer(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var ae *api.Error
+	if errors.As(err, &ae) {
+		return ae.Code == "" && (ae.Status == http.StatusBadGateway || ae.Status == http.StatusServiceUnavailable || ae.Status == http.StatusGatewayTimeout)
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+// rebase 는 충돌한 글을 고치는 이벤트의 baseVersion 을 서버의 현재 판으로 맞춘다. 맞춘 것이 있으면 true.
+func rebase(events []event, c textConflict) bool {
+	hit := false
+	for _, e := range events {
+		t, _ := e["type"].(string)
+		ok := false
+		switch {
+		case t == "edit_memo" && c.Field == "text", t == "set_card_memo" && c.Field == "memo":
+			ok = strings.EqualFold(str(e, "cardId"), c.TargetID)
+		case t == "set_link_memo" && c.Field == "memo":
+			ok = strings.EqualFold(str(e, "linkId"), c.TargetID)
+		}
+		if ok {
+			e["baseVersion"] = c.Version
+			hit = true
+		}
+	}
+	return hit
+}
+
+// post 는 이벤트 묶음을 보낸다. 글 버전 충돌(409 K003)이면 현재 판으로 맞춰 한 번만 다시 보낸다.
+// 다시 보냈으면 retried 가 true 다.
+func (s *svc) post(ctx context.Context, id string, events []event) (resp *eventsResponse, retried bool, err error) {
+	resp, err = s.postOnce(ctx, id, events)
+	if api.IsCode(err, "K003") {
+		var ae *api.Error
+		var c textConflict
+		if errors.As(err, &ae) && json.Unmarshal(ae.Data, &c) == nil && c.TargetID != "" && rebase(events, c) {
+			retried = true
+			resp, err = s.postOnce(ctx, id, events)
+		}
+	}
+	if err != nil {
+		return nil, retried, explain(err)
+	}
+	if !resp.nothing(events) {
+		s.applyOwn(id, events)
+	}
+	return resp, retried, nil
+}
+
+// nothing 은 서버가 묶음에서 아무것도 반영하지 않았는지 본다(대상이 이미 지워진 이벤트는 서버가 말없이 넘긴다).
+// 이동(move_card)은 응답에 흔적이 남지 않아 판단하지 못하므로, 이동이 섞인 묶음은 반영된 것으로 본다.
+func (r *eventsResponse) nothing(events []event) bool {
+	if r.FirstChangedLayer != nil {
+		return false
+	}
+	for _, e := range events {
+		if t, _ := e["type"].(string); t == "move_card" {
+			return false
+		}
+	}
+	return true
+}
+
+func result(id string, resp *eventsResponse, retried bool) map[string]any {
+	out := map[string]any{"canvas_id": id, "last_seq": resp.LastSeq}
+	if retried {
+		out["note"] = "그사이 다른 곳에서 같은 글이 고쳐져서, 서버의 최신 글을 기준으로 한 번 다시 보냈습니다."
+	}
+	return out
+}
+
+var errGone = errors.New("바뀐 것이 없습니다. 대상이 이미 지워졌을 수 있으니 open_canvas 로 지금 상태를 확인해 주세요")
+
+// 자동 배치 격자. 화면의 카드 크기를 서버가 알려 주지 않아 넉넉하게 잡는다.
+const (
+	gridX0, gridY0 = 40.0, 40.0
+	cellW, cellH   = 440.0, 340.0
+	gridCols       = 4
+)
+
+type point struct{ x, y float64 }
+
+// freeSpot 은 있는 카드와 겹치지 않는 첫 격자 칸을 돌려준다.
+func freeSpot(taken []point) point {
+	for i := 0; i < 100000; i++ {
+		p := point{gridX0 + float64(i%gridCols)*cellW, gridY0 + float64(i/gridCols)*cellH}
+		free := true
+		for _, t := range taken {
+			if math.Abs(t.x-p.x) < cellW && math.Abs(t.y-p.y) < cellH {
+				free = false
+				break
+			}
+		}
+		if free {
+			return p
+		}
+	}
+	return point{gridX0, gridY0}
+}
+
+// place 는 좌표가 빠진 카드 추가 이벤트에 빈자리를 채운다. 지금 캔버스를 읽어 있는 카드를 피한다.
+func (s *svc) place(ctx context.Context, id string, events []event) error {
+	need := false
+	for _, e := range events {
+		t, _ := e["type"].(string)
+		if addTypes[t] && (e["x"] == nil || e["y"] == nil) {
+			need = true
+		}
+	}
+	if !need {
+		return nil
+	}
+	d, err := s.get(ctx, id)
+	if err != nil {
+		return err
+	}
+	taken := make([]point, 0, len(d.Cards)+len(events))
+	for _, c := range d.Cards {
+		taken = append(taken, point{num(c, "x"), num(c, "y")})
+	}
+	for _, e := range events {
+		t, _ := e["type"].(string)
+		if !addTypes[t] {
+			continue
+		}
+		if e["x"] == nil || e["y"] == nil {
+			p := freeSpot(taken)
+			e["x"], e["y"] = p.x, p.y
+		}
+		x, _ := toFloat(e["x"])
+		y, _ := toFloat(e["y"])
+		taken = append(taken, point{x, y})
+	}
+	return nil
+}
+
+func toFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
+type posIn struct {
+	CanvasID flexID   `json:"canvas_id"`
+	X        *float64 `json:"x"`
+	Y        *float64 `json:"y"`
+}
+
+// addCard 는 카드 추가 이벤트 하나를 만들어 보내고 새 카드 번호와 자리를 돌려준다.
+func (s *svc) addCard(ctx context.Context, in posIn, e event, extra ...event) (any, error) {
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	cid, err := newUUID()
+	if err != nil {
+		return nil, err
+	}
+	e["cardId"] = cid
+	if in.X != nil && in.Y != nil {
+		e["x"], e["y"] = *in.X, *in.Y
+	}
+	events := []event{e}
+	for _, x := range extra {
+		x["cardId"] = cid
+		events = append(events, x)
+	}
+	if err := s.place(ctx, id, events); err != nil {
+		return nil, err
+	}
+	resp, retried, err := s.post(ctx, id, events)
+	if err != nil {
+		return nil, err
+	}
+	out := result(id, resp, retried)
+	out["card_id"], out["x"], out["y"] = cid, e["x"], e["y"]
+	return out, nil
+}
+
+func needUUID(name, v string) error {
+	if !uuidRe.MatchString(v) {
+		return fmt.Errorf("%s 는 open_canvas 결과에 나온 ID(UUID)여야 합니다: %q", name, v)
+	}
+	return nil
+}
+
+func (s *svc) addTable(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		TableID   string `json:"table_id"`
+		Rows      []int  `json:"rows"`
+		Cols      []int  `json:"cols"`
+		PeriodCol *int   `json:"period_col"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	if in.TableID == "" {
+		return nil, errors.New("table_id 를 넣어 주세요")
+	}
+	if len(in.Rows) == 0 || len(in.Cols) == 0 {
+		return nil, errors.New("카드에 담을 행(rows)과 열(cols)을 하나 이상씩 넣어 주세요")
+	}
+	for _, n := range append(append([]int{}, in.Rows...), in.Cols...) {
+		if n < 0 {
+			return nil, errors.New("rows 와 cols 에는 0 이상의 번호만 넣을 수 있습니다")
+		}
+	}
+	e := event{"type": "add_card", "tableId": in.TableID, "rows": in.Rows, "cols": in.Cols}
+	var extra []event
+	if in.PeriodCol != nil {
+		ok := false
+		for _, c := range in.Cols {
+			ok = ok || c == *in.PeriodCol
+		}
+		if !ok {
+			return nil, errors.New("period_col 은 cols 에 넣은 열 번호 가운데 하나여야 합니다")
+		}
+		extra = append(extra, event{"type": "select_period", "c": *in.PeriodCol})
+	}
+	return s.addCard(ctx, in.posIn, e, extra...)
+}
+
+func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		DocID flexID `json:"doc_id"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	if in.DocID == "" {
+		return nil, errors.New("doc_id 를 넣어 주세요")
+	}
+	return s.addCard(ctx, in.posIn, event{"type": "add_doc", "docId": string(in.DocID)})
+}
+
+func (s *svc) addDash(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		Panel string `json:"panel"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	if in.Panel == "" {
+		return nil, errors.New("panel 을 넣어 주세요")
+	}
+	return s.addCard(ctx, in.posIn, event{"type": "add_dash", "panel": in.Panel})
+}
+
+func checkMemo(text string) error {
+	if n := len([]rune(text)); n > maxMemoIn {
+		return fmt.Errorf("메모가 너무 깁니다(%d자). %d자 안으로 줄여 주세요", n, maxMemoIn)
+	}
+	return nil
+}
+
+func (s *svc) addMemo(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		Text string `json:"text"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		return nil, errors.New("메모에 적을 글(text)을 넣어 주세요")
+	}
+	if err := checkMemo(in.Text); err != nil {
+		return nil, err
+	}
+	return s.addCard(ctx, in.posIn, event{"type": "add_memo", "text": in.Text})
+}
+
+func (s *svc) addCompare(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		Sources []string `json:"source_card_ids"`
+		View    string   `json:"view"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	if len(in.Sources) == 0 {
+		return nil, errors.New("비교할 표 카드(source_card_ids)를 한 장 이상 넣어 주세요")
+	}
+	for _, x := range in.Sources {
+		if err := needUUID("source_card_ids", x); err != nil {
+			return nil, err
+		}
+	}
+	e := event{"type": "create_compare", "sources": in.Sources}
+	switch in.View {
+	case "", "compare":
+	case "chart":
+		e["view"] = "chart"
+	default:
+		return nil, errors.New("view 는 compare 또는 chart 여야 합니다")
+	}
+	return s.addCard(ctx, in.posIn, e)
+}
+
+func (s *svc) linkCards(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		CanvasID flexID `json:"canvas_id"`
+		Source   string `json:"source_card_id"`
+		Target   string `json:"target_card_id"`
+		Memo     string `json:"memo"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(needUUID("source_card_id", in.Source), needUUID("target_card_id", in.Target), checkMemo(in.Memo)); err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(in.Source, in.Target) {
+		return nil, errors.New("같은 카드끼리는 이을 수 없습니다")
+	}
+	lid, err := newUUID()
+	if err != nil {
+		return nil, err
+	}
+	events := []event{{"type": "add_link", "linkId": lid, "source": in.Source, "target": in.Target}}
+	if strings.TrimSpace(in.Memo) != "" {
+		// 새 연결의 메모 판은 0 이다. 다르면 K003 처리에서 맞춘다.
+		events = append(events, event{"type": "set_link_memo", "linkId": lid, "text": in.Memo, "baseVersion": 0})
+	}
+	resp, retried, err := s.post(ctx, id, events)
+	if err != nil {
+		return nil, err
+	}
+	if resp.nothing(events) {
+		return nil, errors.New("카드를 잇지 못했습니다. 두 카드 가운데 이 캔버스에 없는 것이 있습니다. open_canvas 로 card_id 를 다시 확인해 주세요")
+	}
+	out := result(id, resp, retried)
+	out["link_id"] = lid
+	return out, nil
+}
+
+// simple 은 대상 ID 하나만 받는 이벤트를 보낸다.
+func (s *svc) simple(ctx context.Context, canvas flexID, e event, idField, idValue string) (any, error) {
+	id, err := s.canvasID(canvas)
+	if err != nil {
+		return nil, err
+	}
+	if err := needUUID(idField, idValue); err != nil {
+		return nil, err
+	}
+	events := []event{e}
+	resp, retried, err := s.post(ctx, id, events)
+	if err != nil {
+		return nil, err
+	}
+	if resp.nothing(events) {
+		return nil, errGone
+	}
+	return result(id, resp, retried), nil
+}
+
+func (s *svc) unlink(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		CanvasID flexID `json:"canvas_id"`
+		LinkID   string `json:"link_id"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	return s.simple(ctx, in.CanvasID, event{"type": "remove_link", "linkId": in.LinkID}, "link_id", in.LinkID)
+}
+
+func (s *svc) removeCard(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		CanvasID flexID `json:"canvas_id"`
+		CardID   string `json:"card_id"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	return s.simple(ctx, in.CanvasID, event{"type": "remove_card", "cardId": in.CardID}, "card_id", in.CardID)
+}
+
+func (s *svc) moveCard(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		CardID string `json:"card_id"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	if in.X == nil || in.Y == nil {
+		return nil, errors.New("옮길 좌표 x 와 y 를 모두 넣어 주세요")
+	}
+	// 없는 카드를 옮기면 서버가 말없이 넘기므로 먼저 카드가 있는지 본다.
+	if id, err := s.canvasID(in.CanvasID); err == nil && uuidRe.MatchString(in.CardID) {
+		d, err := s.get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, c := range d.Cards {
+			found = found || strings.EqualFold(str(c, "id"), in.CardID)
+		}
+		if !found {
+			return nil, errors.New("그 card_id 의 카드가 이 캔버스에 없습니다. open_canvas 로 다시 확인해 주세요")
+		}
+	}
+	out, err := s.simple(ctx, in.CanvasID, event{"type": "move_card", "cardId": in.CardID, "x": *in.X, "y": *in.Y}, "card_id", in.CardID)
+	if err != nil {
+		return nil, err
+	}
+	m := out.(map[string]any)
+	m["card_id"], m["x"], m["y"] = in.CardID, *in.X, *in.Y
+	return m, nil
+}
+
+func (s *svc) updateMemo(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		CanvasID flexID `json:"canvas_id"`
+		TargetID string `json:"target_id"`
+		Text     string `json:"text"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(needUUID("target_id", in.TargetID), checkMemo(in.Text)); err != nil {
+		return nil, err
+	}
+	d, err := s.get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var e event
+	kind := ""
+	for _, c := range d.Cards {
+		if !strings.EqualFold(str(c, "id"), in.TargetID) {
+			continue
+		}
+		if str(c, "kind") == "memo" {
+			if strings.TrimSpace(in.Text) == "" {
+				return nil, errors.New("메모 카드의 글은 비울 수 없습니다. 메모를 없애려면 remove_card 를 써 주세요")
+			}
+			kind = "메모 카드 본문"
+			e = event{"type": "edit_memo", "cardId": in.TargetID, "text": in.Text, "baseVersion": int(num(c, "textVersion"))}
+		} else {
+			kind = "카드 메모"
+			e = event{"type": "set_card_memo", "cardId": in.TargetID, "text": in.Text, "baseVersion": int(num(c, "memoVersion"))}
+		}
+	}
+	for _, l := range d.Links {
+		if e == nil && strings.EqualFold(l.ID, in.TargetID) {
+			kind = "선 메모"
+			e = event{"type": "set_link_memo", "linkId": in.TargetID, "text": in.Text, "baseVersion": l.MemoVersion}
+		}
+	}
+	if e == nil {
+		return nil, errors.New("그 ID 의 카드나 연결이 이 캔버스에 없습니다. open_canvas 로 다시 확인해 주세요")
+	}
+	resp, retried, err := s.post(ctx, id, []event{e})
+	if err != nil {
+		return nil, err
+	}
+	if resp.nothing([]event{e}) {
+		return nil, errGone
+	}
+	out := result(id, resp, retried)
+	out["target_id"], out["updated"] = in.TargetID, kind
+	return out, nil
+}
+
+func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		CanvasID flexID  `json:"canvas_id"`
+		Events   []event `json:"events"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	if len(in.Events) == 0 || len(in.Events) > maxEvents {
+		return nil, fmt.Errorf("이벤트는 1건 이상 %d건 이하로 넣어 주세요", maxEvents)
+	}
+	var made []map[string]any
+	for i, e := range in.Events {
+		t, _ := e["type"].(string)
+		if e == nil || t == "" {
+			return nil, fmt.Errorf("%d번째 이벤트에 type 이 없습니다", i+1)
+		}
+		field := ""
+		if addTypes[t] {
+			field = "cardId"
+		} else if t == "add_link" {
+			field = "linkId"
+		}
+		if field != "" && e[field] == nil {
+			u, err := newUUID()
+			if err != nil {
+				return nil, err
+			}
+			e[field] = u
+			made = append(made, map[string]any{"index": i, "type": t, field: u})
+		}
+	}
+	if err := s.place(ctx, id, in.Events); err != nil {
+		return nil, err
+	}
+	resp, retried, err := s.post(ctx, id, in.Events)
+	if err != nil {
+		return nil, err
+	}
+	out := result(id, resp, retried)
+	out["sent"] = len(in.Events)
+	if resp.nothing(in.Events) {
+		out["applied"] = false
+		out["note"] = "서버가 아무것도 바꾸지 않았습니다. 대상 카드나 연결이 이미 지워졌을 수 있습니다. open_canvas 로 지금 상태를 확인해 주세요."
+	}
+	if len(made) > 0 {
+		out["generated_ids"] = made
+	}
+	return out, nil
+}

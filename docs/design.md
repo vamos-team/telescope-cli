@@ -1,4 +1,4 @@
-# stela 설계 (한 쪽)
+# stella 설계 (한 쪽)
 
 ## 목적
 
@@ -11,7 +11,7 @@
 ## 구조
 
 ```
-사용자 ── stela 대화 화면 ── Claude Code(에이전트) ── stela 도구 묶음 ── telescope 공개 API
+사용자 ── stella 대화 화면 ── Claude Code(에이전트) ── stella 도구 묶음 ── telescope 공개 API
                                         └─ 사내 자료 폴더(읽기만)          └─ telescope 캔버스(브라우저)
 ```
 
@@ -21,7 +21,7 @@
 - **도구 묶음** (`internal/mcp`, `internal/tool`): 에이전트가 부르는 도구를 표준 입출력 MCP 서버로 내줍니다.
 - **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다.
 - **사내 자료** (`internal/local`): 지정한 폴더 안의 파일만 읽습니다.
-- **설정과 비밀 값** (`internal/config`, `internal/keychain`): 설정은 `~/.config/stela/config.json`, 토큰은 키체인에 둡니다.
+- **설정과 비밀 값** (`internal/config`, `internal/keychain`): 설정은 `~/.config/stella/config.json`, 토큰은 키체인에 둡니다.
 
 ## 도구
 
@@ -33,7 +33,7 @@
 
 ## 작업 중인 캔버스
 
-stela는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 캔버스에 올리고, 새 캔버스는 사용자가 분명히 말했을 때만 만듭니다. `stela canvas`, `/canvas`로 바꿉니다.
+stella는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 캔버스에 올리고, 새 캔버스는 사용자가 분명히 말했을 때만 만듭니다. `stella canvas`, `/canvas`로 바꿉니다.
 
 ## 하지 않는 것
 
@@ -54,6 +54,7 @@ stela는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 - 조회한 내용과 캔버스의 카드·메모는 에이전트 모델(Claude)로 전송됩니다.
 - 캔버스 조작은 로그인한 사용자의 권한으로 기록됩니다.
+- 이 도구의 예전 이름은 stela입니다. telescope는 캔버스 변경의 출처를 `stela`라는 값으로 기록하므로(#561), 이름을 바꾼 뒤에도 `X-Client-Source: stela`를 그대로 보냅니다. 예전 이름의 설정 폴더와 키체인 값은 처음 켤 때 새 이름으로 옮깁니다.
 - 캔버스 공유는 소유자만 바꿀 수 있고, 초대는 수락 없이 바로 반영됩니다. 사람을 찾으면 이름, 부서, 직무가 에이전트 모델로 전송됩니다(사번은 보내지 않습니다).
 - 숫자를 "조·억"으로 옮겨 말할 때 가벼운 모델은 틀릴 수 있습니다. 도구가 읽기 좋은 표기를 함께 주는 보완은 나중에 합니다.
 - Claude Code가 없을 때 모델 API를 직접 부르는 방식은 아직 없습니다.
