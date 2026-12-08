@@ -28,6 +28,7 @@ const (
 	defChars, maxChars       = 6000, 20000
 	defValues, maxValues     = 200, 1000
 	maxMissing               = 50
+	defPassages, maxPassages = 8, 30 // 문서 내용 검색이 돌려주는 대목 수
 	maxSummary, maxCellChars = 2000, 300
 )
 
@@ -141,9 +142,25 @@ func Tools(c *api.Client) []tool.Tool {
 			Run: s.getDocumentUnit,
 		},
 		{
+			Name: "search_documents",
+			Description: "telescope에 적재된 모든 문서(공시 원문, IR 자료, 잠정실적)에서 질문과 뜻이 가까운 대목을 찾습니다. 낱말이 달라도 뜻이 가까우면 찾으므로, 어떤 내용이 어느 문서 어디에 있는지 모를 때 가장 먼저 씁니다. " +
+				"q 에는 찾는 내용을 평소 말이나 핵심 낱말로 넣습니다. company 로 한 회사의 문서만 볼 수 있습니다. " +
+				"결과는 대목마다 문서 번호(documentId), 회사, 문서 종류, 분기(period), 단위 번호(unitId), 쪽이나 절, 그 대목의 글(text), 딸린 표 번호(tableIds)입니다. " +
+				"이어서 할 일: 대목의 앞뒤를 읽으려면 documentId 와 unitId 로 get_document_unit 을 부릅니다. tableIds 의 번호 가운데 \"#\"이 있는 것은 get_document_table 로, 없는 것은 get_filing_table 로 표를 읽습니다. " +
+				"같은 회사, 같은 분기의 숫자는 search_filing_tables 나 get_dashboard 로 확인하고, 계산과 비교에는 그쪽 숫자를 씁니다. " +
+				"주의: 결과는 가장 가까운 대목일 뿐이어서 관련이 없는 대목이 섞일 수 있고, 점수(score)만으로는 맞는지 가릴 수 없습니다. 글을 읽고 판단합니다. 질문에 적은 연도나 분기로 걸러 주지 않으므로 period 를 확인합니다. " +
+				"여기에 나오지 않았다고 자료에 없다고 말하지 않습니다. 그 분기의 문서를 list_documents 로 찾아 find_in_document 로 한 번 더 확인합니다.",
+			Schema: tool.Object(map[string]any{
+				"q":       tool.Prop("string", "찾는 내용입니다(200자까지). 예: \"해킹 사고 대응에 쓴 비용\", \"무선 가입자 순증과 해지율\""),
+				"company": tool.Prop("string", "이 회사의 문서만 찾습니다. SKT, KT, LGU+, SK브로드밴드 가운데 하나를 넣습니다. 비우면 모든 회사입니다."),
+				"limit":   tool.Prop("integer", fmt.Sprintf("돌려받을 대목의 수입니다. 기본 %d, 최대 %d입니다.", defPassages, maxPassages)),
+			}, "q"),
+			Run: s.searchDocuments,
+		},
+		{
 			Name: "find_in_document",
-			Description: "문서 하나의 본문 전체에서 낱말이 나오는 곳을 찾습니다. IR 자료는 목차가 \"1쪽, 2쪽\"뿐이라 어느 쪽에 무엇이 있는지 알 수 없으므로, 읽을 쪽을 고르기 전에 이 도구로 먼저 찾습니다. " +
-				"문서에 그 내용이 없다고 말하기 전에도 이 도구로 확인합니다. 뜻이 비슷한 말은 찾지 못하므로 같은 뜻의 낱말을 여러 개 넣습니다(예: \"해킹, 침해, 유심, 보상, 과징금\"). " +
+			Description: "문서 하나의 본문 전체에서 낱말이 그대로 나오는 곳을 빠짐없이 찾습니다. 어느 문서인지 이미 알 때, 그리고 search_documents 로 찾지 못한 내용이 그 문서에 정말 없는지 확인할 때 씁니다. " +
+				"IR 자료는 목차가 \"1쪽, 2쪽\"뿐이라 어느 쪽에 무엇이 있는지 알 수 없으므로, 읽을 쪽을 고르기 전에 이 도구로 찾습니다. 뜻이 비슷한 말은 찾지 못하므로 같은 뜻의 낱말을 여러 개 넣습니다(예: \"해킹, 침해, 유심, 보상, 과징금\"). " +
 				"documentId 는 list_documents 결과의 documentId 입니다. 여러 문서를 한 번에 찾지는 못하므로 문서마다 부릅니다. " +
 				"결과는 낱말이 나온 단위마다 번호(unitId), 쪽 번호나 절 제목, 맞은 줄(lines), 그 단위의 표 번호(tableIds, 표가 많으면 수만 tableCount 로)입니다. 맞은 줄은 일부이므로 내용은 get_document_unit 으로 그 단위를 읽어 확인합니다.",
 			Schema: tool.Object(map[string]any{
@@ -153,15 +170,22 @@ func Tools(c *api.Client) []tool.Tool {
 			Run: s.findInDocument,
 		},
 		{
+			Name: "list_metric_keys",
+			Description: "get_dashboard 의 metrics 에 넣을 수 있는 지표 이름 목록을 telescope에서 받습니다. 지표마다 이름(id), 뜻(name), 종류(kind), 분기 값이 있는지(quarterly), 별도 기준 값이 있는 회사(separateFor)를 돌려줍니다. " +
+				"kind 가 none 인 지표는 값이 오지 않습니다. 지표 이름을 짐작하지 말고, 모르면 먼저 이 도구로 확인합니다.",
+			Schema: tool.Object(map[string]any{}),
+			Run:    s.listMetricKeys,
+		},
+		{
 			Name: "get_dashboard",
 			Description: "회사의 주요 재무 지표 값을 기간별로 받습니다. 값마다 근거가 된 공시 표의 번호(tableId)가 붙어 있습니다. " +
 				"companies 와 metrics 는 쉼표로 구분한 목록이고, from 과 to 는 기간의 범위입니다(연간은 \"2025\", 분기는 \"2025Q1\" 모양). 연간 범위는 그해의 분기와 연간 값을 모두 포함합니다. " +
-				"metrics 에는 지표 이름을 넣습니다: rev(매출), op(영업이익), ni(당기순이익), fee(지급수수료), dep(감가상각비), pay(종업원급여), finI(금융수익), finC(금융비용), tax(법인세비용), A(자산총계), L(부채총계), E(자본총계), cash(현금및현금성자산), curA(유동자산), curL(유동부채), ppe(유형자산), intg(무형자산), cfo·cfi·cff(영업·투자·재무활동 현금흐름), ppeDep(유형자산 감가상각비), capex(유형자산 취득), asset(유형·무형자산 계정별 장부금액). 분기 값은 rev 와 op 에만 있습니다. " +
-				"companies 를 비우면 telescope에 적재된 회사 전체를 돌려주므로, 회사 표기를 모를 때는 metrics 와 기간만 좁혀서 먼저 불러 결과의 company 값을 확인합니다. 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
+				"metrics 에는 지표 이름을 넣습니다. 자주 쓰는 것은 rev(매출), op(영업이익), ni(당기순이익), A(자산총계), L(부채총계), E(자본총계), cfo(영업활동 현금흐름), capex(유형자산 취득)이고, 전체 목록과 분기 값이 있는지는 list_metric_keys 로 확인합니다. " +
+				"companies 를 비우면 SKT, KT, LGU+ 세 회사만 돌려줍니다(SK브로드밴드는 이름을 넣어야 나옵니다). 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
 				"결과는 값 목록(지표 metric, 회사, 연결·별도 구분 basis(consolidated 는 연결, separate 는 별도), 기간, 값, 단위, tableId)과 값이 없는 칸의 사유(missing)입니다. " +
 				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다.",
 			Schema: tool.Object(map[string]any{
-				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 적재된 회사 전체입니다."),
+				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 SKT, KT, LGU+ 입니다."),
 				"metrics":   tool.Prop("string", "지표 이름 목록입니다. 쉼표로 구분합니다(예: \"rev,op\"). 비우면 전체입니다."),
 				"from":      tool.Prop("string", "시작 기간입니다. \"2024\" 또는 \"2024Q1\" 모양입니다."),
 				"to":        tool.Prop("string", "끝 기간입니다. \"2025\" 또는 \"2025Q4\" 모양입니다."),
@@ -971,6 +995,209 @@ func (s *svc) findInDocument(ctx context.Context, args json.RawMessage) (any, er
 		out["note"] = "이 문서의 본문에는 그 낱말이 나오지 않습니다. 표 안의 글자는 찾지 않았으니, 다른 낱말로 다시 찾거나 관련 쪽의 표를 읽어 확인해 주세요."
 	}
 	return out, nil
+}
+
+// ---- 문서 내용 검색 ----
+
+// passage 는 GET /api/v1/documents/search 의 조각 하나다(research 의 DocumentSearchResponse.Hit).
+type passage struct {
+	DocumentID    int64    `json:"documentId"`
+	DocumentKey   string   `json:"documentKey"`
+	Company       string   `json:"company"`
+	DocType       string   `json:"docType"`
+	Period        string   `json:"period"`
+	PublishedDate string   `json:"publishedDate"`
+	UnitID        string   `json:"unitId"`
+	Page          *int     `json:"page"`
+	Section       string   `json:"section"`
+	TableIDs      []string `json:"tableIds"`
+	Text          string   `json:"text"`
+	Score         float64  `json:"score"`
+}
+
+// searchCompany 는 회사 이름을 검색이 알아듣는 값으로 바꾼다.
+// 검색 결과에는 SK브로드밴드가 "SKB"로 적히는데, 그 값을 회사 필터에 넣으면 오류 없이 빈 결과가 온다(서버에서 확인).
+func searchCompany(name string) string {
+	name = strings.TrimSpace(name)
+	if strings.EqualFold(name, "SKB") {
+		return "SK브로드밴드"
+	}
+	return name
+}
+
+func (s *svc) passages(ctx context.Context, q, company string, n int) (hits []passage, asOf string, missing int, err error) {
+	v := url.Values{"q": {q}, "limit": {strconv.Itoa(n)}}
+	if company != "" {
+		v.Set("corpCode", company)
+	}
+	var r struct {
+		AsOfDate string    `json:"asOfDate"`
+		Hits     []passage `json:"hits"`
+		Missing  int       `json:"missingDocuments"`
+	}
+	err = s.get(ctx, "/api/v1/documents/search", v, &r)
+	return r.Hits, r.AsOfDate, r.Missing, err
+}
+
+func (s *svc) searchDocuments(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		Q       string  `json:"q"`
+		Company string  `json:"company"`
+		Limit   flexInt `json:"limit"`
+	}
+	if err := parse(args, &in); err != nil {
+		return nil, err
+	}
+	q := strings.TrimSpace(in.Q)
+	if err := need("q", q); err != nil {
+		return nil, err
+	}
+	if len([]rune(q)) > 200-len([]rune(vlmMark))-1 {
+		return nil, errors.New("q 가 너무 깁니다. 찾는 내용을 짧게 적어 주세요")
+	}
+	limit := in.Limit.or(defPassages, maxPassages)
+	company := searchCompany(in.Company)
+	// 같은 문장이 분기마다 되풀이되어 윗자리를 채우므로 넉넉히 받아 겹치는 것을 줄인다. 서버 상한은 50개다.
+	fetch := limit * 3
+	if fetch > 50 {
+		fetch = 50
+	}
+
+	// 두 번 찾는다. 그림을 모델이 읽은 쪽은 줄마다 판독 표시가 붙은 채로 검색 저장소에 들어 있어서,
+	// 평소 질문으로는 잘 나오지 않고 질문 앞에 같은 표시를 붙여야 나온다(서버에서 확인).
+	// telescope 가 표시를 빼고 다시 적재하면 두 번째 검색은 없애도 된다.
+	type res struct {
+		hits    []passage
+		asOf    string
+		missing int
+		err     error
+	}
+	read := make(chan res, 1)
+	go func() {
+		h, a, m, err := s.passages(ctx, vlmMark+" "+q, company, fetch)
+		read <- res{h, a, m, err}
+	}()
+	plainHits, asOf, missing, err := s.passages(ctx, q, company, fetch)
+	vr := <-read
+	if err != nil {
+		return nil, err
+	}
+
+	seen := map[string]int{} // 글 → out 의 자리
+	var out []map[string]any
+	add := func(p passage, byModel bool) {
+		text, marked := plain(p.Text)
+		text = strings.TrimSpace(text)
+		key := strings.Join(strings.Fields(text), "")
+		if i, ok := seen[key]; ok {
+			// 같은 글이 다른 문서에도 있다. 더 최근 것을 남기고 몇 군데 더 있는지만 센다.
+			if p.PublishedDate > str(out[i], "publishedDate") {
+				n := out[i]["alsoIn"]
+				out[i] = passageView(p, text, marked || byModel)
+				out[i]["alsoIn"] = n
+			}
+			cnt, _ := out[i]["alsoIn"].(int)
+			out[i]["alsoIn"] = cnt + 1
+			return
+		}
+		seen[key] = len(out)
+		out = append(out, passageView(p, text, marked || byModel))
+	}
+	// 두 결과의 점수는 서로 견줄 수 없으므로 번갈아 싣는다. 표시를 붙여 찾은 쪽에서는 판독 조각만 쓴다.
+	var readHits []passage
+	if vr.err == nil {
+		for _, p := range vr.hits {
+			if strings.Contains(p.Text, vlmMark) {
+				readHits = append(readHits, p)
+			}
+		}
+	}
+	for i := 0; i < len(plainHits) || i < len(readHits); i++ {
+		if i < len(plainHits) {
+			add(plainHits[i], false)
+		}
+		if i < len(readHits) {
+			add(readHits[i], true)
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	result := map[string]any{"passages": out, "asOfDate": asOf}
+	if out == nil {
+		result["passages"] = []any{}
+	}
+	var notes []string
+	if missing > 0 {
+		result["missingDocuments"] = missing
+		notes = append(notes, fmt.Sprintf("문서 %d건은 아직 검색할 수 없는 상태입니다. 그 안에 찾는 내용이 있을 수 있습니다.", missing))
+	}
+	switch {
+	case len(out) == 0 && company != "":
+		notes = append(notes, "맞는 대목이 없습니다. company 는 SKT, KT, LGU+, SK브로드밴드 가운데 하나여야 하고, 다른 값이면 오류 없이 빈 결과가 옵니다.")
+	case len(out) == 0:
+		notes = append(notes, "맞는 대목이 없습니다.")
+	default:
+		notes = append(notes, "가까운 대목 순이 아니라 두 가지 방법으로 찾은 것을 번갈아 실었습니다. 관련이 없는 대목이 섞일 수 있으니 글과 period 를 보고 판단해 주세요.")
+	}
+	if vr.err != nil {
+		notes = append(notes, "그림을 읽은 쪽(일부 IR 자료)은 이번에 찾지 못했습니다. 그런 자료는 find_in_document 로 확인해 주세요.")
+	}
+	result["note"] = strings.Join(notes, " ")
+	return result, nil
+}
+
+func str(m map[string]any, k string) string {
+	v, _ := m[k].(string)
+	return v
+}
+
+// passageView 는 조각 하나를 에이전트가 이어서 쓰기 좋은 모양으로 바꾼다.
+func passageView(p passage, text string, byModel bool) map[string]any {
+	unit := p.UnitID
+	// 검색은 단위 번호를 "문서키#p3" 모양으로 주는데 본문을 여는 경로는 "p3" 만 받는다(서버에서 확인).
+	if i := strings.LastIndex(unit, "#"); i >= 0 {
+		unit = unit[i+1:]
+	}
+	v := map[string]any{"documentId": p.DocumentID, "company": p.Company, "docType": p.DocType, "unitId": unit,
+		"text": clip(text, 600), "score": p.Score}
+	putStr(v, "period", p.Period)
+	putStr(v, "publishedDate", p.PublishedDate)
+	putStr(v, "section", clip(p.Section, 80))
+	if p.Page != nil {
+		v["page"] = *p.Page
+	}
+	if len(p.TableIDs) > 0 {
+		v["tableIds"] = p.TableIDs
+	}
+	if byModel {
+		v["reading"] = "그림을 모델이 읽은 글입니다. 숫자는 원문과 맞춰 볼 필요가 있습니다."
+	}
+	return v
+}
+
+// ---- 지표 이름 목록 ----
+
+func (s *svc) listMetricKeys(ctx context.Context, _ json.RawMessage) (any, error) {
+	var keys []struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		Kind        string   `json:"kind"`
+		Quarterly   bool     `json:"quarterly"`
+		SeparateFor []string `json:"separateFor"`
+	}
+	if err := s.get(ctx, "/api/v1/financials/metrics/keys", nil, &keys); err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		m := map[string]any{"id": k.ID, "name": k.Name, "kind": k.Kind, "quarterly": k.Quarterly}
+		if len(k.SeparateFor) > 0 {
+			m["separateFor"] = k.SeparateFor
+		}
+		out = append(out, m)
+	}
+	return map[string]any{"metrics": out, "note": "kind 가 none 인 지표는 값이 오지 않습니다."}, nil
 }
 
 // ---- 주요 지표 ----

@@ -27,7 +27,7 @@
 
 | 묶음 | 도구 |
 |---|---|
-| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `find_in_document`, `get_dashboard` |
+| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard` |
 | 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
@@ -46,8 +46,8 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 | 필요한 것 | 상태 |
 |---|---|
-| 문서 내용 검색 (`GET /api/v1/documents/search`) | telescope 이슈 #539. 반영되면 도구를 더합니다. 그때까지는 `find_in_document`가 문서 하나의 본문을 받아 낱말로 찾습니다 |
-| 계정별·분기별 수치와 계정 키 목록 | telescope 이슈 #540 |
+| 문서 내용 검색 (`GET /api/v1/documents/search`) | 반영됨. `search_documents`가 씁니다. 그림을 모델이 읽은 쪽(일부 IR 자료)은 판독 표시가 붙은 채 검색 저장소에 들어 있어 평소 질문으로는 잘 나오지 않습니다. 그래서 질문 앞에 같은 표시를 붙여 한 번 더 찾아 합칩니다. telescope가 표시를 빼고 다시 적재하면 이 두 번째 검색을 없앱니다 |
+| 계정별·분기별 수치와 계정 키 목록 | 지표 이름 목록은 반영됨(`list_metric_keys`). 주석 표는 아직 낱말로 찾지 못하고 주석 번호로만 엽니다 |
 | 오래 유지되는 로그인 (리프레시 토큰) | 반영됨. 한 번 로그인하면 14일 동안 유지됩니다 |
 
 ## 알아 둘 것

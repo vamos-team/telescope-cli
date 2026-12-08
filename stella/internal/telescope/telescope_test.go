@@ -95,7 +95,7 @@ func call(t *testing.T, tools []tool.Tool, name, args string) (map[string]any, e
 func TestToolsShape(t *testing.T) {
 	_, tools := newFake(t)
 	want := []string{"search_filing_tables", "get_filing_table", "list_filing_tables", "get_document_table",
-		"list_documents", "get_document", "list_document_units", "get_document_unit", "find_in_document", "get_dashboard"}
+		"list_documents", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_metric_keys", "get_dashboard"}
 	if len(tools) != len(want) {
 		t.Fatalf("도구 수 = %d", len(tools))
 	}
@@ -505,5 +505,107 @@ func TestUnitTextDropsRepeatedReadingMark(t *testing.T) {
 	res, _ = call(t, tools, "get_document_unit", `{"documentId":7,"unitId":"s1"}`)
 	if res["text"] != "공시 본문" || res["reading"] != nil {
 		t.Errorf("표시가 없는 본문 = %v", res)
+	}
+}
+
+func TestSearchDocuments(t *testing.T) {
+	f, tools := newFake(t)
+	mark := "[VLM 판독, 확인 필요]"
+	f.routes["/api/v1/documents/search"] = func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("corpCode") != "SK브로드밴드" {
+			t.Errorf("corpCode = %q", q.Get("corpCode"))
+		}
+		if q.Get("limit") != "6" {
+			t.Errorf("limit = %q", q.Get("limit"))
+		}
+		if strings.HasPrefix(q.Get("q"), mark) {
+			ok(w, map[string]any{"asOfDate": "2026-01-02", "missingDocuments": 0, "hits": []map[string]any{
+				{"documentId": 9, "company": "가나통신", "docType": "IR", "period": "2025Q2", "unitId": "ir:x#p10", "page": 10,
+					"tableIds": []string{"ir:x#vp10-1"}, "text": mark + " 사고 재무 영향\n" + mark + " 보상 100억 원", "score": 0.9},
+				{"documentId": 3, "company": "가나통신", "docType": "사업보고서", "unitId": "dart:y#s2", "text": "표시 없는 글", "score": 0.8},
+			}})
+			return
+		}
+		ok(w, map[string]any{"asOfDate": "2026-01-02", "missingDocuments": 2, "hits": []map[string]any{
+			{"documentId": 3, "company": "가나통신", "docType": "분기보고서", "period": "2025Q1", "publishedDate": "2025-05-01", "unitId": "dart:a#s20", "section": "위험", "text": "정보 보호에  힘씁니다", "score": 0.5},
+			{"documentId": 4, "company": "가나통신", "docType": "반기보고서", "period": "2025Q2", "publishedDate": "2025-08-01", "unitId": "dart:b#s20", "text": "정보 보호에 힘씁니다", "score": 0.5},
+			{"documentId": 5, "company": "가나통신", "docType": "사업보고서", "unitId": "dart:c#s7", "text": "다른 글", "score": 0.4},
+		}})
+	}
+	res, err := call(t, tools, "search_documents", `{"q":"사고 비용","company":"skb","limit":2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	var out struct {
+		Passages []struct {
+			DocumentID int64    `json:"documentId"`
+			UnitID     string   `json:"unitId"`
+			Text       string   `json:"text"`
+			Reading    string   `json:"reading"`
+			AlsoIn     int      `json:"alsoIn"`
+			TableIDs   []string `json:"tableIds"`
+		} `json:"passages"`
+		Missing int    `json:"missingDocuments"`
+		Note    string `json:"note"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Passages) != 2 {
+		t.Fatalf("대목 수 = %d: %s", len(out.Passages), b)
+	}
+	// 같은 글은 최근 문서 하나로 줄이고, 그림을 읽은 쪽이 바로 뒤에 실린다.
+	p0, p1 := out.Passages[0], out.Passages[1]
+	if p0.DocumentID != 4 || p0.UnitID != "s20" || p0.AlsoIn != 1 {
+		t.Errorf("첫 대목 = %+v", p0)
+	}
+	if p1.DocumentID != 9 || p1.UnitID != "p10" || p1.Reading == "" || strings.Contains(p1.Text, mark) || len(p1.TableIDs) != 1 {
+		t.Errorf("둘째 대목 = %+v", p1)
+	}
+	if out.Missing != 2 || !strings.Contains(out.Note, "2건") {
+		t.Errorf("빠진 문서 안내 = %d %q", out.Missing, out.Note)
+	}
+	if len(f.paths) != 2 {
+		t.Errorf("요청 수 = %d", len(f.paths))
+	}
+	if _, err := call(t, tools, "search_documents", `{"q":" "}`); err == nil {
+		t.Error("빈 질문을 받음")
+	}
+}
+
+func TestSearchDocumentsWhenReadingSearchFails(t *testing.T) {
+	f, tools := newFake(t)
+	f.routes["/api/v1/documents/search"] = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Query().Get("q"), "[VLM") {
+			fail(w, 500, "C999", "오류", nil)
+			return
+		}
+		ok(w, map[string]any{"asOfDate": "2026-01-02", "hits": []map[string]any{{"documentId": 3, "company": "가나통신", "docType": "IR", "unitId": "ir:x#p2", "text": "글"}}})
+	}
+	res, err := call(t, tools, "search_documents", `{"q":"배당"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	if !strings.Contains(string(b), "find_in_document") || !strings.Contains(string(b), `"unitId":"p2"`) {
+		t.Errorf("결과 = %s", b)
+	}
+}
+
+func TestListMetricKeys(t *testing.T) {
+	f, tools := newFake(t)
+	f.data("/api/v1/financials/metrics/keys", []map[string]any{
+		{"id": "rev", "name": "매출", "kind": "flow", "quarterly": true, "separateFor": []string{"가나통신"}},
+		{"id": "mob", "name": "무선 가입자", "kind": "none", "quarterly": false},
+	})
+	res, err := call(t, tools, "list_metric_keys", ``)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	if !strings.Contains(string(b), `"id":"rev"`) || !strings.Contains(string(b), `"kind":"none"`) {
+		t.Errorf("결과 = %s", b)
 	}
 }
