@@ -57,16 +57,16 @@ func fitWidth(s string, w int) string {
 func (s *Session) home(st style, h Home, w int) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
-	logo := []string{"✦ ╭─╮╶┬╴╭─╴╷  ╭─╮", "  ╰─╮ │ ├╴ │  ├─┤", "  ╰─╯ ╵ ╰─╴╰─╴╵ ╵"}
+	logo := []string{"", "✦ ╭─╮╶┬╴╭─╴╷  ╭─╮", "  ╰─╮ │ ├╴ │  ├─┤", "  ╰─╯ ╵ ╰─╴╰─╴╵ ╵", ""}
 	y := func(t string) string { return s.paint(star, t) }
 	d := func(t string) string { return st.dim + t + st.reset }
-	mascot := []string{
-		"   " + y("╭──▴──╮") + " " + d("·"),
-		"   " + y("│") + " •‿• " + y("│") + "   " + d("telescope-cli "+s.Version),
-		" " + d("˙") + "  " + y("╰───╯"), // 아래를 한 칸씩 좁혀 위가 뾰족한 오각형으로 보이게 한다
-	}
-	for i := range logo {
-		line("  %s%s%s%s %s", st.bold, st.accent, logo[i], st.reset, mascot[i])
+	// 별은 점자 문자로 그린다(한 칸에 점 8개). 가로 10칸, 세로 5줄이고, 눈과 입 사이는 점 두 줄을 띄웠다.
+	body := []string{"⠀⠀⠀⢀⠤⠤⡀⠀⠀⠀", "⢀⡠⠔⠁⠀⠀⠈⠢⢄⡀", "⠈⡆⠀⠘⠀⠀⠃⠀⢰⠁", "⠀⠸⡀⠀⠑⠊⠀⢀⠇⠀", "⠀⠀⠧⠒⠒⠒⠒⠼⠀⠀"}
+	side := []string{" " + d("·"), "", "   " + d("telescope-cli "+s.Version), "", ""}
+	lead := []string{"  ", "  ", "  ", "  ", d("˙") + " "}
+	for i := range body {
+		pad := strings.Repeat(" ", 19-width(logo[i])) // 로고가 없는 줄도 같은 자리에서 별이 시작하게 한다
+		line("  %s%s%s%s%s   %s%s%s", st.bold, st.accent, logo[i], st.reset, pad, lead[i], y(body[i]), side[i])
 	}
 	line("")
 	status := "· telescope 연결됨"
