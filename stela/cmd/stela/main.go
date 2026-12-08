@@ -606,6 +606,13 @@ func runChat(o chatOpts) error {
 		Explain: auth.Explain,
 		View:    openView,
 		Home:    home,
+		Logout: func() error {
+			c, err := config.Load()
+			if err != nil {
+				return err
+			}
+			return auth.Logout(c)
+		},
 	}
 	if !dialog {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

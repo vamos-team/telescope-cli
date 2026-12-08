@@ -33,6 +33,8 @@ type Session struct {
 	Command func(name string, args []string) (text string, ok bool)
 	// Explain 은 오류를 사용자에게 보일 한 줄로 바꾼다.
 	Explain func(error) string
+	// Logout 은 로그인 정보를 지운다. nil 이면 대화 안에서 로그아웃할 수 없다.
+	Logout func() error
 	// Home 은 첫 화면에 보일 정보를 모아 준다. nil 이면 캔버스 이름만 보인다.
 	Home func() Home
 	// View 는 캔버스 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
@@ -170,6 +172,7 @@ const help = `  그냥 질문을 쓰면 됩니다. 예:
   /model sonnet    모델 바꾸기 (opus, sonnet, haiku. default 는 Claude Code 기본값)
   /new             새 대화 시작 (앞의 대화를 잊습니다)
   /status          로그인과 연결 상태
+  /logout          로그아웃하고 끝내기
   exit             끝내기`
 
 // turn 은 질문 하나를 보내고 답을 그린다. 돌려주는 값은 이어 갈 대화 번호.
@@ -268,6 +271,33 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out, "새 대화를 시작합니다.")
 			fmt.Fprintln(s.Out)
 			continue
+		}
+		if strings.ToLower(line) == "/logout" {
+			if s.Logout == nil {
+				fmt.Fprintln(s.Out, "여기서는 로그아웃할 수 없습니다. 대화 밖에서 stela logout 을 실행해 주세요.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			// 잘못 고른 것일 수 있으니 한 번 묻는다. 로그아웃하면 다시 쓸 때 비밀번호가 필요하다.
+			question := "  로그아웃할까요? 다시 쓰려면 사번과 비밀번호로 로그인해야 합니다. [y/N] "
+			var answer string
+			if live {
+				answer, _ = ed.read(question)
+			} else {
+				fmt.Fprint(s.Out, question)
+				answer, _ = ed.in.ReadString('\n')
+			}
+			if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" && a != "ㅛ" && a != "네" && a != "예" {
+				fmt.Fprintln(s.Out, "로그아웃하지 않았습니다.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			if err := s.Logout(); err != nil {
+				fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+				continue
+			}
+			fmt.Fprintln(s.Out, "로그아웃했습니다. 다시 쓰려면 stela login 을 실행해 주세요.")
+			return nil
 		}
 		if l := strings.ToLower(line); l == "/view" || l == "/v" || l == "/보기" {
 			if s.View == nil || !live {

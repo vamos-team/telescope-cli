@@ -34,12 +34,14 @@ var commands = []command{
 	{"/new", "", "새 대화 시작 (앞의 대화를 잊습니다)"},
 	{"/status", "", "로그인과 연결 상태"},
 	{"/help", "", "도움말"},
+	{"/logout", "", "로그아웃하고 끝내기"},
 	{"/exit", "", "끝내기"},
 }
 
 // suggest 는 지금까지 친 글에 맞는 명령을 고른다. 명령을 고르는 중이 아니면 nil 이다.
 // 명령 뒤에 빈칸을 치고 값을 넣는 중이면 그 명령 하나만 돌려주고 picking 은 false 다.
 func suggest(text string) (found []command, picking bool) {
+	text = strings.TrimLeft(text, " ") // 앞에 빈칸이 들어가도 명령으로 본다
 	if !strings.HasPrefix(text, "/") {
 		return nil, false
 	}

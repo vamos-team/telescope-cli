@@ -125,6 +125,9 @@ func TestSuggestCommands(t *testing.T) {
 	if found, picking := suggest("/"); !picking || len(found) != len(commands) {
 		t.Errorf("/ 만 치면 전부 보인다: %v", names(found))
 	}
+	if found, picking := suggest("  /lo"); !picking || names(found) != "/logout" {
+		t.Errorf("앞에 빈칸이 있어도 찾는다: %v", names(found))
+	}
 	if found, picking := suggest("/s"); !picking || names(found) != "/share /status" {
 		t.Errorf("/s: %v", names(found))
 	}
@@ -143,5 +146,32 @@ func TestSuggestCommands(t *testing.T) {
 		if width(l) > 40 {
 			t.Errorf("좁은 창에서 줄이 넘칩니다: %q", l)
 		}
+	}
+}
+
+func TestLogoutAsksFirst(t *testing.T) {
+	run := func(input string) (string, int) {
+		var out bytes.Buffer
+		n := 0
+		s := &Session{
+			Version: "t", User: "가나", In: strings.NewReader(input), Out: &out,
+			Canvas: func() (string, string) { return "", "" },
+			Ask: func(context.Context, string, string, func(agent.Event)) (agent.Result, error) {
+				return agent.Result{}, nil
+			},
+			Command: func(string, []string) (string, bool) { return "", false },
+			Explain: func(err error) string { return err.Error() },
+			Logout:  func() error { n++; return nil },
+		}
+		if err := s.Run(false); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), n
+	}
+	if out, n := run("/logout\n\nexit\n"); n != 0 || !strings.Contains(out, "로그아웃하지 않았습니다") {
+		t.Errorf("그냥 Enter 는 로그아웃이 아니다: %d\n%s", n, out)
+	}
+	if out, n := run("/logout\ny\n질문\n"); n != 1 || !strings.Contains(out, "로그아웃했습니다") || strings.Contains(out, "답") {
+		t.Errorf("y 면 로그아웃하고 끝낸다: %d\n%s", n, out)
 	}
 }
