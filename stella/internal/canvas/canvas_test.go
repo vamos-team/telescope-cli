@@ -3,9 +3,11 @@ package canvas
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -547,5 +549,66 @@ func TestCacheServerAndActivityFailure(t *testing.T) {
 	e.reload()
 	if out := e.run(t, "canvas_changes", `{}`); out["first_read"] != true {
 		t.Errorf("다른 서버의 기록을 기준으로 썼습니다: %v", out)
+	}
+}
+
+// 서버가 카드에 새 칸(만든 곳, 카드 구성 번호)을 더해도 내용이 바뀐 것으로 알리지 않는다.
+// 예전 방식으로 저장해 둔 기준(모르는 필드까지 담은 것)과 견줄 때도 마찬가지다.
+func TestCanvasChangesIgnoresFieldsTheServerAdds(t *testing.T) {
+	e := setup(t)
+	e.current = "7"
+	e.f.cards = []map[string]any{
+		{"id": cardA, "kind": "table", "x": 40, "y": 40, "tableId": "T-1", "rows": []int{1, 2}, "cols": []int{0}, "vcol": nil, "memo": nil},
+		{"id": cardB, "kind": "doc", "x": 480, "y": 40, "docId": "12"},
+	}
+	if out := e.run(t, "canvas_changes", `{}`); out["first_read"] != true {
+		t.Fatalf("처음 읽을 때는 기준만 저장해야 합니다: %v", out)
+	}
+	// 1) 서버가 새 칸을 싣기 시작한다.
+	for _, c := range e.f.cards {
+		c["createdSource"], c["cardPlanRunId"] = "web", nil
+	}
+	if out := e.run(t, "canvas_changes", `{}`); out["changed"] != false {
+		t.Fatalf("새 칸만 생겼는데 달라졌다고 알렸습니다: %v", out["changes"])
+	}
+
+	// 2) 예전 stella 가 저장한 기준: props 에 모르는 필드까지 들어 있다. 두 가지 모양 모두 견딘다.
+	path, err := cachePath("7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, props := range map[string]string{
+		"새 칸이 생기기 전": `{"cols":[0],"rows":[1,2],"tableId":"T-1","vcol":null}`,
+		"새 칸이 생긴 뒤":  `{"cardPlanRunId":null,"cols":[0],"createdSource":"web","rows":[1,2],"tableId":"T-1","vcol":null}`,
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snap snapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			t.Fatal(err)
+		}
+		c, ok := snap.Cards[cardA]
+		if !ok {
+			t.Fatalf("기준에 카드가 없습니다: %s", raw)
+		}
+		c.Props = props
+		snap.Cards[cardA] = c
+		b, _ := json.Marshal(snap)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e.reload() // 프로세스가 새로 떠서 파일의 기준을 읽는다
+		if out := e.run(t, "canvas_changes", `{}`); out["changed"] != false || out["first_read"] == true {
+			t.Errorf("%s 저장한 기준: 처음 읽기 %v, 달라진 것 %v", name, out["first_read"], out["changes"])
+		}
+	}
+
+	// 3) 정말 내용이 바뀐 것은 여전히 알린다.
+	e.f.cards[0]["rows"] = []int{1, 2, 3}
+	out := e.run(t, "canvas_changes", `{}`)
+	if out["changed"] != true || !strings.Contains(fmt.Sprint(out["changes"]), "카드 내용 변경") {
+		t.Errorf("행이 바뀐 것을 알리지 않았습니다: %v", out)
 	}
 }

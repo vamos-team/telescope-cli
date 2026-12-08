@@ -54,21 +54,41 @@ func cachePath(id string) (string, error) {
 	return filepath.Join(dir, "stella", "canvas-"+id+".json"), nil
 }
 
-// 견줄 때 따로 보는 필드와 사람·판 번호는 props 에서 뺀다.
-var notProps = map[string]bool{"id": true, "kind": true, "x": true, "y": true, "text": true, "textVersion": true,
-	"memo": true, "memoVersion": true, "memoBy": true, "createdBy": true}
+// contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
+// 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
+// 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources"}
+
+// propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
+func propsOf(c map[string]any) string {
+	rest := map[string]any{}
+	for _, k := range contentProps {
+		if v, ok := c[k]; ok && v != nil {
+			rest[k] = v
+		}
+	}
+	b, _ := json.Marshal(rest)
+	return string(b)
+}
+
+// sameForm 은 예전에 저장해 둔 props 를 지금 방식으로 맞춘다. 예전에는 모르는 필드까지 모두 담았기 때문에,
+// 그대로 견주면 서버가 칸을 더한 것만으로 모든 카드가 달라진 것처럼 보인다.
+func sameForm(props string) string {
+	if props == "" || props == ownProps {
+		return props
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(props), &m) != nil {
+		return props
+	}
+	return propsOf(m)
+}
 
 func snapshotOf(id string, d *detail) *snapshot {
 	s := &snapshot{CanvasID: id, Name: d.Meta.Name, LastSeq: d.LastSeq, ReadAt: now(),
 		Cards: map[string]snapCard{}, Links: map[string]snapLink{}}
 	for _, c := range d.Cards {
-		rest := map[string]any{}
-		for k, v := range c {
-			if !notProps[k] {
-				rest[k] = v
-			}
-		}
-		props, _ := json.Marshal(rest)
+		props := propsOf(c)
 		label := str(c, "tableId")
 		if label == "" {
 			label = str(c, "docId")
@@ -77,7 +97,7 @@ func snapshotOf(id string, d *detail) *snapshot {
 			label = str(c, "panel")
 		}
 		s.Cards[strings.ToLower(str(c, "id"))] = snapCard{Kind: str(c, "kind"), X: num(c, "x"), Y: num(c, "y"), Label: label,
-			Text: str(c, "text"), Memo: str(c, "memo"), Props: string(props), By: personOf(c["createdBy"])}
+			Text: str(c, "text"), Memo: str(c, "memo"), Props: props, By: personOf(c["createdBy"])}
 	}
 	for _, l := range d.Links {
 		memo := ""
@@ -402,7 +422,7 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 				add("카드 메모 수정: %s%s\n  새 글: %s", describe(cid, c), by(memoBy[cid]), cut(c.Memo, maxText))
 			}
 		}
-		if o.Props != c.Props && o.Props != ownProps {
+		if o.Props != ownProps && sameForm(o.Props) != c.Props {
 			what := "행·열·고친 값 등"
 			if c.Kind == "compare" || c.Kind == "chart" {
 				what = "원본 표 목록"
