@@ -60,10 +60,10 @@ func (s *Session) home(st style, h Home, w int) string {
 	logo := []string{"✦ ╭─╮╶┬╴╭─╴╷  ╭─╮", "  ╰─╮ │ ├╴ │  ├─┤", "  ╰─╯ ╵ ╰─╴╰─╴╵ ╵"}
 	y := func(t string) string { return s.paint(star, t) }
 	d := func(t string) string { return st.dim + t + st.reset }
-	// 로고 옆의 작은 별. 블록 글자만 써서 색이 없어도 같은 모양이다. 눈은 한 칸짜리 구멍 둘이고, 두 다리는 세 조각씩으로 뭉툭하다.
+	// 로고 옆의 작은 별. 블록 글자만 써서 색이 없어도 같은 모양이다. 눈은 뚫린 자리에 든 작은 별 둘이고, 두 다리는 세 조각씩으로 뭉툭하다.
 	mascot := []string{
 		"   " + y("  ▄█▄  ") + " " + d("·"),
-		"   " + y("▀█ █ █▀") + "   " + d("telescope-cli "+s.Version),
+		"   " + y("▀█✦█✦█▀") + "   " + d("telescope-cli "+s.Version),
 		" " + d("˙") + " " + y("▄█▀ ▀█▄"),
 	}
 	for i := range logo {

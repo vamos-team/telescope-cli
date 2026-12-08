@@ -47,7 +47,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 캔버스", "▀█ █ █▀", "  7 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 캔버스", "▀█✦█✦█▀", "  7 › ", "✓ 캔버스를 읽습니다", "답: 첫 질문", "캔버스 목록", "새 대화를 시작합니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
