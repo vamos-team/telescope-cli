@@ -1,0 +1,195 @@
+package telescope
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+
+	"stella/internal/api"
+)
+
+// Ref 는 답에 붙은 근거 하나다. Table 이 있으면 공시 표의 칸(Row 는 행 번호 r, Col 은 값 열의 순서), 없으면 문서의 대목이다.
+type Ref struct {
+	Table    string
+	Row, Col int
+	Doc      int64
+	Unit     string
+}
+
+// Proof 는 근거를 사용자가 읽는 한 줄로 푼 것이다. "어느 표 · 계정 이름 · 기간 값" 또는 "어느 문서 · 몇 쪽" 모양이다.
+// OK 가 false 면 그 번호의 표, 행, 열, 문서가 telescope 에 없다는 뜻이다.
+type Proof struct {
+	Text string
+	OK   bool
+}
+
+// Describe 는 근거마다 telescope 에서 실제 자료를 읽어 계정 이름과 값, 문서 이름과 쪽을 채운다.
+// 같은 표와 문서는 한 번만 읽는다.
+func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
+	s := &svc{c: c}
+	type table struct {
+		Company    string       `json:"company"`
+		Title      string       `json:"title"`
+		Basis      string       `json:"basis"`
+		Unit       string       `json:"unit"`
+		Cols       []string     `json:"cols"`
+		ColPeriods []*colPeriod `json:"colPeriods"`
+		Rows       []struct {
+			R      *int       `json:"r"`
+			Label  string     `json:"label"`
+			Values []*float64 `json:"values"`
+		} `json:"rows"`
+		err error
+	}
+	type doc struct {
+		Company string `json:"company"`
+		Title   string `json:"title"`
+		err     error
+	}
+	type unit struct {
+		Title string `json:"title"`
+		Page  *int   `json:"page"`
+		err   error
+	}
+	tables, docs, units := map[string]*table{}, map[int64]*doc{}, map[string]*unit{}
+	for _, r := range refs {
+		if r.Table != "" {
+			tables[r.Table] = &table{}
+			continue
+		}
+		docs[r.Doc] = &doc{}
+		if r.Unit != "" {
+			units[fmt.Sprintf("%d/%s", r.Doc, r.Unit)] = &unit{}
+		}
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	run := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			f()
+		}()
+	}
+	for id, t := range tables {
+		run(func() { t.err = s.get(ctx, "/api/v1/filings/tables/"+url.PathEscape(id), nil, t) })
+	}
+	for id, d := range docs {
+		run(func() { d.err = s.get(ctx, "/api/v1/documents/"+strconv.FormatInt(id, 10), nil, d) })
+	}
+	for key, u := range units {
+		id, name, _ := strings.Cut(key, "/")
+		run(func() { u.err = s.get(ctx, "/api/v1/documents/"+id+"/units/"+url.PathEscape(name), nil, u) })
+	}
+	wg.Wait()
+
+	out := make([]Proof, len(refs))
+	for i, r := range refs {
+		if r.Table == "" {
+			d := docs[r.Doc]
+			if d.err != nil {
+				out[i] = Proof{Text: fmt.Sprintf("문서 %d번을 telescope에서 확인하지 못했습니다", r.Doc)}
+				continue
+			}
+			name := strings.TrimSpace(d.Company + " " + d.Title)
+			if name == "" {
+				name = fmt.Sprintf("문서 %d", r.Doc)
+			}
+			if r.Unit == "" {
+				out[i] = Proof{Text: name, OK: true}
+				continue
+			}
+			u := units[fmt.Sprintf("%d/%s", r.Doc, r.Unit)]
+			switch {
+			case u.err != nil:
+				out[i] = Proof{Text: fmt.Sprintf("%s · %s 대목을 확인하지 못했습니다", name, r.Unit)}
+			case u.Page != nil:
+				out[i] = Proof{Text: fmt.Sprintf("%s · %d쪽", name, *u.Page), OK: true}
+			case u.Title != "":
+				out[i] = Proof{Text: name + " · " + clip(u.Title, 60), OK: true}
+			default:
+				out[i] = Proof{Text: name + " · " + r.Unit, OK: true}
+			}
+			continue
+		}
+		t := tables[r.Table]
+		if t.err != nil {
+			out[i] = Proof{Text: fmt.Sprintf("공시 표(%s)를 telescope에서 확인하지 못했습니다", r.Table)}
+			continue
+		}
+		name := strings.TrimSpace(t.Company + " " + t.Title)
+		if t.Basis != "" {
+			name += "(" + t.Basis + ")"
+		}
+		// 행은 번호 r 로 찾는다. r 이 없는 표는 순서로 찾는다.
+		row := -1
+		for j, x := range t.Rows {
+			if x.R != nil && *x.R == r.Row {
+				row = j
+				break
+			}
+		}
+		if row < 0 && r.Row >= 0 && r.Row < len(t.Rows) && t.Rows[r.Row].R == nil {
+			row = r.Row
+		}
+		if row < 0 || r.Col < 0 || r.Col >= len(t.Cols) {
+			out[i] = Proof{Text: fmt.Sprintf("%s · %d번째 행 %d번째 열은 이 표에 없습니다", name, r.Row, r.Col)}
+			continue
+		}
+		x := t.Rows[row]
+		label := x.Label
+		if k := strings.LastIndex(label, " > "); k >= 0 {
+			label = label[k+3:]
+		}
+		col := t.Cols[r.Col]
+		if r.Col < len(t.ColPeriods) && t.ColPeriods[r.Col] != nil {
+			if end := t.ColPeriods[r.Col].End; len(end) >= 7 && !strings.Contains(col, end[:4]) {
+				col += "(" + end[:7] + ")"
+			}
+		}
+		val := "값 없음"
+		if r.Col < len(x.Values) && x.Values[r.Col] != nil {
+			val = amount(*x.Values[r.Col], t.Unit)
+		}
+		out[i] = Proof{Text: fmt.Sprintf("%s · %s · %s %s", name, label, col, val), OK: true}
+	}
+	return out
+}
+
+// amount 는 공시 표의 값을 읽기 좋게 적는다. 원, 천원, 백만원 단위의 큰 금액은 억원으로 바꾸고 원래 값도 알 수 있게 단위를 밝힌다.
+func amount(v float64, unit string) string {
+	mult := map[string]float64{"원": 1, "천원": 1e3, "백만원": 1e6}[strings.ReplaceAll(unit, " ", "")]
+	if mult > 0 && math.Abs(v)*mult >= 1e7 {
+		return group(v*mult/1e8, 0) + "억원"
+	}
+	if v == math.Trunc(v) {
+		return strings.TrimSpace(group(v, 0) + unit)
+	}
+	return strings.TrimSpace(group(v, 2) + unit)
+}
+
+func group(v float64, dec int) string {
+	s := strconv.FormatFloat(math.Abs(v), 'f', dec, 64)
+	whole, frac, _ := strings.Cut(s, ".")
+	var b strings.Builder
+	for i, r := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	out := b.String()
+	if frac != "" {
+		out += "." + frac
+	}
+	if v < 0 && strings.Trim(out, "0.,") != "" {
+		out = "-" + out
+	}
+	return out
+}

@@ -19,6 +19,7 @@ import (
 type fake struct {
 	t      *testing.T
 	routes map[string]func(w http.ResponseWriter, r *http.Request)
+	url    string
 	seen   []*http.Request
 	paths  []string // EscapedPath
 	mu     sync.Mutex
@@ -48,6 +49,7 @@ func newFake(t *testing.T) (*fake, []tool.Tool) {
 		h(w, r)
 	}))
 	t.Cleanup(srv.Close)
+	f.url = srv.URL
 	c := api.New(srv.URL, func() (string, error) { return "test-token", nil })
 	return f, Tools(c)
 }
@@ -607,5 +609,45 @@ func TestListMetricKeys(t *testing.T) {
 	b, _ := json.Marshal(res)
 	if !strings.Contains(string(b), `"id":"rev"`) || !strings.Contains(string(b), `"kind":"none"`) {
 		t.Errorf("결과 = %s", b)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	f, _ := newFake(t)
+	f.data("/api/v1/filings/tables/20260101000001:D320000", map[string]any{"company": "가나통신", "title": "손익계산서", "basis": "연결", "unit": "원",
+		"cols": []string{"당기", "전기"}, "colPeriods": []map[string]any{{"end": "2025-12-31"}, {"end": "2024-12-31"}},
+		"rows": []map[string]any{{"r": 0, "label": "영업수익", "values": []any{17099213000000.0, nil}}, {"r": 12, "label": "손익 > 영업이익", "values": []any{1073215000000.0, 1823409000000.0}}, {"r": 23, "label": "기본주당이익", "values": []any{1825.0, 5780.0}}}})
+	f.data("/api/v1/documents/20", map[string]any{"id": 20, "company": "가나통신", "title": "2025년 2분기 실적발표"})
+	f.data("/api/v1/documents/20/units/p11", map[string]any{"unitId": "p11", "page": 11, "text": "글"})
+	f.data("/api/v1/documents/96", map[string]any{"id": 96, "company": "가나통신", "title": "사업보고서"})
+	f.data("/api/v1/documents/96/units/s20", map[string]any{"unitId": "s20", "title": "III. 재무 > 3. 주석"})
+	c := api.New(f.url, func() (string, error) { return "test-token", nil })
+	got := Describe(context.Background(), c, []Ref{
+		{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 23, Col: 1}, {Table: "20260101000001:D320000", Row: 0, Col: 1},
+		{Table: "20260101000001:D320000", Row: 5, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 9}, {Table: "20269999999999:D1", Row: 0, Col: 0},
+		{Doc: 20, Unit: "p11"}, {Doc: 96, Unit: "s20"}, {Doc: 20}, {Doc: 20, Unit: "p99"}, {Doc: 5},
+	})
+	want := []Proof{
+		{"가나통신 손익계산서(연결) · 영업이익 · 당기(2025-12) 10,732억원", true}, {"가나통신 손익계산서(연결) · 기본주당이익 · 전기(2024-12) 5,780원", true},
+		{"가나통신 손익계산서(연결) · 영업수익 · 전기(2024-12) 값 없음", true},
+		{"가나통신 손익계산서(연결) · 5번째 행 0번째 열은 이 표에 없습니다", false}, {"가나통신 손익계산서(연결) · 12번째 행 9번째 열은 이 표에 없습니다", false},
+		{"공시 표(20269999999999:D1)를 telescope에서 확인하지 못했습니다", false},
+		{"가나통신 2025년 2분기 실적발표 · 11쪽", true}, {"가나통신 사업보고서 · III. 재무 > 3. 주석", true}, {"가나통신 2025년 2분기 실적발표", true},
+		{"가나통신 2025년 2분기 실적발표 · p99 대목을 확인하지 못했습니다", false}, {"문서 5번을 telescope에서 확인하지 못했습니다", false},
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%d: %+v\n원하는 값 %+v", i, got[i], want[i])
+		}
+	}
+	// 같은 표는 한 번만 읽는다.
+	n := 0
+	for _, p := range f.paths {
+		if strings.Contains(p, "D320000") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("표를 %d번 읽음", n)
 	}
 }

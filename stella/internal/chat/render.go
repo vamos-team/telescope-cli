@@ -7,13 +7,13 @@ import (
 )
 
 // 색. 터미널이 아니면 모두 빈 글이다.
-type style struct{ bold, dim, accent, ok, warn, reset string }
+type style struct{ bold, dim, accent, ok, warn, mark, reset string }
 
 func newStyle(color bool) style {
 	if !color {
 		return style{}
 	}
-	return style{bold: "\033[1m", dim: "\033[2m", accent: "\033[38;5;111m", ok: "\033[38;5;151m", warn: "\033[38;5;222m", reset: "\033[0m"}
+	return style{bold: "\033[1m", dim: "\033[2m", accent: "\033[38;5;111m", ok: "\033[38;5;151m", warn: "\033[38;5;222m", mark: "\033[48;5;229m\033[38;5;16m", reset: "\033[0m"}
 }
 
 // width 는 화면에서 차지하는 칸 수다. 한글과 한자, 전각 문자는 두 칸.
@@ -41,12 +41,19 @@ var (
 
 func plain(s string) string {
 	s = boldRe.ReplaceAllString(s, "$1")
+	s = markRe.ReplaceAllString(s, "$1")
 	return codeRe.ReplaceAllString(s, "$1")
 }
 
+// inline 은 한 줄 안의 굵은 글, 코드, 칠한 구절(==구절==), 근거 번호([1])를 그린다.
 func (st style) inline(s string) string {
 	s = boldRe.ReplaceAllString(s, st.bold+"$1"+st.reset)
-	return codeRe.ReplaceAllString(s, st.accent+"$1"+st.reset)
+	s = codeRe.ReplaceAllString(s, st.accent+"$1"+st.reset)
+	if st.reset == "" {
+		return markRe.ReplaceAllString(s, "$1")
+	}
+	s = markRe.ReplaceAllString(s, st.mark+"$1"+st.reset)
+	return refRe.ReplaceAllString(s, st.accent+"[$1]"+st.reset)
 }
 
 func cells(line string) []string {

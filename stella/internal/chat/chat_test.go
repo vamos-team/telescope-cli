@@ -208,3 +208,41 @@ func TestReportAsk(t *testing.T) {
 		}
 	}
 }
+
+func TestCitesBecomeNumbers(t *testing.T) {
+	md := "영업이익은 ==1조 732억 원==입니다 [20260101000001:D320000#r12c0]. 전년은 1조 8,234억 원입니다 [20260101000001:D320000#r12c1][doc:20#p11].\n" +
+		"| 계정 | 값 |\n|---|---|\n| 영업이익 [20260101000001:D320000#r12c0] | 10,732 |\n다시 [doc:20#p11], 문서 전체 [doc:7]. 그냥 [참고] 는 그대로."
+	text, cites := number(md)
+	want := []Cite{{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 1}, {Doc: 20, Unit: "p11"}, {Doc: 7}}
+	if len(cites) != len(want) {
+		t.Fatalf("근거 = %+v", cites)
+	}
+	for i := range want {
+		if cites[i] != want[i] {
+			t.Errorf("근거 %d = %+v", i, cites[i])
+		}
+	}
+	for _, s := range []string{"입니다[1].", "입니다[2][3].", "영업이익[1] |", "다시[3], 문서 전체[4].", "[참고]"} {
+		if !strings.Contains(text, s) {
+			t.Errorf("%q 가 없음: %s", s, text)
+		}
+	}
+	// 색이 없으면 표시 기호만 걷어 내고, 표의 칸 너비도 흐트러지지 않는다.
+	out := Render(text, false)
+	if strings.Contains(out, "==") || !strings.Contains(out, "1조 732억 원입니다[1].") || !strings.Contains(out, "│ 영업이익[1] │") {
+		t.Errorf("그린 답 = %s", out)
+	}
+	if out := Render(text, true); !strings.Contains(out, "\033[48;5;229m\033[38;5;16m1조 732억 원\033[0m") || !strings.Contains(out, "\033[38;5;111m[1]\033[0m") {
+		t.Errorf("색을 넣은 답 = %q", out)
+	}
+	lines := evidenceLines(style{}, cites, []Evidence{{Text: "가나통신 손익계산서(연결) · 영업이익 · 당기 10,732억원", OK: true}, {Text: "없는 칸입니다"}})
+	got := strings.Join(lines, "\n")
+	for _, s := range []string{"근거", "[1] 가나통신 손익계산서(연결) · 영업이익 · 당기 10,732억원", "[2] 없는 칸입니다", "[3] 문서 20 · p11", "[4] 문서 7"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("%q 가 없음: %s", s, got)
+		}
+	}
+	if _, cites := number("근거 없는 답 [1] 과 [표] 입니다."); len(cites) != 0 {
+		t.Errorf("근거가 아닌 것을 근거로 봄: %+v", cites)
+	}
+}

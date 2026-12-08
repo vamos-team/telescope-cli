@@ -309,3 +309,35 @@ func TestEmptyCanvasAndError(t *testing.T) {
 		t.Errorf("오류:\n%s", s)
 	}
 }
+
+func TestHighlights(t *testing.T) {
+	if got := markWords("보상 프로그램과 과징금, 보상", []string{"보상", "과징금"}, true); got != hilite+"보상"+reset+" 프로그램과 "+hilite+"과징금"+reset+", "+hilite+"보상"+reset {
+		t.Errorf("칠한 줄 = %q", got)
+	}
+	if got := markWords("보상 프로그램", []string{"보상"}, false); got != "보상 프로그램" {
+		t.Errorf("색이 없을 때 = %q", got)
+	}
+	tbl := map[string]any{"unit": "원", "cols": []any{"당기"}, "rows": []any{
+		map[string]any{"r": 0.0, "label": "영업수익", "values": []any{1000.0}},
+		map[string]any{"r": 1.0, "label": "영업이익", "values": []any{200.0}},
+	}}
+	// 표 전체를 보이면서 근거가 되는 행만 칠한다. 앞의 ▸ 는 색 밖에 둔다.
+	lines := tableLines(tbl, nil, nil, []int{1}, 60, true)
+	marked, plainRows := 0, 0
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "▸ "+hilite) && strings.Contains(l, "영업이익") && strings.HasSuffix(l, reset):
+			marked++
+		case strings.Contains(l, "영업수익") && !strings.Contains(l, hilite):
+			plainRows++
+		}
+	}
+	if marked != 1 || plainRows != 1 {
+		t.Errorf("칠한 줄 %d, 그대로인 줄 %d: %q", marked, plainRows, lines)
+	}
+	for _, l := range tableLines(tbl, nil, nil, []int{1}, 60, false) {
+		if strings.Contains(l, "\033") {
+			t.Errorf("색이 없어야 하는 줄 = %q", l)
+		}
+	}
+}

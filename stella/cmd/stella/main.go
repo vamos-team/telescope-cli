@@ -33,7 +33,7 @@ import (
 	"stella/internal/view"
 )
 
-const version = "0.14.0"
+const version = "0.15.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -702,6 +702,21 @@ func runChat(o chatOpts) error {
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: cfg.InternalDir, Prompt: prompt,
 				Canvas: label, Resume: resume, Dialog: dialog, Model: model()}, on)
+		},
+		Cites: func(ctx context.Context, cites []chat.Cite) []chat.Evidence {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			c := api.New(cfg.Server, auth.TokenSource(cfg))
+			c.Renew = auth.Renewer(cfg)
+			refs := make([]telescope.Ref, len(cites))
+			for i, x := range cites {
+				refs[i] = telescope.Ref{Table: x.Table, Row: x.Row, Col: x.Col, Doc: x.Doc, Unit: x.Unit}
+			}
+			out := make([]chat.Evidence, len(cites))
+			for i, p := range telescope.Describe(ctx, c, refs) {
+				out[i] = chat.Evidence{Text: p.Text, OK: p.OK}
+			}
+			return out
 		},
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {

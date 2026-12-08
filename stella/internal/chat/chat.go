@@ -43,6 +43,8 @@ type Session struct {
 	Home func() Home
 	// View 는 페이지 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
 	View func() (ask string, err error)
+	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
+	Cites func(ctx context.Context, cites []Cite) []Evidence
 
 	shown string // 화면에 마지막으로 알린 모델
 }
@@ -208,7 +210,9 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /exit           끝냅니다 (exit 만 쳐도 됩니다)
 
   페이지 화면에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
-  a 로 고른 카드에 대해 질문하고, d 로 지우고, q 로 돌아옵니다.
+  a 로 고른 카드에 대해 질문하고, t 로 표 전체에서 고른 행을 보고, d 로 지우고, q 로 돌아옵니다.
+
+  답의 [1], [2] 는 근거 번호입니다. 답 아래 "근거"에 어느 표의 어느 계정, 어느 문서의 몇 쪽인지 나옵니다.
 
   답을 기다리는 중에 Ctrl-C 를 누르면 멈춥니다.`
 
@@ -226,7 +230,17 @@ func (s *Session) turn(ctx context.Context, st style, text, resume string, live 
 		return res.SessionID, err
 	}
 	fmt.Fprintln(s.Out)
-	fmt.Fprintln(s.Out, Render(res.Text, s.Color))
+	text, cites := number(res.Text)
+	fmt.Fprintln(s.Out, Render(text, s.Color))
+	if len(cites) > 0 {
+		// 근거 번호를 계정 이름과 값, 문서와 쪽으로 풀어 답 아래에 붙인다. 풀지 못해도 번호는 그대로 보인다.
+		var found []Evidence
+		if s.Cites != nil {
+			found = s.Cites(ctx, cites)
+		}
+		fmt.Fprintln(s.Out)
+		fmt.Fprintln(s.Out, strings.Join(evidenceLines(st, cites, found), "\n"))
+	}
 	if res.Model != "" && res.Model != s.shown {
 		s.shown = res.Model
 		fmt.Fprintf(s.Out, "%s답한 모델: %s%s\n", st.dim, res.Model, st.reset)

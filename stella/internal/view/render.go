@@ -9,6 +9,7 @@ const (
 	bold    = "\033[1m"
 	dim     = "\033[2m"
 	reverse = "\033[7m"
+	hilite  = "\033[48;5;229m\033[38;5;16m" // 근거가 되는 행과 찾은 낱말
 	reset   = "\033[0m"
 )
 
@@ -19,8 +20,9 @@ func (m *model) paint(code, s string) string {
 	return code + s + reset
 }
 
-// tableLines 는 공시 표를 w 칸에 맞춰 그린다. only 가 있으면 그 행만, cols 가 있으면 그 열만 보인다. mark 는 앞에 표시할 행이다.
-func tableLines(t map[string]any, only, cols, mark []int, w int) []string {
+// tableLines 는 공시 표를 w 칸에 맞춰 그린다. only 가 있으면 그 행만, cols 가 있으면 그 열만 보인다.
+// mark 는 근거가 되는 행이다. 앞에 ▸ 를 붙이고, color 가 켜져 있으면 줄을 칠한다.
+func tableLines(t map[string]any, only, cols, mark []int, w int, color bool) []string {
 	if t == nil {
 		return []string{"불러오는 중입니다…"}
 	}
@@ -151,11 +153,14 @@ func tableLines(t map[string]any, only, cols, mark []int, w int) []string {
 		if r.mark {
 			pre = "▸ "
 		}
-		s := pre + fit(r.label, lw)
+		s := fit(r.label, lw)
 		for j := 0; j < show; j++ {
 			s += right(cells[i][j], cw[j]+2)
 		}
-		out = append(out, s)
+		if r.mark && color {
+			s = hilite + s + reset
+		}
+		out = append(out, pre+s)
 	}
 	if len(rows) == 0 {
 		out = append(out, "  (보일 행이 없습니다)")
@@ -199,7 +204,54 @@ func docLines(d map[string]any, w int) []string {
 	return out
 }
 
-func foundLines(f map[string]any, w int) []string {
+// markWords 는 줄 안의 찾은 낱말을 칠한다. 대소문자는 가리지 않는다.
+func markWords(line string, words []string, color bool) string {
+	if !color {
+		return line
+	}
+	low := strings.ToLower(line)
+	type span struct{ lo, hi int }
+	var spans []span
+	for _, w := range words {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" || len(low) != len(line) {
+			continue
+		}
+		for at := 0; ; {
+			i := strings.Index(low[at:], w)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, span{at + i, at + i + len(w)})
+			at += i + len(w)
+		}
+	}
+	if len(spans) == 0 {
+		return line
+	}
+	// 겹치는 자리는 하나로 합친다.
+	for i := 1; i < len(spans); i++ {
+		for j := i; j > 0 && spans[j].lo < spans[j-1].lo; j-- {
+			spans[j], spans[j-1] = spans[j-1], spans[j]
+		}
+	}
+	var b strings.Builder
+	pos := 0
+	for _, sp := range spans {
+		if sp.lo < pos {
+			if sp.hi <= pos {
+				continue
+			}
+			sp.lo = pos
+		}
+		b.WriteString(line[pos:sp.lo] + hilite + line[sp.lo:sp.hi] + reset)
+		pos = sp.hi
+	}
+	b.WriteString(line[pos:])
+	return b.String()
+}
+
+func foundLines(f map[string]any, w int, color bool) []string {
 	words, _ := f["words"].([]any)
 	var ws []string
 	for _, x := range words {
@@ -219,6 +271,7 @@ func foundLines(f map[string]any, w int) []string {
 		lines, _ := h["lines"].([]any)
 		for _, l := range lines {
 			for i, x := range wrap(fmt.Sprint(l), w-4) {
+				x = markWords(x, ws, color)
 				if i == 0 {
 					out = append(out, "  · "+x)
 				} else {
@@ -245,7 +298,7 @@ func (m *model) detailLines(w int) []string {
 		h := m.hits[m.hsel]
 		out := []string{m.paint(bold, clip(h.label, w)), ""}
 		if h.table {
-			return append(out, tableLines(m.meta["t:"+h.id], nil, nil, h.rows, w)...)
+			return append(out, tableLines(m.meta["t:"+h.id], nil, nil, h.rows, w, m.color)...)
 		}
 		return append(out, docLines(m.meta["d:"+h.id], w)...)
 	}
@@ -266,11 +319,20 @@ func (m *model) detailLines(w int) []string {
 	case "memo":
 		out = append(out, wrap(c.text, w)...)
 	case "table":
-		out = append(out, tableLines(m.meta["t:"+c.tableID], c.rows, c.cols, nil, w)...)
+		if m.whole && len(c.rows) > 0 {
+			// 표 전체를 보이고, 카드에 고른 행을 칠한다. 근거가 표의 어디에 있는지 보인다.
+			out = append(out, tableLines(m.meta["t:"+c.tableID], nil, c.cols, c.rows, w, m.color)...)
+			out = append(out, "", m.paint(dim, "칠한 줄이 이 카드에 고른 행입니다. t 를 누르면 고른 행만 봅니다."))
+		} else {
+			out = append(out, tableLines(m.meta["t:"+c.tableID], c.rows, c.cols, nil, w, m.color)...)
+			if len(c.rows) > 0 {
+				out = append(out, "", m.paint(dim, "t 를 누르면 표 전체에서 이 행들이 어디에 있는지 봅니다."))
+			}
+		}
 	case "doc":
 		out = append(out, docLines(m.meta["d:"+c.docID], w)...)
 		if f := m.found[c.docID]; f != nil {
-			out = append(out, foundLines(f, w)...)
+			out = append(out, foundLines(f, w, m.color)...)
 		} else {
 			out = append(out, "", m.paint(dim, "f 를 누르면 이 문서 안에서 낱말을 찾습니다."))
 		}
@@ -394,9 +456,9 @@ func (m *model) hints() string {
 		return "Enter 보내기  Esc 그만두기"
 	}
 	if m.detail {
-		return "↑↓ 내용 넘기기  ← 목록으로  a 질문  d 지우기  q 나가기"
+		return "↑↓ 내용 넘기기  ← 목록으로  t 표 전체  a 질문  d 지우기  q 나가기"
 	}
-	return "↑↓ 이동  Enter 내용  / 찾아 올리기  a 질문  f 문서 안 찾기  d 지우기  r 다시 읽기  o 브라우저  q 나가기"
+	return "↑↓ 이동  Enter 내용  / 찾아 올리기  a 질문  f 문서 안 찾기  t 표 전체  d 지우기  r 다시 읽기  o 브라우저  q 나가기"
 }
 
 // frame 은 화면 전체를 w×h 로 그린다. 줄마다 색 코드를 빼면 w 칸을 넘지 않는다.

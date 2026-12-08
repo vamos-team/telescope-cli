@@ -56,6 +56,7 @@ const (
 )
 
 type model struct {
+	whole bool // 표 카드에서 표 전체를 보이고 고른 행을 칠한다
 	src   Source
 	name  string // "177번 이름"
 	cards map[string]*card
@@ -596,7 +597,7 @@ func (m *model) find(docID, words string) {
 }
 
 // jamo 는 한글 입력 상태에서 누른 글쇠를 같은 자리의 영문 글쇠로 바꾼다. 명령 글쇠가 한글 상태에서도 듣게 한다.
-var jamo = map[rune]rune{'ㅂ': 'q', 'ㅇ': 'd', 'ㅁ': 'a', 'ㄹ': 'f', 'ㄱ': 'r', 'ㅐ': 'o', 'ㅓ': 'j', 'ㅏ': 'k', 'ㅛ': 'y', 'ㅜ': 'n', 'ㅎ': 'g'}
+var jamo = map[rune]rune{'ㅂ': 'q', 'ㅇ': 'd', 'ㅁ': 'a', 'ㄹ': 'f', 'ㄱ': 'r', 'ㅐ': 'o', 'ㅓ': 'j', 'ㅏ': 'k', 'ㅛ': 'y', 'ㅜ': 'n', 'ㅎ': 'g', 'ㅅ': 't'}
 
 // Key 는 눌린 글쇠 하나다. 글자는 R 에, 그 밖의 글쇠는 Name 에 담는다.
 type Key struct {
@@ -774,6 +775,12 @@ func (m *model) keyList(k Key) {
 		m.meta, m.found = map[string]map[string]any{}, map[string]map[string]any{}
 		m.reload(keep)
 		m.status = "다시 읽었습니다."
+	case r == 't':
+		if c := m.current(); c != nil && c.kind == "table" {
+			m.whole, m.dtop = !m.whole, 0
+		} else {
+			m.status = "표 카드를 고른 뒤에 누르면 표 전체에서 고른 행이 어디에 있는지 봅니다."
+		}
 	case r == 'o':
 		m.open = true
 	case r == 'd':
