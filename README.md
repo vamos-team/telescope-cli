@@ -41,12 +41,15 @@ stela           # 대화 시작
 | `stela` | 대화를 시작합니다 |
 | `stela "질문"` | 질문 하나에 답하고 끝냅니다 |
 | `stela login` / `logout` / `status` | 로그인, 로그아웃, 상태 보기 |
+| `stela view` | 작업 중인 캔버스를 터미널 화면으로 엽니다 |
 | `stela canvas` | 내 캔버스 목록 (`*`는 작업 중인 캔버스) |
 | `stela canvas 177` | 작업할 캔버스를 정합니다 |
 | `stela model sonnet` | 에이전트 모델을 정합니다 (`opus`, `sonnet`, `haiku`, `default`) |
 | `stela tools` | 에이전트가 쓸 수 있는 도구 목록 |
 
-대화 안에서는 `/canvas`, `/model`, `/new`(새 대화), `/status`, `/help`, `exit`를 씁니다.
+대화 안에서는 `/view`(캔버스 화면), `/canvas`, `/model`, `/new`(새 대화), `/status`, `/help`, `exit`를 씁니다.
+
+캔버스 화면에서는 `↑↓`로 카드를 고르고, `/`로 표와 문서를 찾아 올리고, `a`로 고른 카드에 대해 질문하고, `d`로 지웁니다. `q`를 누르면 대화로 돌아옵니다.
 
 ## 알아 둘 것
 
