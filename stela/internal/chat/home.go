@@ -25,51 +25,8 @@ var kinds = []struct{ key, name, color string }{
 	{"compare", "비교", ""}, {"chart", "시각화", ""}, {"dash", "지표", ""},
 }
 
-// 별의 모양. 가로는 한 칸, 세로는 반 칸이 점 하나다. 위가 뾰족하고 아래가 둥근 뭉툭한 오각형이다.
-var starShape = []string{
-	".....YY.....",
-	"....YYYY....",
-	"...YYYYYY...",
-	"..YYYYYYYY..",
-	".YYYYYYYYYY.",
-	".YYYYYYYYYY.",
-	".YYYYYYYYYY.",
-	"..YYYYYYYY..",
-	"..YYYYYYYY..",
-	"...YYYYYY...",
-}
-
-// 얼굴은 몸 위에 어두운 색 글자로 올린다: 줄, 칸 → 글자.
-var starFace = map[[2]int]string{{2, 4}: "•", {2, 7}: "•", {3, 5}: "‿", {3, 6}: "‿"}
-
-// mascot 은 속을 채운 별을 줄마다 색 코드와 함께 돌려준다.
-// 꽉 찬 칸은 배경색으로 칠하고, 반만 찬 칸은 반 칸 블록(▀ ▄)을 쓴다. 네 조각 블록은 글꼴마다 어긋나 쓰지 않는다.
-func mascot() []string {
-	const fg, bg, ink, off = "\033[38;5;222m", "\033[48;5;222m", "\033[48;5;222;38;5;236;1m", "\033[0m"
-	var out []string
-	for r := 0; r+1 < len(starShape); r += 2 {
-		var b strings.Builder
-		for c := range starShape[r] {
-			top, bottom := starShape[r][c] == 'Y', starShape[r+1][c] == 'Y'
-			switch {
-			case top && bottom:
-				if ch, ok := starFace[[2]int{r / 2, c}]; ok {
-					b.WriteString(ink + ch + off)
-				} else {
-					b.WriteString(bg + " " + off)
-				}
-			case top:
-				b.WriteString(fg + "▀" + off)
-			case bottom:
-				b.WriteString(fg + "▄" + off)
-			default:
-				b.WriteString(" ")
-			}
-		}
-		out = append(out, b.String())
-	}
-	return out
-}
+// 별은 옅은 노랑이다.
+const star = "\033[38;5;229m"
 
 func (s *Session) paint(code, text string) string {
 	if !s.Color || code == "" {
@@ -100,27 +57,16 @@ func fitWidth(s string, w int) string {
 func (s *Session) home(st style, h Home, w int) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
-	d := func(t string) string { return st.dim + t + st.reset }
 	logo := []string{"✦ ╭─╮╶┬╴╭─╴╷  ╭─╮", "  ╰─╮ │ ├╴ │  ├─┤", "  ╰─╯ ╵ ╰─╴╰─╴╵ ╵"}
-	version := d("telescope-cli " + s.Version)
-	if s.Color {
-		// 색을 쓸 수 있으면 속을 채운 별을 그린다. 별이 로고보다 위아래로 한 줄씩 크다.
-		body := mascot()
-		rows := append(append([]string{""}, logo...), "")
-		for i := range body {
-			pad := strings.Repeat(" ", 19-width(rows[i]))
-			side := ""
-			if i == 2 {
-				side = "   " + version
-			}
-			line("  %s%s%s%s%s    %s%s", st.bold, st.accent, rows[i], st.reset, pad, body[i], side)
-		}
-	} else {
-		// 색이 없으면 채운 별은 속이 비어 보이므로 선으로 그린 별을 쓴다.
-		plain := []string{"   ╭──▴──╮ ·", "   │ •‿• │   " + version, " ˙ ╰─────╯"}
-		for i := range logo {
-			line("  %s %s", logo[i], plain[i])
-		}
+	y := func(t string) string { return s.paint(star, t) }
+	d := func(t string) string { return st.dim + t + st.reset }
+	mascot := []string{
+		"   " + y("╭──▴──╮") + " " + d("·"),
+		"   " + y("│") + " •‿• " + y("│") + "   " + d("telescope-cli "+s.Version),
+		" " + d("˙") + " " + y("╰─────╯"),
+	}
+	for i := range logo {
+		line("  %s%s%s%s %s", st.bold, st.accent, logo[i], st.reset, mascot[i])
 	}
 	line("")
 	status := "· telescope 연결됨"

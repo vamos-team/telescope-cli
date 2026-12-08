@@ -113,25 +113,3 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 		t.Errorf("명령 %v, 질문 %v, 화면 %d", cmds, asked, views)
 	}
 }
-
-func TestMascotIsFilledWithFaceOnTop(t *testing.T) {
-	rows := mascot()
-	if len(rows) != 5 {
-		t.Fatalf("줄 수 %d", len(rows))
-	}
-	for i, r := range rows {
-		if width(visible(r)) != 12 {
-			t.Errorf("%d번째 줄의 너비 %d: %q", i, width(visible(r)), visible(r))
-		}
-	}
-	// 눈과 입은 배경이 칠해진 칸 위에 있고, 서로 다른 줄에 있다.
-	if !strings.Contains(rows[2], "\033[48;5;222;38;5;236;1m•") || !strings.Contains(rows[3], "\033[48;5;222;38;5;236;1m‿") ||
-		strings.Contains(rows[2], "‿") || strings.Contains(rows[3], "•") {
-		t.Errorf("얼굴: %q / %q", rows[2], rows[3])
-	}
-	// 색이 있으면 채운 별, 없으면 선으로 그린 별이 나온다.
-	s := &Session{Version: "9.9", User: "가나", Color: true}
-	if out := s.home(newStyle(true), Home{}, 80); !strings.Contains(out, "\033[48;5;222m") || strings.Contains(out, "╭──▴──╮") {
-		t.Errorf("색이 있을 때:\n%s", out)
-	}
-}
