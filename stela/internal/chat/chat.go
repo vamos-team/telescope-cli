@@ -210,7 +210,7 @@ func (s *Session) Run(live bool) error {
 	st := newStyle(s.Color)
 	hasCanvas := s.banner(st, live)
 	first := true // 첫 화면의 번호는 첫 입력에서만 듣는다. 그 뒤의 "1" 은 에이전트에게 하는 대답일 수 있다
-	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out}
+	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out, color: s.Color}
 	defer ed.restore()
 	resume := ""
 	sig := make(chan os.Signal, 1)

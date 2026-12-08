@@ -31,7 +31,7 @@ import (
 	"stela/internal/view"
 )
 
-const version = "0.8.0"
+const version = "0.9.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {

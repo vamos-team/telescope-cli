@@ -113,3 +113,35 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 		t.Errorf("명령 %v, 질문 %v, 화면 %d", cmds, asked, views)
 	}
 }
+
+func TestSuggestCommands(t *testing.T) {
+	names := func(cs []command) string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, c.name)
+		}
+		return strings.Join(out, " ")
+	}
+	if found, picking := suggest("/"); !picking || len(found) != len(commands) {
+		t.Errorf("/ 만 치면 전부 보인다: %v", names(found))
+	}
+	if found, picking := suggest("/s"); !picking || names(found) != "/share /status" {
+		t.Errorf("/s: %v", names(found))
+	}
+	// 값을 넣는 중에는 그 명령의 쓰는 법만 보이고, 고르는 중이 아니다.
+	if found, picking := suggest("/canvas 17"); picking || names(found) != "/canvas" {
+		t.Errorf("/canvas 17: %v %v", names(found), picking)
+	}
+	for _, text := range []string{"질문입니다", "", "/없는명령", "/view 뒤에 값"} {
+		if found, _ := suggest(text); len(found) != 0 {
+			t.Errorf("%q 에는 목록이 없어야 한다: %v", text, names(found))
+		}
+	}
+	e := &lineEditor{}
+	found, picking := suggest("/")
+	for _, l := range e.menu(found, picking, 0, 40) {
+		if width(l) > 40 {
+			t.Errorf("좁은 창에서 줄이 넘칩니다: %q", l)
+		}
+	}
+}
