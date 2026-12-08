@@ -175,3 +175,29 @@ func TestLogoutAsksFirst(t *testing.T) {
 		t.Errorf("y 면 로그아웃하고 끝낸다: %d\n%s", n, out)
 	}
 }
+
+func TestMascotIsFilledWithFaceOnTop(t *testing.T) {
+	rows := mascot()
+	if len(rows) != 7 {
+		t.Fatalf("줄 수 %d", len(rows))
+	}
+	for i, r := range rows {
+		if width(visible(r)) != 22 {
+			t.Errorf("%d번째 줄의 너비 %d: %q", i, width(visible(r)), visible(r))
+		}
+	}
+	// 눈과 입은 색칠된 칸 위에 있고 서로 다른 줄에 있다.
+	const ink = "\033[48;5;222;38;5;236;1m"
+	if strings.Count(rows[3], ink+"•") != 2 || strings.Count(rows[4], ink+"‿") != 2 || strings.Contains(rows[3], "‿") || strings.Contains(rows[4], "•") {
+		t.Errorf("얼굴: %q / %q", rows[3], rows[4])
+	}
+	// 색이 있으면 채운 별, 없으면 선으로 그린 별이 나온다.
+	s := &Session{Version: "9.9", User: "가나", Color: true}
+	if out := s.home(newStyle(true), Home{}, 80); !strings.Contains(out, "\033[48;5;222m") || strings.Contains(out, "╭──▴──╮") {
+		t.Errorf("색이 있을 때:\n%s", out)
+	}
+	s.Color = false
+	if out := s.home(newStyle(false), Home{}, 80); strings.Contains(out, "\033[") || !strings.Contains(out, "╭──▴──╮") {
+		t.Errorf("색이 없을 때:\n%s", out)
+	}
+}
