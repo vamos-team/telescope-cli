@@ -1,0 +1,57 @@
+# stela 설계 (한 쪽)
+
+## 목적
+
+1. 공개 데이터는 telescope에서 조회합니다. 새로 수집하거나 파싱하지 않습니다.
+2. 사내 자료는 사용자 컴퓨터의 지정한 폴더에서만 읽습니다.
+3. 사용자가 평소 말하듯 요청하면 에이전트가 두 곳에서 자료를 찾아 답하고, telescope 캔버스에 정리합니다.
+4. 사용자가 캔버스를 직접 고치면, 에이전트가 그 상태를 읽고 다시 분석합니다.
+5. 최종 목적은 분석과 검토로 의사결정을 돕는 것입니다.
+
+## 구조
+
+```
+사용자 ── stela 대화 화면 ── Claude Code(에이전트) ── stela 도구 묶음 ── telescope 공개 API
+                                        └─ 사내 자료 폴더(읽기만)          └─ telescope 캔버스(브라우저)
+```
+
+- **대화 화면** (`internal/chat`): 질문을 받고, 에이전트가 하는 일을 한 줄씩 보여 주고, 답을 그립니다. 입력 칸 앞에 작업 중인 캔버스가 `[177번 이름]`으로 보입니다.
+- **에이전트 연결** (`internal/agent`): 설치된 Claude Code를 화면 없이 부릅니다. 읽기 도구만 주고, 파일 쓰기와 명령 실행, 웹 접근은 막습니다. 대화는 번호로 이어 갑니다.
+- **도구 묶음** (`internal/mcp`, `internal/tool`): 에이전트가 부르는 도구를 표준 입출력 MCP 서버로 내줍니다.
+- **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다.
+- **사내 자료** (`internal/local`): 지정한 폴더 안의 파일만 읽습니다.
+- **설정과 비밀 값** (`internal/config`, `internal/keychain`): 설정은 `~/.config/stela/config.json`, 토큰은 키체인에 둡니다.
+
+## 도구
+
+| 묶음 | 도구 |
+|---|---|
+| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `get_dashboard` |
+| 캔버스 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes` |
+| 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
+
+## 작업 중인 캔버스
+
+stela는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 캔버스에 올리고, 새 캔버스는 사용자가 분명히 말했을 때만 만듭니다. `stela canvas`, `/canvas`로 바꿉니다.
+
+## 하지 않는 것
+
+- 수집, 파싱, 적재, 임베딩 (telescope가 합니다)
+- 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
+- 자체 웹 화면 (telescope 캔버스를 씁니다)
+- telescope의 DB나 내부 경로에 직접 붙기
+
+## telescope에 기대는 것
+
+| 필요한 것 | 상태 |
+|---|---|
+| 문서 내용 검색 (`GET /api/v1/documents/search`) | telescope 이슈 #539. 반영되면 도구를 더합니다 |
+| 계정별·분기별 수치와 계정 키 목록 | telescope 이슈 #540 |
+| 오래 유지되는 로그인 (리프레시 토큰) | 반영됨. 한 번 로그인하면 14일 동안 유지됩니다 |
+
+## 알아 둘 것
+
+- 조회한 내용과 캔버스의 카드·메모는 에이전트 모델(Claude)로 전송됩니다.
+- 캔버스 조작은 로그인한 사용자의 권한으로 기록됩니다.
+- 숫자를 "조·억"으로 옮겨 말할 때 가벼운 모델은 틀릴 수 있습니다. 도구가 읽기 좋은 표기를 함께 주는 보완은 나중에 합니다.
+- Claude Code가 없을 때 모델 API를 직접 부르는 방식은 아직 없습니다.

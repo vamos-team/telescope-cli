@@ -1,0 +1,195 @@
+// Package agent 는 설치된 Claude Code 를 stela 의 도구 묶음에 연결해 실행한다.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// 테스트에서 바꿔 끼운다.
+var (
+	lookPath   = exec.LookPath
+	authStatus = func(ctx context.Context, bin string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, bin, "auth", "status", "--json")
+		cmd.Env = CleanEnv(os.Environ())
+		return cmd.Output()
+	}
+)
+
+// Available 은 claude 명령이 설치되어 있는지 본다.
+func Available() bool {
+	_, err := lookPath("claude")
+	return err == nil
+}
+
+// LoggedIn 은 Claude Code 의 로그인 상태다. 알 수 없으면 nil 이다.
+func LoggedIn() *bool {
+	bin, err := lookPath("claude")
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, _ := authStatus(ctx, bin)
+	// 로그인하지 않았을 때 종료 코드가 0이 아니어도 JSON 이 나오면 읽는다.
+	if len(out) == 0 {
+		return nil
+	}
+	var st struct {
+		LoggedIn *bool `json:"loggedIn"`
+	}
+	if json.Unmarshal(out, &st) != nil {
+		return nil
+	}
+	return st.LoggedIn
+}
+
+// CleanEnv 는 바깥 Claude Code 세션과 API 설정이 안쪽 실행에 섞이지 않게 변수를 뺀다.
+// CLAUDE_CODE_OAUTH_TOKEN 은 로그인에 쓰이므로 남긴다.
+func CleanEnv(env []string) []string {
+	drop := []string{"CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+	out := make([]string, 0, len(env))
+next:
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if key != "CLAUDE_CODE_OAUTH_TOKEN" {
+			for _, p := range drop {
+				if strings.HasPrefix(key, p) {
+					continue next
+				}
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// Options 는 실행 한 번의 설정이다.
+type Options struct {
+	Self        string // stela 실행 파일 경로
+	InternalDir string // 사내 자료 폴더. 비면 파일 읽기 도구를 주지 않는다. 있으면 claude 를 이 폴더에서 실행한다
+	Prompt      string // 비면 대화형
+	Model       string
+	Canvas      string // 지금 작업 중인 캔버스("177 「이름」"). 비면 정해진 캔버스가 없다
+	Stream      bool   // 진행 사건을 한 줄씩 JSON 으로 받는다(stela 의 대화 화면이 쓴다). Prompt 가 있어야 한다
+	Resume      string // 이어 갈 대화 번호. 비면 새 대화
+	Dialog      bool   // 대화 화면에서 부르는 것인가(되묻기 지침이 달라진다)
+}
+
+// 주지 않는 도구: 쓰기, 실행, 웹.
+var denied = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"}
+
+// resolveDir 는 사내 자료 폴더를 실제 절대 경로로 바꾼다. 폴더가 아니면 오류다.
+func resolveDir(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
+	}
+	if err != nil {
+		return "", errors.New("사내 자료 폴더를 찾지 못했습니다: " + dir)
+	}
+	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+		return "", errors.New("사내 자료 폴더가 폴더가 아닙니다: " + dir)
+	}
+	return abs, nil
+}
+
+// Command 는 claude 실행 명령을 만든다. 둘째 값은 임시 설정 파일을 지우는 함수다.
+//
+// 파일 도구가 사내 자료 폴더 밖을 읽지 못하게 세 가지를 한다.
+//   - --restricted: 파일 도구를 작업 폴더(--add-dir 포함) 안으로 가두고 사용자·프로젝트 설정의 허용 규칙과 훅을 무시한다.
+//   - --tools: 내장 도구를 Read, Grep, Glob 만 남긴다. 폴더가 없으면 내장 도구를 모두 뺀다.
+//   - 작업 폴더를 사내 자료 폴더로 둔다. stela 를 실행한 폴더가 함께 열리지 않게 한다.
+//
+// Read, Grep, Glob 은 --allowedTools 에 넣지 않는다. 이름만 넣으면 어느 경로든 묻지 않고 읽게 된다.
+// 작업 폴더 안의 읽기는 허용 규칙 없이도 된다.
+func Command(opt Options) (*exec.Cmd, func(), error) {
+	if opt.Self == "" {
+		return nil, nil, errors.New("stela 실행 파일 경로를 알 수 없습니다")
+	}
+	bin, err := lookPath("claude")
+	if err != nil {
+		return nil, nil, errors.New("Claude Code 를 찾지 못했습니다. claude 명령을 설치한 뒤 다시 실행해 주세요")
+	}
+	dir, err := resolveDir(opt.InternalDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"stela": map[string]any{"command": opt.Self, "args": []string{"mcp"}},
+	}})
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := os.CreateTemp("", "stela-mcp-*.json")
+	if err != nil {
+		return nil, nil, errors.New("임시 설정 파일을 만들지 못했습니다: " + err.Error())
+	}
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+	_, werr := f.Write(cfg)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		cleanup()
+		return nil, nil, errors.New("임시 설정 파일을 쓰지 못했습니다: " + werr.Error())
+	}
+
+	builtin := "" // 내장 도구 없음
+	if dir != "" {
+		builtin = "Read,Grep,Glob"
+	}
+	var args []string
+	// 여러 값을 받는 플래그가 질문을 삼키지 않게 질문을 맨 앞에 둔다.
+	if prompt := strings.TrimSpace(opt.Prompt); prompt != "" {
+		if strings.HasPrefix(prompt, "-") {
+			prompt = " " + prompt // 옵션으로 읽히지 않게 한다
+		}
+		args = append(args, "-p", prompt)
+	}
+	args = append(args,
+		"--mcp-config", path, "--strict-mcp-config",
+		"--restricted",
+		"--tools", builtin,
+		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(opt.Canvas, strings.TrimSpace(opt.Prompt) != "" && !opt.Dialog),
+		"--allowedTools", "mcp__stela",
+		"--disallowedTools", strings.Join(denied, ","),
+	)
+	if strings.TrimSpace(opt.Prompt) == "" {
+		// 대화 화면 아래에 지금 어느 캔버스에서 작업 중인지 늘 보이게 한다. 캔버스를 바꾸면 따라 바뀐다
+		st, _ := json.Marshal(map[string]any{"statusLine": map[string]any{
+			"type": "command", "command": shellQuote(opt.Self) + " statusline"}})
+		args = append(args, "--settings", string(st))
+	}
+	if opt.Stream && strings.TrimSpace(opt.Prompt) != "" {
+		args = append(args, "--output-format", "stream-json", "--verbose")
+	}
+	if opt.Resume != "" {
+		args = append(args, "--resume", opt.Resume)
+	}
+	if dir != "" {
+		args = append(args, "--add-dir", dir)
+	}
+	if opt.Model != "" {
+		args = append(args, "--model", opt.Model)
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = CleanEnv(os.Environ())
+	cmd.Dir = dir // 비면 지금 폴더. 그때는 파일 도구가 없다
+	return cmd, cleanup, nil
+}
+
+// shellQuote 는 경로를 셸에서 한 낱말로 읽히게 감싼다.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
