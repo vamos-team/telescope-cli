@@ -44,6 +44,9 @@ stela           # 대화 시작
 | `stela view` | 작업 중인 캔버스를 터미널 화면으로 엽니다 |
 | `stela canvas` | 내 캔버스 목록 (`*`는 작업 중인 캔버스) |
 | `stela canvas 177` | 작업할 캔버스를 정합니다 |
+| `stela share` | 작업 중인 캔버스를 함께 쓰는 사람을 봅니다 |
+| `stela share add 홍길동` | 찾아서 편집 권한으로 초대합니다 (보기 권한은 끝에 `view`) |
+| `stela share remove 홍길동` | 공유 명단에서 뺍니다 |
 | `stela model sonnet` | 에이전트 모델을 정합니다 (`opus`, `sonnet`, `haiku`, `default`) |
 | `stela tools` | 에이전트가 쓸 수 있는 도구 목록 |
 

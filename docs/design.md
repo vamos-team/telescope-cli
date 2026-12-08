@@ -28,7 +28,7 @@
 | 묶음 | 도구 |
 |---|---|
 | 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `find_in_document`, `get_dashboard` |
-| 캔버스 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes` |
+| 캔버스 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
 ## 작업 중인 캔버스
@@ -54,5 +54,6 @@ stela는 캔버스 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 - 조회한 내용과 캔버스의 카드·메모는 에이전트 모델(Claude)로 전송됩니다.
 - 캔버스 조작은 로그인한 사용자의 권한으로 기록됩니다.
+- 캔버스 공유는 소유자만 바꿀 수 있고, 초대는 수락 없이 바로 반영됩니다. 사람을 찾으면 이름, 부서, 직무가 에이전트 모델로 전송됩니다(사번은 보내지 않습니다).
 - 숫자를 "조·억"으로 옮겨 말할 때 가벼운 모델은 틀릴 수 있습니다. 도구가 읽기 좋은 표기를 함께 주는 보완은 나중에 합니다.
 - Claude Code가 없을 때 모델 API를 직접 부르는 방식은 아직 없습니다.

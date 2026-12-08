@@ -442,7 +442,7 @@ func arrayOf(kind, description string) map[string]any {
 // current 는 지금 보고 있는 캔버스 번호(비어 있을 수 있다), setCurrent 는 바꾼 번호를 저장한다.
 func Tools(c *api.Client, current func() string, setCurrent func(id string) error) []tool.Tool {
 	s := &svc{c: c, current: current, setCurrent: setCurrent, seen: map[string]*snapshot{}}
-	return []tool.Tool{
+	out := []tool.Tool{
 		{
 			Name: "list_canvases",
 			Description: "내가 볼 수 있는 캔버스 목록을 최근에 고친 순서로 보여 줍니다. " +
@@ -606,4 +606,5 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 			Run:    s.changes,
 		},
 	}
+	return append(out, shareTools(s)...)
 }

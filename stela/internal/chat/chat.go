@@ -171,6 +171,7 @@ const help = `  그냥 질문을 쓰면 됩니다. 예:
   /canvas          내 캔버스 목록
   /canvas 177      작업할 캔버스 정하기
   /canvas none     작업 중인 캔버스 비우기
+  /share           이 캔버스를 함께 쓰는 사람 (초대는 "홍길동 님 초대해 줘"처럼 말로)
   /model           지금 모델 보기
   /model sonnet    모델 바꾸기 (opus, sonnet, haiku. default 는 Claude Code 기본값)
   /new             새 대화 시작 (앞의 대화를 잊습니다)

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,7 +31,7 @@ import (
 	"stela/internal/view"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -54,6 +55,8 @@ func main() {
 		err = runTools()
 	case "view":
 		err = runView()
+	case "share":
+		err = runShare(args[1:])
 	case "canvas":
 		err = runCanvas(args[1:])
 	case "model":
@@ -85,6 +88,9 @@ func usage() {
   stela canvas       내 캔버스 목록을 보여 줍니다 (* 는 지금 작업 중인 캔버스)
   stela canvas 177   작업할 캔버스를 정합니다. 이후의 카드와 메모는 이 캔버스에 올라갑니다
   stela canvas none  작업 중인 캔버스를 비웁니다
+  stela share        작업 중인 캔버스를 누구와 함께 쓰는지 보여 줍니다
+  stela share add 홍길동         찾아서 편집 권한으로 초대합니다 (보기 권한: 끝에 view)
+  stela share remove 홍길동      공유 명단에서 뺍니다
   stela --canvas 177 "질문"   그 캔버스로 바꿔서 질문합니다
   stela model        지금 모델을 보여 줍니다
   stela model sonnet 모델을 정합니다 (opus, sonnet, haiku. default 는 Claude Code 기본값)
@@ -586,6 +592,11 @@ func runChat(o chatOpts) error {
 				return capture(func() error { return runCanvas(args) }), true
 			case "status":
 				return capture(runStatus), true
+			case "share":
+				if len(args) > 0 {
+					return "대화 중에는 \"홍길동 님을 이 캔버스에 초대해 줘\"처럼 말로 부탁해 주세요. 직접 하려면 대화 밖에서 stela share add <이름> 을 씁니다.", true
+				}
+				return capture(func() error { return runShare(nil) }), true
 			case "model":
 				once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
 				return capture(func() error { return runModel(args) }), true
@@ -601,6 +612,201 @@ func runChat(o chatOpts) error {
 		return sess.Once(ctx, o.prompt, tty)
 	}
 	return sess.Run(tty)
+}
+
+// runShare 는 작업 중인 캔버스의 공유 명단을 보여 주거나, 사람을 초대하거나 뺀다.
+func runShare(args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Server == "" {
+		return api.ErrNotLoggedIn
+	}
+	if cfg.CanvasID == "" {
+		return errors.New("작업 중인 캔버스가 없습니다. stela canvas <번호> 로 먼저 정해 주세요")
+	}
+	c := api.New(cfg.Server, auth.TokenSource(cfg))
+	c.Renew = auth.Renewer(cfg)
+	user := canvas.ForUser(c)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id := cfg.CanvasID
+	title := id + "번"
+	if cfg.CanvasName != "" {
+		title += " 「" + cfg.CanvasName + "」"
+	}
+	show := func(sh *canvas.Shares) {
+		fmt.Printf("%s 캔버스를 함께 쓰는 사람\n", title)
+		fmt.Printf("  소유자  %s\n", sh.OwnerName())
+		for _, m := range sh.Members {
+			fmt.Printf("  %-4s  %s\n", canvas.RoleName(m.Role), who(m.Name, m.Dept, ""))
+		}
+		if len(sh.Members) == 0 {
+			fmt.Println("  아직 초대한 사람이 없습니다. 초대하려면: stela share add <이름>")
+		}
+	}
+	if len(args) == 0 {
+		sh, err := user.Shares(ctx, id)
+		if err != nil {
+			return err
+		}
+		show(sh)
+		return nil
+	}
+	yes := false
+	var rest []string
+	for _, a := range args[1:] {
+		if a == "-y" || a == "--yes" {
+			yes = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	switch args[0] {
+	case "add":
+		role := "edit"
+		if n := len(rest); n > 0 {
+			switch strings.ToLower(rest[n-1]) {
+			case "view", "보기":
+				role, rest = "view", rest[:n-1]
+			case "edit", "편집":
+				rest = rest[:n-1]
+			}
+		}
+		q := strings.Join(rest, " ")
+		if q == "" {
+			return errors.New("초대할 사람의 이름이나 부서를 넣어 주세요. 예: stela share add 홍길동")
+		}
+		people, err := user.People(ctx, q)
+		if err != nil {
+			return err
+		}
+		sh, err := user.Shares(ctx, id)
+		if err != nil {
+			return err
+		}
+		var names []string
+		var ids []int64
+		for _, p := range people {
+			if p.ID == sh.OwnerID {
+				continue // 소유자는 초대 대상이 아니다
+			}
+			names = append(names, who(p.Name, p.Dept, p.Job))
+			ids = append(ids, p.ID)
+		}
+		if len(ids) == 0 && len(people) > 0 {
+			return errors.New("찾은 사람이 이 캔버스의 소유자입니다. 소유자는 초대할 필요가 없습니다")
+		}
+		if len(ids) == 0 {
+			return fmt.Errorf("\"%s\"에 맞는 사람을 찾지 못했습니다. 이름의 일부나 부서로 다시 찾아 보세요", q)
+		}
+		i, err := choose(names, fmt.Sprintf("%s 캔버스에 %s 권한으로 초대할까요?", title, canvas.RoleName(role)), yes)
+		if err != nil || i < 0 {
+			return err
+		}
+		after, what, err := user.Share(ctx, id, ids[i], role)
+		if err != nil {
+			return err
+		}
+		switch what {
+		case "same":
+			fmt.Printf("%s 님은 이미 %s 권한입니다. 바꾼 것이 없습니다.\n\n", names[i], canvas.RoleName(role))
+		case "changed":
+			fmt.Printf("✓ %s 님의 권한을 %s(으)로 바꿨습니다.\n\n", names[i], canvas.RoleName(role))
+		default:
+			fmt.Printf("✓ %s 님을 %s 권한으로 초대했습니다.\n\n", names[i], canvas.RoleName(role))
+		}
+		show(after)
+		return nil
+	case "remove", "rm":
+		q := strings.Join(rest, " ")
+		if q == "" {
+			return errors.New("뺄 사람의 이름을 넣어 주세요. 예: stela share remove 홍길동")
+		}
+		sh, err := user.Shares(ctx, id)
+		if err != nil {
+			return err
+		}
+		var names []string
+		var ids []int64
+		for _, m := range sh.Members {
+			if strings.Contains(m.Name, q) || strings.Contains(m.Dept, q) {
+				names = append(names, who(m.Name, m.Dept, ""))
+				ids = append(ids, m.UserID)
+			}
+		}
+		if len(ids) == 0 {
+			return fmt.Errorf("공유 명단에 \"%s\"에 맞는 사람이 없습니다. stela share 로 명단을 확인해 주세요", q)
+		}
+		i, err := choose(names, title+" 캔버스의 공유 명단에서 뺄까요? 빼면 이 캔버스를 더 볼 수 없게 됩니다.", yes)
+		if err != nil || i < 0 {
+			return err
+		}
+		after, _, err := user.Share(ctx, id, ids[i], "none")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("✓ %s 님을 공유 명단에서 뺐습니다.\n\n", names[i])
+		show(after)
+		return nil
+	}
+	return errors.New("쓸 수 있는 명령: stela share, stela share add <이름> [view], stela share remove <이름>")
+}
+
+// who 는 사람을 "이름 (부서, 직무)" 로 적는다.
+func who(name, dept, job string) string {
+	var extra []string
+	for _, v := range []string{dept, job} {
+		if v != "" {
+			extra = append(extra, v)
+		}
+	}
+	if name == "" {
+		name = "(이름 없음)"
+	}
+	if len(extra) == 0 {
+		return name
+	}
+	return name + " (" + strings.Join(extra, ", ") + ")"
+}
+
+// choose 는 후보 가운데 한 명을 고르게 하고 확인을 받는다. 고르지 않았으면 -1 을 돌려준다.
+// yes 가 참이면 묻지 않지만, 후보가 여럿이면 고를 수 없으므로 멈춘다.
+func choose(names []string, question string, yes bool) (int, error) {
+	tty := isTTY(os.Stdin) && isTTY(os.Stdout)
+	in := bufio.NewReader(os.Stdin)
+	i := 0
+	if len(names) > 1 {
+		fmt.Printf("%d명이 맞습니다.\n", len(names))
+		for n, name := range names {
+			fmt.Printf("  %d. %s\n", n+1, name)
+		}
+		if !tty || yes {
+			return -1, errors.New("누구인지 정할 수 없습니다. 이름을 더 자세히 넣어 주세요")
+		}
+		fmt.Print("몇 번인가요? (그만두려면 Enter) ")
+		line, _ := in.ReadString('\n')
+		n, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil || n < 1 || n > len(names) {
+			fmt.Println("그만두었습니다.")
+			return -1, nil
+		}
+		i = n - 1
+	}
+	if yes {
+		return i, nil
+	}
+	if !tty {
+		return -1, fmt.Errorf("%s 님이 맞는지 확인할 수 없습니다. 맞다면 끝에 -y 를 붙여 다시 실행해 주세요", names[i])
+	}
+	fmt.Printf("%s\n  %s\n계속하려면 y 를 눌러 주세요. [y/N] ", question, names[i])
+	line, _ := in.ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" && a != "ㅛ" && a != "네" && a != "예" {
+		fmt.Println("그만두었습니다.")
+		return -1, nil
+	}
+	return i, nil
 }
 
 // openView 는 지금 작업 중인 캔버스를 터미널 화면으로 연다. 설정을 다시 읽어, 대화 중에 바뀐 캔버스를 따른다.

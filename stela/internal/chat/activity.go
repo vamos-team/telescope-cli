@@ -50,6 +50,15 @@ func Activity(tool string, in map[string]any) string {
 		return with("문서 안에서 찾습니다", arg(in, "q"))
 	case "get_dashboard":
 		return with("주요 지표를 받습니다", strings.TrimSpace(arg(in, "companies")+" "+arg(in, "metrics")))
+	case "find_people":
+		return with("사람을 찾습니다", arg(in, "q"))
+	case "list_canvas_members":
+		return "공유 명단을 봅니다"
+	case "share_canvas":
+		if arg(in, "role") == "none" {
+			return "공유 명단에서 뺍니다"
+		}
+		return "캔버스에 초대합니다"
 	case "list_canvases":
 		return "캔버스 목록을 봅니다"
 	case "create_canvas":
