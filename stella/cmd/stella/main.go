@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"runtime"
@@ -31,6 +33,7 @@ import (
 	"stella/internal/telescope"
 	"stella/internal/tool"
 	"stella/internal/view"
+	"stella/internal/web"
 )
 
 const version = "0.16.0"
@@ -94,6 +97,7 @@ telescope 페이지에 정리합니다.
   stella page                   내 페이지 목록을 봅니다 (* 가 작업 중인 페이지)
   stella page 통신              이름의 일부나 번호로 작업할 페이지를 정합니다
   stella page none              작업 중인 페이지를 비웁니다
+  stella page open              작업 중인 페이지를 브라우저에서 엽니다 (내 컴퓨터 페이지는 이 컴퓨터 안에서만 열림)
   stella view                   작업 중인 페이지를 터미널 화면으로 엽니다
   stella "…보고서로 만들어 줘"  그림과 표가 든 보고서 파일을 만들어 브라우저에 띄웁니다
   stella --page 통신 "질문"     그 페이지로 바꿔서 질문합니다
@@ -675,6 +679,9 @@ func runPage(args []string) error {
 	if cfg.Server == "" {
 		return api.ErrNotLoggedIn
 	}
+	if len(args) == 1 && args[0] == "open" {
+		return pageOpen(true)
+	}
 	list, err := canvasList(cfg)
 	if err != nil {
 		return err
@@ -905,6 +912,9 @@ func runChat(o chatOpts) error {
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
 			case "page", "canvas":
+				if len(args) == 1 && args[0] == "open" { // 대화 화면이 켜져 있는 동안 브라우저 화면도 떠 있게 기다리지 않는다
+					return capture(func() error { return pageOpen(false) }), true
+				}
 				return capture(func() error { return runPage(args) }), true
 			case "status":
 				return capture(runStatus), true
@@ -1221,32 +1231,16 @@ func openView() (string, error) {
 	c.Renew = auth.Renewer(cfg)
 	id := cfg.CanvasID
 	user := canvas.ForUser(c, localPages(cfg))
-	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
+	run := toolRunner(c, cfg)
 	var open func() error
-	if !canvas.IsLocal(id) {
+	if canvas.IsLocal(id) {
+		open = func() error { return openLocalPage(id, user, run) }
+	} else {
 		open = func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() }
 	}
 	src := view.Source{
 		Canvas: func(ctx context.Context) (map[string]any, error) { return user.Read(ctx, id) },
-		Tool: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-			for _, t := range lookup {
-				if t.Name != name {
-					continue
-				}
-				raw, _ := json.Marshal(args)
-				v, err := t.Run(ctx, raw)
-				if err != nil {
-					return nil, err
-				}
-				b, err := json.Marshal(v)
-				if err != nil {
-					return nil, err
-				}
-				var m map[string]any
-				return m, json.Unmarshal(b, &m)
-			}
-			return nil, errors.New("없는 도구입니다: " + name)
-		},
+		Tool:   run,
 		AddTable: func(ctx context.Context, tableID string, rows, cols []int) error {
 			return user.AddTable(ctx, id, tableID, rows, cols)
 		},
@@ -1266,11 +1260,38 @@ func runView() error {
 		return errors.New("페이지 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다")
 	}
 	ask, err := openView()
-	if err != nil || ask == "" {
-		return err
+	if err == nil && ask != "" {
+		fmt.Println("› " + ask)
+		err = runChat(chatOpts{prompt: ask})
 	}
-	fmt.Println("› " + ask)
-	return runChat(chatOpts{prompt: ask})
+	waitPageServers()
+	return err
+}
+
+// waitPageServers 는 페이지 화면에서 o 로 띄운 브라우저 화면이 있으면 Ctrl+C 까지 띄워 둔다(stella view 가 바로 끝나 화면이 닫히지 않게).
+func waitPageServers() {
+	pageServersMu.Lock()
+	var open []*web.Server
+	for _, s := range pageServers {
+		select {
+		case <-s.Done():
+		default:
+			open = append(open, s)
+		}
+	}
+	pageServersMu.Unlock()
+	if len(open) == 0 {
+		return
+	}
+	fmt.Println("브라우저 화면이 열려 있습니다. 다 보셨으면 Ctrl+C 를 눌러 닫아 주세요.")
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	<-sig
+	for _, s := range open {
+		_ = s.Close()
+	}
+	fmt.Println("브라우저 화면을 닫았습니다.")
 }
 
 // runClaude 는 Claude Code 의 화면을 그대로 띄운다(stella 의 도구가 연결된 채로). 문제를 살필 때 쓴다.
@@ -1350,4 +1371,119 @@ func markName(m map[string]any) string {
 		return name + " " + localMark
 	}
 	return name
+}
+
+// toolRunner 는 이름으로 조회 도구를 불러 결과를 JSON 모양 그대로 돌려준다. 페이지 화면이 쓴다.
+func toolRunner(c *api.Client, cfg *config.Config) func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
+	return func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		for _, t := range lookup {
+			if t.Name != name {
+				continue
+			}
+			raw, _ := json.Marshal(args)
+			v, err := t.Run(ctx, raw)
+			if err != nil {
+				return nil, err
+			}
+			b, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
+			}
+			var m map[string]any
+			return m, json.Unmarshal(b, &m)
+		}
+		return nil, errors.New("없는 도구입니다: " + name)
+	}
+}
+
+// pageServers 는 이 stella 가 띄운 브라우저 화면이다. 같은 페이지는 한 번만 띄우고 다시 열 때 그 주소를 쓴다.
+var (
+	pageServersMu sync.Mutex
+	pageServers   = map[string]*web.Server{}
+)
+
+// startLocalPage 는 내 컴퓨터 페이지의 브라우저 화면을 띄운다(이미 떠 있으면 그것을 쓴다).
+func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error)) (*web.Server, error) {
+	pageServersMu.Lock()
+	defer pageServersMu.Unlock()
+	if s, ok := pageServers[id]; ok {
+		select {
+		case <-s.Done():
+		default:
+			return s, nil
+		}
+	}
+	dir := func() string {
+		cfg, err := config.Load()
+		if err != nil {
+			return ""
+		}
+		return cfg.InternalDir
+	}
+	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain})
+	if err != nil {
+		return nil, err
+	}
+	pageServers[id] = s
+	return s, nil
+}
+
+func openLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error)) error {
+	s, err := startLocalPage(id, user, run)
+	if err != nil {
+		return err
+	}
+	return exec.Command("open", s.URL).Run()
+}
+
+// pageOpen 은 작업 중인 페이지를 브라우저로 연다. 내 컴퓨터 페이지는 이 컴퓨터 안에 화면을 띄운다.
+// wait 이면(stella page open) Ctrl+C 까지 기다렸다 닫고, 아니면(대화 화면의 /page open) stella 가 꺼질 때까지 둔다.
+func pageOpen(wait bool) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Server == "" {
+		return api.ErrNotLoggedIn
+	}
+	id := cfg.CanvasID
+	if id == "" {
+		return errors.New("작업 중인 페이지가 없습니다. stella page 로 목록을 보고 stella page <번호> 로 정해 주세요")
+	}
+	if !canvas.IsLocal(id) {
+		if err := exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run(); err != nil {
+			return errors.New("브라우저를 열지 못했습니다")
+		}
+		fmt.Println("✓ telescope 페이지를 브라우저에서 열었습니다.")
+		return nil
+	}
+	c := api.New(cfg.Server, auth.TokenSource(cfg))
+	c.Renew = auth.Renewer(cfg)
+	user := canvas.ForUser(c, localPages(cfg))
+	s, err := startLocalPage(id, user, toolRunner(c, cfg))
+	if err != nil {
+		return err
+	}
+	if err := exec.Command("open", s.URL).Run(); err != nil {
+		fmt.Println("브라우저를 열지 못했습니다. 아래 주소를 브라우저에 붙여 넣어 주세요(이 컴퓨터에서만 열립니다).")
+		fmt.Println(s.URL)
+	} else {
+		fmt.Printf("✓ 「%s」 내 컴퓨터 페이지를 브라우저에서 열었습니다.\n", cfg.CanvasName)
+	}
+	if !wait {
+		fmt.Println("  stella 를 끄면 브라우저 화면도 닫힙니다.")
+		return nil
+	}
+	defer s.Close()
+	fmt.Println("  이 창을 닫거나 Ctrl+C 를 누르면 브라우저 화면도 닫힙니다.")
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	select {
+	case <-sig:
+	case <-s.Done():
+	}
+	fmt.Println("브라우저 화면을 닫았습니다.")
+	return nil
 }

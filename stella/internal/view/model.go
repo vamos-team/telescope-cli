@@ -59,7 +59,7 @@ const (
 
 type model struct {
 	whole bool // 표 카드에서 표 전체를 보이고 고른 행을 칠한다
-	local bool // 내 컴퓨터 페이지다(브라우저로 열 수 없고, 사내 자료 카드가 있을 수 있다)
+	local bool // 내 컴퓨터 페이지다(브라우저 화면은 이 컴퓨터 안에서만 뜨고, 사내 자료 카드가 있을 수 있다)
 	src   Source
 	name  string // "177번 이름"
 	cards map[string]*card

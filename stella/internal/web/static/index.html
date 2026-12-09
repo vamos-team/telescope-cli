@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>stella 페이지</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header id="top">
+  <div class="title">
+    <div id="name">페이지를 읽는 중입니다…</div>
+    <div id="meta" class="sub"></div>
+  </div>
+  <span class="badge local">이 컴퓨터에만 저장</span>
+  <div class="tools">
+    <button id="btnMemo" type="button" title="메모를 새로 씁니다">＋ 메모</button>
+    <button id="btnFit" type="button" title="카드가 모두 보이게 맞춥니다">전체 보기</button>
+    <button id="btnOut" type="button" title="작게 봅니다">－</button>
+    <button id="btnIn" type="button" title="크게 봅니다">＋</button>
+    <button id="btnReload" type="button" title="페이지를 다시 읽습니다">다시 읽기</button>
+  </div>
+</header>
+<div id="notice" hidden></div>
+<main>
+  <section id="board" tabindex="0" aria-label="페이지 판">
+    <div id="world">
+      <svg id="links" aria-hidden="false"></svg>
+    </div>
+    <div id="empty" hidden>아직 카드가 없습니다. 대화 화면에서 자료를 찾아 올리거나, 위의 ＋ 메모로 시작해 보세요.</div>
+  </section>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<footer id="status">카드를 끌어 옮기고, 눌러 내용을 봅니다. 빈 곳을 끌면 판이 움직이고, Ctrl(⌘)을 누른 채 휠을 돌리면 크기가 바뀝니다.</footer>
+<script src="/app.js"></script>
+</body>
+</html>

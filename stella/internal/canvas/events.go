@@ -530,34 +530,9 @@ func (s *svc) updateMemo(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	var e event
-	kind := ""
-	for _, c := range d.Cards {
-		if !strings.EqualFold(str(c, "id"), in.TargetID) {
-			continue
-		}
-		if str(c, "kind") == "memo" {
-			if strings.TrimSpace(in.Text) == "" {
-				return nil, errors.New("메모 카드의 글은 비울 수 없습니다. 메모를 없애려면 remove_card 를 써 주세요")
-			}
-			kind = "메모 카드 본문"
-			e = event{"type": "edit_memo", "cardId": in.TargetID, "text": in.Text, "baseVersion": int(num(c, "textVersion"))}
-		} else {
-			kind = "카드 메모"
-			e = event{"type": "set_card_memo", "cardId": in.TargetID, "text": in.Text, "baseVersion": int(num(c, "memoVersion"))}
-		}
-	}
-	for _, l := range d.Links {
-		if e == nil && strings.EqualFold(l.ID, in.TargetID) {
-			if strings.TrimSpace(in.Text) != "" && !IsLocal(id) && touchesSummary(d, l.Source, l.Target) {
-				return nil, errSummaryMemo
-			}
-			kind = "선 메모"
-			e = event{"type": "set_link_memo", "linkId": in.TargetID, "text": in.Text, "baseVersion": l.MemoVersion}
-		}
-	}
-	if e == nil {
-		return nil, errors.New("그 ID 의 카드나 연결이 이 페이지에 없습니다. open_canvas 로 다시 확인해 주세요")
+	e, kind, err := memoEvent(d, id, in.TargetID, in.Text)
+	if err != nil {
+		return nil, err
 	}
 	resp, retried, err := s.post(ctx, id, []event{e})
 	if err != nil {
@@ -688,3 +663,31 @@ func touchesSummary(d *detail, a, b string) bool {
 	}
 	return false
 }
+
+// memoEvent 는 카드나 연결 하나의 글을 고치는 이벤트를 만든다. 메모 카드는 본문, 다른 카드는 카드 메모, 연결은 선 메모다.
+// kind 는 무엇을 고쳤는지 사람이 읽는 이름이다.
+func memoEvent(d *detail, id, target, text string) (event, string, error) {
+	for _, c := range d.Cards {
+		if !strings.EqualFold(str(c, "id"), target) {
+			continue
+		}
+		if str(c, "kind") == "memo" {
+			if strings.TrimSpace(text) == "" {
+				return nil, "", errors.New("메모 카드의 글은 비울 수 없습니다. 메모를 없애려면 remove_card 를 써 주세요")
+			}
+			return event{"type": "edit_memo", "cardId": target, "text": text, "baseVersion": int(num(c, "textVersion"))}, "메모 카드 본문", nil
+		}
+		return event{"type": "set_card_memo", "cardId": target, "text": text, "baseVersion": int(num(c, "memoVersion"))}, "카드 메모", nil
+	}
+	for _, l := range d.Links {
+		if strings.EqualFold(l.ID, target) {
+			if strings.TrimSpace(text) != "" && !IsLocal(id) && touchesSummary(d, l.Source, l.Target) {
+				return nil, "", errSummaryMemo
+			}
+			return event{"type": "set_link_memo", "linkId": target, "text": text, "baseVersion": l.MemoVersion}, "선 메모", nil
+		}
+	}
+	return nil, "", errNoTarget
+}
+
+var errNoTarget = errors.New("그 ID 의 카드나 연결이 이 페이지에 없습니다. open_canvas 로 다시 확인해 주세요")

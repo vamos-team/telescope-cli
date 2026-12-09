@@ -228,3 +228,71 @@ func TestLocalPageServerRules(t *testing.T) {
 		t.Errorf("서버 실패: %v", l)
 	}
 }
+
+// 브라우저 화면에서 하는 조작(옮기기, 메모, 글 고치기, 잇기, 끊기)은 파일에만 저장되고 다음 canvas_changes 에 나온다.
+func TestUserEditsLocalPage(t *testing.T) {
+	e := setup(t)
+	id := e.run(t, "create_canvas", `{"name":"화면 시험","where":"local"}`)["canvas_id"].(string)
+	table := e.run(t, "add_table_card", `{"table_id":"T1","rows":[0],"cols":[1]}`)["card_id"].(string)
+	e.run(t, "open_canvas", `{}`) // 기준선
+
+	u := ForUser(nil, e.local)
+	ctx := t.Context()
+	st := u.Stamp(id)
+	x, y := 500.0, 40.0
+	memo, err := u.AddMemo(ctx, id, "브라우저에서 쓴 메모", &x, &y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Stamp(id) == st || st == "" {
+		t.Errorf("고친 뒤 표시가 바뀌어야 합니다: %q", st)
+	}
+	if err := u.Move(ctx, id, table, 120, 80); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.SetText(ctx, id, memo, "고친 메모"); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.SetText(ctx, id, table, "표에 붙인 메모"); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.SetText(ctx, id, memo, "  "); err == nil {
+		t.Error("메모 카드의 글을 비우면 안 됩니다")
+	}
+	link, err := u.Link(ctx, id, memo, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Link(ctx, id, memo, memo); err == nil {
+		t.Error("같은 카드끼리 이으면 안 됩니다")
+	}
+	if err := u.SetText(ctx, id, link, "근거"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := u.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tc map[string]any
+	for _, c := range p["cards"].([]any) {
+		if m := c.(map[string]any); m["card_id"] == table {
+			tc = m
+		}
+	}
+	if tc["x"] != float64(120) || tc["memo"] != "표에 붙인 메모" || p["links"].([]any)[0].(map[string]any)["memo"] != "근거" {
+		t.Fatalf("읽기: %v", p)
+	}
+	e.reload()
+	lines := strings.Join(toStrings(e.run(t, "canvas_changes", `{}`)["changes"]), "\n")
+	for _, want := range []string{"고친 메모", "표에 붙인 메모", "근거"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("canvas_changes 에 %q 가 없습니다:\n%s", want, lines)
+		}
+	}
+	if err := u.Unlink(ctx, id, link); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.f.posts) != 0 {
+		t.Fatalf("서버로 보냈습니다: %v", e.f.posts)
+	}
+}
