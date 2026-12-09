@@ -47,6 +47,7 @@ func tableLines(t map[string]any, only, cols, mark []int, w int, color bool) []s
 		label string
 		vals  []any
 		mark  bool
+		raw   bool // 주당 금액처럼 단위를 바꾸면 안 되는 행
 	}
 	var rows []line
 	var all []float64
@@ -64,14 +65,14 @@ func tableLines(t map[string]any, only, cols, mark []int, w int, color bool) []s
 			label = strings.Repeat("  ", int(depth)-1) + label
 		}
 		vs, _ := r["values"].([]any)
-		l := line{label: label, mark: marked[int(n)]}
+		l := line{label: label, mark: marked[int(n)], raw: perShare(label)}
 		for _, c := range cols {
 			var v any
 			if c >= 0 && c < len(vs) {
 				v = vs[c]
 			}
 			l.vals = append(l.vals, v)
-			if f, ok := v.(float64); ok {
+			if f, ok := v.(float64); ok && !l.raw {
 				all = append(all, f)
 			}
 		}
@@ -106,7 +107,11 @@ func tableLines(t map[string]any, only, cols, mark []int, w int, color bool) []s
 			s := "-"
 			switch x := v.(type) {
 			case float64:
-				s = number(x, div)
+				if r.raw {
+					s = number(x, 1)
+				} else {
+					s = number(x, div)
+				}
 			case string:
 				s = x
 			}
@@ -141,7 +146,16 @@ func tableLines(t map[string]any, only, cols, mark []int, w int, color bool) []s
 
 	var out []string
 	if unit != "" {
-		out = append(out, "단위: "+unit)
+		u := "단위: " + unit
+		if div != 1 {
+			for _, r := range rows {
+				if r.raw {
+					u += " · 주당 금액 행은 원 그대로"
+					break
+				}
+			}
+		}
+		out = append(out, u)
 	}
 	h := strings.Repeat(" ", lw+2)
 	for i := 0; i < show; i++ {

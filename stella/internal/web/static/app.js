@@ -23,7 +23,7 @@
   var board = $("board"), world = $("world"), svg = $("links"), panel = null; // 펼친 카드나 작은 창의 내용 칸(그때그때 바뀝니다)
 
   var state = {
-    page: null, stamp: "", cards: [], links: [], byId: {},
+    page: null, stamp: "", cards: [], links: [], byId: {}, raw: {},
     sel: null,          // {type:"card"|"link"|"new", id}
     linkFrom: null,     // 잇기 중인 카드 번호
     view: { x: 40, y: 40, z: 1 },
@@ -213,6 +213,7 @@
           if (co) state.company[id] = co;
           if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] > .t'); if (el) el.textContent = t; }
           var c = state.byId[id];
+          state.raw[id] = j;
           if (c) {
             state.snips[id] = makeSnip(c, j);
             var card = world.querySelector('[data-id="' + id + '"]');
@@ -284,12 +285,13 @@
       var pick = {};
       (c.rows || []).forEach(function (r) { pick[Number(r)] = true; });
       var any = Object.keys(pick).length > 0;
+      var sc = scaler(t, [col], any ? pick : null);
       (t.rows || []).forEach(function (r, i) {
         var no = r.r === undefined || r.r === null ? i : Number(r.r);
         if ((any && !pick[no]) || out.length >= 4) return;
-        out.push({ v: [str(r.label), fmt((r.values || [])[col])] });
+        out.push({ v: [str(r.label), sc.fmt((r.values || [])[col], r.label)] });
       });
-      var cap = [names[col] ? str(names[col]) : "", t.unit ? "단위 " + t.unit : ""].filter(Boolean).join(" · ");
+      var cap = [names[col] ? str(names[col]) : "", sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율은 그대로" : ""].filter(Boolean).join(" · ");
       if (cap) out.unshift({ hint: cap });
     } else if (j.doc) {
       var d = j.doc, kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
@@ -682,30 +684,92 @@
     return n.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
   }
 
+  // ---- 금액 단위 ----
+  // 공시 표의 단위가 원·천원·백만원이면 고른 단위(자동이면 표의 큰 값에 맞춰)로 바꿔 보인다.
+  // 주당 금액 행(주당이익 등)과 단위가 금액이 아닌 표(%, 주 등)는 그대로 둔다. 바꾼 것은 보기에만 쓰고 페이지에는 저장하지 않는다.
+  var UNIT_KEY = "stella-unit";
+  var WON = { "원": 1, "천원": 1e3, "백만원": 1e6, "억원": 1e8, "조원": 1e12 };
+  // keepUnit 은 금액 표 안에서도 단위를 바꾸면 안 되는 행(주당 금액, 주식 수, 비율)인지 본다.
+  // 행마다 단위가 오지 않아(표 하나에 단위 하나) 계정 이름으로 가린다. "보통주 당기순이익"처럼 "주"와 "당기"가 붙은 것은 주당이 아니다.
+  function keepUnit(label) {
+    var l = str(label).replace(/주\s*당기/g, "");
+    return /주당|\b(EPS|BPS|DPS)\b|주식\s*수|주식의\s*수|발행주식|\(주\)|%|(율|비율|배수)\s*(\([^)]*\))?\s*$/i.test(l);
+  }
+  function scaler(t, cols, pick) {
+    var base = str(t.unit).replace(/\s/g, ""), mult = WON[base], choice = $("unit").value;
+    var plain = { label: str(t.unit), fmt: function (v) { return fmt(v); }, changed: false };
+    if (!mult || choice === "raw") return plain;
+    var target = choice;
+    if (choice === "auto") {
+      var big = 0;
+      (t.rows || []).forEach(function (r, i) {
+        var no = r.r === undefined || r.r === null ? i : Number(r.r);
+        if ((pick && !pick[no]) || keepUnit(r.label)) return;
+        cols.forEach(function (ci) { var n = Number((r.values || [])[ci]); if (isFinite(n)) big = Math.max(big, Math.abs(n * mult)); });
+      });
+      target = big >= 1e10 ? "억원" : big >= 1e7 ? "백만원" : base;
+      if (WON[target] < mult) target = base; // 공시보다 작은 단위로는 내리지 않는다
+    }
+    if (target === base) return plain;
+    var f = mult / WON[target], someRaw = false;
+    return {
+      label: target + " (공시 " + base + "에서 바꿈, 반올림)",
+      changed: true,
+      fmt: function (v, label) {
+        if (v === null || v === undefined || v === "") return "";
+        var n = Number(v);
+        if (!isFinite(n)) return str(v);
+        if (keepUnit(label)) { someRaw = true; return fmt(v); }
+        var x = n * f, a = Math.abs(x);
+        return x.toLocaleString("ko-KR", { maximumFractionDigits: a === 0 || a >= 100 ? 0 : a >= 1 ? 1 : 2 });
+      },
+      rawUsed: function () { return someRaw; }
+    };
+  }
+  function restyle() {
+    sessionStorage.setItem(UNIT_KEY, $("unit").value);
+    Object.keys(state.raw).forEach(function (id) { if (state.byId[id]) state.snips[id] = makeSnip(state.byId[id], state.raw[id]); });
+    var keep = state.editing;
+    if (keep) { // 쓰던 글이 있으면 펼친 카드는 그대로 두고 맛보기만 바꾼다
+      Array.prototype.forEach.call(world.querySelectorAll(".card"), function (el) {
+        var c = state.byId[el.getAttribute("data-id")], old = el.querySelector(":scope > .s");
+        if (c && old) el.replaceChild(snipEl(c), old);
+      });
+      Array.prototype.forEach.call(world.querySelectorAll(".detail, .pop"), function (box) {
+        Array.prototype.forEach.call(box.querySelectorAll("*"), function (n) { if (n._rerender) n._rerender(); });
+      });
+    } else draw();
+    status("표 금액을 " + $("unit").selectedOptions[0].textContent + "(으)로 보입니다. 보기만 바뀌고 페이지에는 저장하지 않습니다.");
+  }
+
   function renderTable(body, c, t) {
     var names = t.cols || [];
     var cols = (c.cols && c.cols.length ? c.cols : names.map(function (_, i) { return i; })).map(Number);
     var pick = {};
     (c.rows || []).forEach(function (r) { pick[Number(r)] = true; });
     var only = Object.keys(pick).length > 0; // 고른 행이 없으면 표 전체를 보입니다
-    var meta = [t.basis, t.unit ? "단위 " + t.unit : ""].filter(Boolean).join(" · ");
-    if (meta) body.appendChild(h("p", { class: "hint", text: meta }));
+    var meta = h("p", { class: "hint" });
+    body.appendChild(meta);
     var wrap = h("div", { class: "tw" });
     var toggle = h("button", { type: "button", text: "표 전체 보기" });
     function render() {
       wrap.textContent = "";
+      var sc = scaler(t, cols, only ? pick : null);
       var head = h("tr", null, h("th", { text: "계정" }), cols.map(function (i) { return h("th", { text: str(names[i]) }); }));
       var rows = (t.rows || []).map(function (r, i) {
         var no = r.r === undefined || r.r === null ? i : Number(r.r);
         if (only && !pick[no]) return null;
         var vals = r.values || [];
-        return h("tr", { class: pick[no] && !only ? "pick" : null }, h("td", { text: str(r.label) }), cols.map(function (ci) { return h("td", { text: fmt(vals[ci]) }); }));
+        return h("tr", { class: pick[no] && !only ? "pick" : null }, h("td", { text: str(r.label) }), cols.map(function (ci) { return h("td", { text: sc.fmt(vals[ci], r.label) }); }));
       });
       wrap.appendChild(h("table", { class: "t" }, h("thead", null, head), h("tbody", null, rows)));
+      meta.textContent = [t.basis, sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율 행은 그대로" : ""].filter(Boolean).join(" · ");
+      meta.hidden = !meta.textContent;
       if (!only) wrap.appendChild(h("p", { class: "hint", text: "칠한 줄이 이 카드에 고른 행입니다." }));
       if (t.truncated) wrap.appendChild(h("p", { class: "hint", text: "표가 길어 앞부분만 읽었습니다." }));
       toggle.textContent = only ? "표 전체 보기" : "고른 행만 보기";
     }
+    body._rerender = render; // 단위를 바꾸면 펼친 표만 다시 그린다(쓰던 메모는 두고)
     toggle.addEventListener("click", function () {
       only = !only; render();
       var open = body.closest(".card.open, .pop");
@@ -1187,6 +1251,8 @@
     if (saved && MODE_NAME[saved]) { $("arrangeBy").value = saved; state.frameMode = saved; state.frames = true; $("btnFrames").setAttribute("aria-pressed", "true"); }
   })();
   $("btnArrange").addEventListener("click", startArrange);
+  (function () { var u = sessionStorage.getItem(UNIT_KEY); if (u && Array.prototype.some.call($("unit").options, function (o) { return o.value === u; })) $("unit").value = u; })();
+  $("unit").addEventListener("change", restyle);
   $("arrStyle").addEventListener("change", relayout);
   $("arrGap").addEventListener("change", relayout);
   $("btnArrSave").addEventListener("click", saveArrange);
@@ -1200,7 +1266,7 @@
   $("btnIn").addEventListener("click", function () { zoom(1.2); });
   $("btnOut").addEventListener("click", function () { zoom(1 / 1.2); });
   $("btnReload").addEventListener("click", function () {
-    state.content = {}; state.titles = {}; state.snips = {};
+    state.content = {}; state.titles = {}; state.snips = {}; state.raw = {};
     load(false).then(function () { notice("페이지를 다시 읽었습니다."); }).catch(function (e) { notice(e.message, true); });
   });
   document.addEventListener("keydown", function (e) {

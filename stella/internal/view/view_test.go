@@ -358,3 +358,16 @@ func TestFileCardLines(t *testing.T) {
 		t.Error("LineRange")
 	}
 }
+
+func TestPerShareRowsKeepUnit(t *testing.T) {
+	for _, l := range []string{"기본주당순이익", "희석 주당 이익", "EPS", "발행주식수", "유통 주식 수", "부채비율(%)", "유효이자율"} {
+		if !perShare(l) {
+			t.Errorf("%q 는 단위를 바꾸지 않을 행입니다", l)
+		}
+	}
+	for _, l := range []string{"영업수익", "보통주 당기순이익", "지배기업 소유주 당기순이익", "환율변동효과", "우선주당기순이익"} {
+		if perShare(l) {
+			t.Errorf("%q 는 금액 행입니다", l)
+		}
+	}
+}
