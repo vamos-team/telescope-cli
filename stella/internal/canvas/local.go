@@ -28,6 +28,7 @@ var readInternal = local.ReadText
 type Local struct {
 	Dir         string // 페이지 파일을 두는 폴더(설정 폴더 아래 pages)
 	InternalDir string // 사내 자료 폴더. 사내 자료 카드의 경로를 확인할 때 쓴다
+	User        string // 로그인한 사용자 이름. 질문 메모의 만든 사람으로 적는다
 }
 
 var localRe = regexp.MustCompile(`^L[0-9a-f]{8}$`)
@@ -171,10 +172,13 @@ func (l Local) create(name, quarter string, from *detail) (*detail, error) {
 			}
 			n := map[string]any{}
 			for _, k := range []string{"id", "kind", "x", "y", "tableId", "rows", "cols", "vcol", "docId", "panel",
-				"text", "memo", "sources", "path", "from", "to"} {
+				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId"} {
 				if v, ok := c[k]; ok && v != nil {
 					n[k] = v
 				}
+			}
+			if who := personOf(c["createdBy"]); who != "" {
+				n["createdBy"] = map[string]any{"name": who} // 이름만 가져온다(서버의 사용자 번호는 두지 않는다)
 			}
 			d.Cards = append(d.Cards, n)
 		}
@@ -314,7 +318,11 @@ func applyLocal(d *detail, e event) (bool, error) {
 	case "add_dash":
 		return add(map[string]any{"kind": "dash", "panel": str(e, "panel")})
 	case "add_memo":
-		return add(map[string]any{"kind": "memo", "text": str(e, "text")})
+		c := map[string]any{"kind": "memo", "text": str(e, "text")}
+		if n := personOf(e["createdBy"]); n != "" {
+			c["createdBy"] = map[string]any{"name": n}
+		}
+		return add(c)
 	case "add_file":
 		c := map[string]any{"kind": "file", "path": str(e, "path")}
 		for _, k := range []string{"from", "to"} {

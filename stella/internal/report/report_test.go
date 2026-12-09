@@ -128,7 +128,7 @@ func TestWriteReport(t *testing.T) {
 	}
 	opened := ""
 	o := Options{Dir: dir, Open: func(p string) error { opened = p; return nil }, Page: func(context.Context) (*Page, error) {
-		return &Page{Name: "통신 3사", Cards: []Source{{Kind: "table", TableID: "tbl-1"}, {Kind: "doc", DocID: "7"}, {Kind: "doc", DocID: "8"}, {Kind: "memo", Text: "3분기가 가장 나빴다 <b>"}}}, nil
+		return &Page{Name: "통신 3사", Cards: []Source{{Kind: "table", TableID: "tbl-1"}, {Kind: "doc", DocID: "7"}, {Kind: "doc", DocID: "8"}, {Kind: "memo", Text: "3분기가 가장 나빴다 <b>"}, {Kind: "analyst_view", Text: "AI 의견 제목"}, {Kind: "summary", Text: "AI 정리 제목"}}}, nil
 	}}
 	blocks := []map[string]any{
 		{"type": "text", "text": "첫 문단입니다.\n이어지는 줄입니다.\n\n- 목록 하나 ==핵심 구절== [[손익]]\n- **굵게** <script>alert(1)</script> 짝 없는 **기호 [[가이던스]]"},
@@ -170,11 +170,11 @@ func TestWriteReport(t *testing.T) {
 		// 인용: 원문에서 가져오고 구절을 칠한다. 판독 표시는 뗀다.
 		"<mark>17.8조 → 17.0조 &lt;하향&gt;</mark>", "<mark>고객 감사 패키지 5,000억 원</mark>", "telescope 문서 7 · 11쪽", "그림을 모델이 읽은 글이라",
 		"참고한 페이지 「통신 3사」", `<li class="used"><span class="kind">문서</span>가나통신 2025년 2분기 실적발표<span class="onpage">보고서에 실림</span>`,
-		`<li class="used"><span class="kind">표</span>가나통신 연결 손익계산서<span`, "이 보고서에 싣지 않은 카드: 문서 1장",
+		`<li class="used"><span class="kind">표</span>가나통신 연결 손익계산서<span`, "이 보고서에 싣지 않은 카드: 문서 1장, 웹 AI 카드 2장",
 		"3분기가 가장 나빴다 &lt;b&gt;",
 		"<p>첫 문단입니다. 이어지는 줄입니다.</p>",
 		"가나통신 매출·영업이익 &lt;추이&gt;", `<svg class="chart"`, "매출(억원)", "영업이익률(%)", "170,992", "6.3%",
-		"전기 대비 -4.7%", "전기 대비 -3.9%p", "값이 없는 칸 1개", "근거 공시 표 1개", "가장 늦은 공시 접수일 2026-03-10",
+		"전년 대비 -4.7%", "전년 대비 -3.9%p", "값이 없는 칸 1개", "근거 공시 표 1개", "가장 늦은 공시 접수일 2026-03-10",
 		"1  다라통신", "17,099,200.50", "(879)", "그림을 모델이 읽은 표", "분기별 가입자</h3>", "가나통신 연결 손익계산서<span",
 		`<div class="note">`,
 	} {
@@ -182,7 +182,7 @@ func TestWriteReport(t *testing.T) {
 			t.Errorf("보고서에 %q 가 없음", want)
 		}
 	}
-	for _, bad := range []string{"<script>alert", "VLM 판독", "원문 표 ir:x#vp11", strings.Repeat("가", 400), "http://", "https://", "<link", "src="} {
+	for _, bad := range []string{"AI 의견 제목", "AI 정리 제목", "<script>alert", "VLM 판독", "원문 표 ir:x#vp11", strings.Repeat("가", 400), "http://", "https://", "<link", "src="} {
 		if bad == "http://" {
 			h = strings.ReplaceAll(h, `xmlns="http://www.w3.org/2000/svg"`, "")
 		}

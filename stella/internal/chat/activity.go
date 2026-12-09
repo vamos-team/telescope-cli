@@ -40,6 +40,8 @@ func Activity(tool string, in map[string]any) string {
 		return "문서 안의 표를 읽습니다"
 	case "list_documents":
 		return with("telescope에서 문서를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
+	case "search_live_news":
+		return with("네이버에서 적재 전 최신 뉴스를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
 	case "get_document":
 		return "문서 정보를 확인합니다"
 	case "list_document_units":
@@ -84,6 +86,8 @@ func Activity(tool string, in map[string]any) string {
 		return "페이지에 차트를 올립니다"
 	case "add_memo":
 		return "페이지에 메모를 남깁니다"
+	case "add_question_memo":
+		return "질문의 주제를 메모로 남기고 시작 카드와 잇습니다"
 	case "create_compare_card":
 		return "비교 카드를 만듭니다"
 	case "link_cards":
@@ -96,6 +100,8 @@ func Activity(tool string, in map[string]any) string {
 		return "카드를 지웁니다"
 	case "update_memo":
 		return "메모를 고칩니다"
+	case "mark_card":
+		return "카드에 근거와 눈여겨볼 곳을 칠해 둡니다"
 	case "send_canvas_events":
 		return "페이지를 고칩니다"
 	case "canvas_changes":

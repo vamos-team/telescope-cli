@@ -14,9 +14,11 @@
 
   var KIND = {
     memo: ["메모", "memo"], table: ["공시 표", "table"], doc: ["문서", "doc"], file: ["사내 자료", "file"],
-    summary: ["웹 AI 정리", "summary"], dash: ["지표", "other"], compare: ["비교", "other"], chart: ["시각화", "other"]
+    summary: ["웹 AI 정리", "summary"], analyst_view: ["웹 애널리스트 의견", "summary"], dash: ["지표", "other"], compare: ["비교", "other"], chart: ["시각화", "other"]
   };
   var CARD_W = 260;
+  // webAI 는 telescope 웹 화면의 AI 가 만든 카드(AI 정리, 애널리스트 의견)인지 본다. 글만 보이고 근거로 쓰지 않는다.
+  function webAI(kind) { return kind === "summary" || kind === "analyst_view"; }
   var GONE = "stella 가 꺼져 이 화면을 더 쓸 수 없습니다. stella 에서 페이지 화면을 다시 열어 주세요.";
 
   var $ = function (id) { return document.getElementById(id); };
@@ -164,7 +166,7 @@
   // ---- 카드 제목 ----
   function title(c) {
     switch (c.kind) {
-      case "memo": case "summary": return firstLine(c.text) || "(빈 메모)";
+      case "memo": case "summary": case "analyst_view": return firstLine(c.text) || "(빈 메모)";
       case "table": return state.titles[c.card_id] || ("공시 표 " + str(c.table_id));
       case "doc": return state.titles[c.card_id] || ("문서 " + str(c.doc_id));
       case "file": return str(c.path) + range(c);
@@ -264,7 +266,7 @@
     Array.prototype.slice.call(world.querySelectorAll(".card")).forEach(function (el) { el.remove(); });
     state.cards.forEach(function (c) {
       var k = KIND[c.kind] || [c.kind, "other"];
-      var memoLike = c.kind === "memo" || c.kind === "summary";
+      var memoLike = c.kind === "memo" || webAI(c.kind);
       var nm = (c.marks || []).length;
       var el = h("div", { class: "card", "data-id": c.card_id, role: "button", tabindex: "-1" },
         h("span", { class: "k " + k[1], text: k[0] }),
@@ -272,6 +274,7 @@
         h("div", { class: "t" + (memoLike ? " memo" : ""), text: memoLike ? (str(c.text).trim() || "(빈 메모)") : title(c) }),
         snipEl(c),
         !memoLike && c.memo ? h("div", { class: "m", text: "메모: " + c.memo }) : null,
+        c.kind === "memo" && c.created_by ? h("div", { class: "by", text: "만든 사람: " + c.created_by }) : null,
         h("span", { class: "handle", title: "끌어서 다른 카드에 놓으면 잇습니다", "aria-hidden": "true" }));
       place(el, c);
       paint(el, c);
@@ -314,7 +317,7 @@
     } else if (j.doc) {
       var d = j.doc, kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
       out.push({ hint: [kinds[d.kind] || d.kind, d.date].filter(Boolean).join(" · ") });
-      if (d.summary) out.push({ sum: d.summary });
+      if (d.summary) out.push({ sum: (d.summaryNote ? "자동 요약 · " : "") + d.summary });
     } else if (j.chart) {
       out.push({ chart: j.chart });
     } else if (j.lines) {
@@ -592,9 +595,11 @@
       readOrEdit(body, c, c.text, "메모 글", "글 고치기", function (t) { return act({ op: "text", target: c.card_id, text: t }, "메모를 고쳤습니다."); }, false);
       panel.appendChild(markBar(c));
     } else {
-      if (c.kind === "summary") {
+      if (webAI(c.kind)) {
         body.appendChild(h("div", { class: "text", text: str(c.text) }));
-        body.appendChild(h("p", { class: "hint", text: "telescope 웹 화면의 stella 가 만든 AI 정리입니다. 주장과 근거는 웹 화면에서 볼 수 있고, 여기서는 근거로 쓰지 않습니다." }));
+        body.appendChild(h("p", { class: "hint", text: c.kind === "summary"
+          ? "telescope 웹 화면의 stella 가 만든 AI 정리입니다. 주장과 근거는 웹 화면에서 볼 수 있고, 여기서는 근거로 쓰지 않습니다."
+          : "telescope 웹 화면의 애널리스트 Agent(예측 모델과 AI)가 만든 투자의견 카드의 제목입니다. 의견과 확률은 웹 화면에서 볼 수 있고, 여기서는 근거로 쓰지 않습니다." }));
       } else {
         body.appendChild(h("p", { class: "hint", text: "불러오는 중입니다…" }));
         content(c.card_id).then(function (j) {
@@ -677,9 +682,9 @@
     panel.appendChild(h("h3", { text: "선 메모" }));
     var memoBox = h("div");
     panel.appendChild(memoBox);
-    var touchesSummary = (a && a.kind === "summary") || (b && b.kind === "summary");
+    var touchesSummary = (a && webAI(a.kind)) || (b && webAI(b.kind));
     editor(memoBox, l.memo, "선 메모", function (t) { return act({ op: "text", target: l.link_id, text: t }, t ? "선 메모를 저장했습니다." : "선 메모를 지웠습니다."); }, true);
-    if (touchesSummary) panel.appendChild(h("p", { class: "hint", text: "웹 AI 정리 카드에 닿은 선입니다." }));
+    if (touchesSummary) panel.appendChild(h("p", { class: "hint", text: "웹 AI 카드에 닿은 선입니다. telescope 페이지였다면 이런 선에는 메모를 달 수 없습니다." }));
     panel.appendChild(h("div", { class: "row" }, h("button", { type: "button", class: "danger", text: "연결 끊기", onclick: function () {
       if (!confirm("이 연결을 끊을까요?")) return;
       act({ op: "unlink", link: l.link_id }, "연결을 끊었습니다.").then(function () { select(null); }).catch(function () {});
@@ -1103,7 +1108,17 @@
         return h("span", null, dot, str(l.name));
       })));
     }
-    if (ch.cards && ch.cards.length) {
+    if (ch.heat && !small) {
+      // 주요 지표 전년 대비 증감: 행 = 지표, 열 = 연도. 칸마다 그해 값과 한 해 앞과의 증감을 색의 진하기로 보인다.
+      box.appendChild(h("table", { class: "heat" },
+        h("thead", null, h("tr", null, [h("th", { text: "" })].concat((ch.heat.head || []).map(function (y) { return h("th", { text: str(y) }); })))),
+        h("tbody", null, (ch.heat.rows || []).map(function (r) {
+          return h("tr", null, [h("td", { class: "lab", text: str(r.name) + (r.unit ? " (" + r.unit + ")" : "") })].concat((r.cells || []).map(function (x) {
+            return h("td", { class: x.ch ? (x.up ? "up" : "down") + " lv" + x.lv : "" }, h("div", { text: str(x.v) || "—" }), x.ch ? h("small", { text: x.ch }) : null);
+          })));
+        }))));
+      box.appendChild(h("p", { class: "hint", text: "칸마다 그해 값과 한 해 앞과의 증감입니다. 금액은 증감률, 비율은 차이(%p)이고, 진할수록 크게 바뀐 것입니다." }));
+    } else if (ch.cards && ch.cards.length) {
       box.appendChild(h("div", { class: "kpis" }, (small ? ch.cards.slice(0, 4) : ch.cards).map(function (k) {
         return h("div", { class: "kpi" }, h("div", { class: "hint", text: str(k.name) + (k.period ? " · " + k.period : "") }),
           h("b", { text: str(k.value) + (k.unit ? " " + k.unit : "") }),
@@ -1254,7 +1269,8 @@
     var dl = [["종류", kinds[d.kind] || d.kind], ["회사", d.company], ["발행일", d.date], ["출처", d.publisher]];
     dl.forEach(function (x) { if (x[1]) body.appendChild(h("div", null, h("span", { class: "hint", text: x[0] + "  " }), str(x[1]))); });
     if (d.url && /^https?:\/\//.test(d.url)) body.appendChild(h("div", null, h("span", { class: "hint", text: "원문  " }), h("a", { class: "ext", href: d.url, target: "_blank", rel: "noopener noreferrer", text: d.url })));
-    if (d.summary) body.appendChild(h("p", { class: "text", text: d.summary }));
+    if (d.summary && d.summaryNote) body.appendChild(h("p", { class: "hint", text: "자동 요약: telescope 가 적재할 때 모델로 만든 요약입니다. 근거는 원문에서 확인합니다." }));
+    if (d.summary) body.appendChild(h("p", { class: "text" + (d.summaryNote ? " auto" : ""), text: d.summary }));
     if (d.note) body.appendChild(h("p", { class: "hint", text: d.note }));
     var ps = ((c && c.marks) || []).filter(function (m) { return m.unit && m.text; });
     if (ps.length) {
@@ -1280,7 +1296,7 @@
 
   // ---- 정리: 기준에 따라 카드를 묶어 다시 놓는다 ----
   var GROUP_KEY = "stella-group", PAD = 18, LABEL = 30, GAP = 14, GROUP_GAP = 40, PER_ROW = 5;
-  var KIND_ORDER = ["memo", "table", "doc", "file", "compare", "chart", "dash", "summary"];
+  var KIND_ORDER = ["memo", "table", "doc", "file", "compare", "chart", "dash", "summary", "analyst_view"];
 
   // 통신 3사의 여러 이름만 하나로 합칩니다. SK브로드밴드, KT스카이라이프 같은 다른 회사는 그대로 둡니다.
   var ALIAS = {

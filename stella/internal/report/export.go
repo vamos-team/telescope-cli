@@ -25,6 +25,9 @@ func ColorOf(i int) string { return colorOf(i) }
 // SeriesName 은 범례에 적을 계열 이름이다.
 func SeriesName(s Series, unit string) string { return seriesName(s, unit) }
 
+// Num 은 그림 값을 보고서와 같은 모양(천 단위 쉼표, 비율은 %)으로 적는다.
+func Num(v float64, format string) string { return num(v, format) }
+
 // Money 는 공시 표의 단위 글자를 원 기준 배수로 바꾼다. 금액 단위가 아니면 0 이다.
 func Money(unit string) float64 { return money(unit) }
 

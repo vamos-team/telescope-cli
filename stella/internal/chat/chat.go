@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"stella/internal/agent"
+	"stella/internal/view"
 )
 
 // Session 은 대화 화면이 바깥에서 받아 쓰는 것들이다.
@@ -282,7 +283,7 @@ func (s *Session) Once(ctx context.Context, text string, live bool) error {
 	if id, name := s.Canvas(); id != "" {
 		fmt.Fprintf(s.Out, "%s[%s]%s\n", st.dim, pageLabel(id, name), st.reset)
 	}
-	_, err := s.turn(ctx, st, text, "", live)
+	_, err := s.turn(agent.WithQuestion(ctx, view.Question(text)), st, text, "", live)
 	return err
 }
 
@@ -453,9 +454,10 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out, prompt+ask)
 			line = ask
 		}
+		question := view.Question(line) // 질문 메모에는 사용자가 친 글만 적는다
 		// /report 는 에이전트에게 보고서를 부탁하는 말로 바꿔 보낸다.
 		if ask, ok := reportAsk(line); ok {
-			line = ask
+			line, question = ask, ""
 		}
 		if strings.HasPrefix(line, "/") {
 			parts := strings.Fields(line[1:])
@@ -479,7 +481,7 @@ func (s *Session) Run(live bool) error {
 			case <-stopped:
 			}
 		}()
-		id, err := s.turn(ctx, st, line, resume, live)
+		id, err := s.turn(agent.WithQuestion(ctx, question), st, line, resume, live)
 		close(stopped)
 		cancel()
 		if id != "" {

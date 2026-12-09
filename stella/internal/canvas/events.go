@@ -9,6 +9,8 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 
 	"stella/internal/api"
@@ -304,6 +306,9 @@ func (s *svc) addTable(ctx context.Context, raw json.RawMessage) (any, error) {
 	return s.addCard(ctx, in.posIn, e, extra...)
 }
 
+// newsIDRe 는 telescope 뉴스 문서 번호의 모양이다(NewsDocumentService 의 기사 키 규칙).
+var newsIDRe = regexp.MustCompile(`^news:[0-9a-f]{16}$`)
+
 func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in struct {
 		posIn
@@ -314,6 +319,21 @@ func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if in.DocID == "" {
 		return nil, errors.New("doc_id 를 넣어 주세요")
+	}
+	// 실시간 검색(search_live_news)으로만 본 기사는 아직 telescope 에 없어 카드로 열리지 않는다. 먼저 있는지 본다.
+	// 뉴스 번호는 다른 조회 도구와 같이 소문자로 맞추고, 모양이 틀리면 서버에 묻지 않는다.
+	if id := strings.ToLower(strings.TrimSpace(string(in.DocID))); strings.HasPrefix(id, "news:") {
+		if !newsIDRe.MatchString(id) {
+			return nil, errors.New("뉴스 문서 번호는 news: 뒤에 16자리 영문·숫자가 붙은 모양입니다(예: news:89e27b93c07f603a). list_documents 결과의 documentId 를 그대로 넣어 주세요")
+		}
+		in.DocID = flexID(id)
+		err := s.c.Do(ctx, http.MethodGet, "/api/v1/documents/"+url.PathEscape(id), nil, nil, &struct{}{})
+		if api.IsCode(err, "C002") {
+			return nil, errors.New("아직 telescope 에 적재되지 않은 기사라 카드로 올릴 수 없습니다. 기사 내용은 메모에 언론사, 날짜, 제목과 함께 적어 주세요")
+		}
+		if err != nil {
+			return nil, explain(err)
+		}
 	}
 	return s.addCard(ctx, in.posIn, event{"type": "add_doc", "docId": string(in.DocID)})
 }
@@ -409,14 +429,16 @@ func (s *svc) linkCards(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	events := []event{{"type": "add_link", "linkId": lid, "source": in.Source, "target": in.Target}}
-	if strings.TrimSpace(in.Memo) != "" && !IsLocal(id) {
+	note := ""
+	if !IsLocal(id) {
 		d, err := s.get(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if touchesSummary(d, in.Source, in.Target) {
+		if strings.TrimSpace(in.Memo) != "" && touchesSummary(d, in.Source, in.Target) {
 			return nil, errSummaryMemo
 		}
+		note = evidenceNote(d, "link", in.Source, in.Target)
 	}
 	if strings.TrimSpace(in.Memo) != "" {
 		// 새 연결의 메모 판은 0 이다. 다르면 K003 처리에서 맞춘다.
@@ -431,7 +453,27 @@ func (s *svc) linkCards(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	out := result(id, resp, retried)
 	out["link_id"] = lid
+	if note != "" {
+		out["note"] = note
+	}
 	return out, nil
+}
+
+// aiNoted 는 telescope 페이지에서 조작 전 페이지로 웹 AI 근거 선에 닿는지 보고, 조작 결과에 알림을 붙인다.
+func (s *svc) aiNoted(ctx context.Context, canvas flexID, op, target string, do func() (any, error)) (any, error) {
+	note := ""
+	if id, err := s.canvasID(canvas); err == nil && !IsLocal(id) {
+		if d, err := s.get(ctx, id); err == nil {
+			note = evidenceNote(d, op, target, "")
+		}
+	}
+	out, err := do()
+	if err == nil && note != "" {
+		if m, ok := out.(map[string]any); ok {
+			m["note"] = note
+		}
+	}
+	return out, err
 }
 
 // simple 은 대상 ID 하나만 받는 이벤트를 보낸다.
@@ -462,7 +504,9 @@ func (s *svc) unlink(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := decode(raw, &in); err != nil {
 		return nil, err
 	}
-	return s.simple(ctx, in.CanvasID, event{"type": "remove_link", "linkId": in.LinkID}, "link_id", in.LinkID)
+	return s.aiNoted(ctx, in.CanvasID, "unlink", in.LinkID, func() (any, error) {
+		return s.simple(ctx, in.CanvasID, event{"type": "remove_link", "linkId": in.LinkID}, "link_id", in.LinkID)
+	})
 }
 
 func (s *svc) removeCard(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -473,7 +517,9 @@ func (s *svc) removeCard(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := decode(raw, &in); err != nil {
 		return nil, err
 	}
-	return s.simple(ctx, in.CanvasID, event{"type": "remove_card", "cardId": in.CardID}, "card_id", in.CardID)
+	return s.aiNoted(ctx, in.CanvasID, "remove", in.CardID, func() (any, error) {
+		return s.simple(ctx, in.CanvasID, event{"type": "remove_card", "cardId": in.CardID}, "card_id", in.CardID)
+	})
 }
 
 func (s *svc) moveCard(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -543,6 +589,11 @@ func (s *svc) updateMemo(ctx context.Context, raw json.RawMessage) (any, error) 
 	}
 	out := result(id, resp, retried)
 	out["target_id"], out["updated"] = in.TargetID, kind
+	if !IsLocal(id) {
+		if n := evidenceNote(d, "memo", in.TargetID, ""); n != "" {
+			out["note"] = n
+		}
+	}
 	return out, nil
 }
 
@@ -574,10 +625,12 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 		if t == "set_marks" {
 			return nil, errors.New("강조는 mark_card 로 남겨 주세요")
 		}
-		if t == "add_summary" || t == "update_summary" {
-			// AI 정리 카드는 telescope 웹 화면의 stella 가 만든다. 이 도구가 그 자리를 쓰지 않는다.
-			return nil, errors.New("AI 정리 카드는 telescope 웹 화면의 AI 정리로만 만듭니다. 정리한 내용은 메모로 올려 주세요")
+		if t == "add_summary" || t == "update_summary" || t == "add_analyst_view" || t == "update_analyst_view" {
+			// 웹 AI 카드(AI 정리, 애널리스트 의견)는 telescope 웹 화면이 만든다. 이 도구가 그 자리를 쓰지 않는다.
+			return nil, errors.New("웹 AI 카드(AI 정리, 애널리스트 의견)는 telescope 웹 화면에서만 만듭니다. 정리한 내용은 메모로 올려 주세요")
 		}
+		// 만든 사람은 telescope 서버처럼 정해 둔 값만 쓴다(내 컴퓨터 페이지는 질문 메모만 사용자 이름을 적는다)
+		delete(e, "createdBy")
 		field := ""
 		if addTypes[t] {
 			field = "cardId"
@@ -650,21 +703,112 @@ func (s *svc) addFile(ctx context.Context, raw json.RawMessage) (any, error) {
 	return s.addCard(ctx, in.posIn, e)
 }
 
-// summaryNote 는 웹 AI 정리 카드에 붙여 에이전트에게 알리는 말이다.
-const summaryNote = "telescope 웹 화면의 stella 가 만든 AI 정리 카드입니다. 근거로 인용하지 말고, 이어진 근거 카드를 직접 읽어 확인하세요."
+// webAINote 는 웹 AI 카드에 붙여 에이전트에게 알리는 말이다. telescope 웹 화면의 AI 가 만든 글이라 근거로 쓰지 않는다.
+var webAINote = map[string]string{
+	"summary":      "telescope 웹 화면의 stella 가 만든 AI 정리 카드입니다. 근거로 인용하지 말고, 이어진 근거 카드를 직접 읽어 확인하세요.",
+	"analyst_view": "telescope 웹 화면의 애널리스트 Agent(예측 모델과 AI)가 만든 투자의견 카드입니다. 글은 의견의 제목뿐입니다. 근거로 인용하지 말고, 이어진 카드를 직접 읽어 확인하세요.",
+}
 
-// errSummaryMemo 는 telescope 가 AI 정리 카드에 닿은 선에 메모를 받지 않아서(#630) 미리 알리는 말이다.
-var errSummaryMemo = errors.New("AI 정리 카드에 닿은 선에는 메모를 달 수 없습니다. 선만 잇거나, 상대 카드의 카드 메모로 적어 주세요")
+// IsWebAI 는 telescope 웹 화면의 AI 가 만든 카드 종류인지 본다.
+func IsWebAI(kind string) bool { return webAINote[kind] != "" }
 
-// touchesSummary 는 두 카드 가운데 웹 AI 정리 카드가 있는지 본다.
+// errSummaryMemo 는 telescope 가 웹 AI 카드에 닿은 선에 메모를 받지 않아서(#630, #657) 미리 알리는 말이다.
+var errSummaryMemo = errors.New("웹 AI 카드(AI 정리, 애널리스트 의견)에 닿은 선에는 메모를 달 수 없습니다. 선만 잇거나, 상대 카드의 카드 메모로 적어 주세요")
+
+// touchesSummary 는 두 카드 가운데 웹 AI 카드가 있는지 본다.
 func touchesSummary(d *detail, a, b string) bool {
 	for _, c := range d.Cards {
 		id := str(c, "id")
-		if str(c, "kind") == "summary" && (strings.EqualFold(id, a) || strings.EqualFold(id, b)) {
+		if IsWebAI(str(c, "kind")) && (strings.EqualFold(id, a) || strings.EqualFold(id, b)) {
 			return true
 		}
 	}
 	return false
+}
+
+// 웹 화면은 웹 AI 카드마다 근거(메모 없는 선으로 이어진 AI 가 아닌 카드와, 그중 비교·시각화 카드의 원본 표)를 기억해 두고,
+// 그 범위의 카드나 선이 바뀌면 "근거 바뀜"을 보인다(telescope frontend summaryCard.ts 의 summarySources, evidenceScope,
+// evidenceOf, evidenceLinkChanges). evidenceNote 는 같은 규칙으로, 조작 전 페이지(d)에서 이번 조작이 그 범위에 닿는지 본다.
+const evidenceMsg = "웹 AI 카드(AI 정리, 애널리스트 의견)의 근거를 바꿨습니다. telescope 웹 화면에서는 그 카드에 \"근거 바뀜\"이 보일 수 있으니, 사용자에게 알려 주세요."
+
+// isEvidenceLink 는 웹 AI 카드와 AI 가 아닌 카드를 잇는 메모 없는 선인지 본다.
+func isEvidenceLink(kinds map[string]string, a, b string, memo *string) bool {
+	if memo != nil && strings.TrimSpace(*memo) != "" {
+		return false
+	}
+	ka, okA := kinds[strings.ToLower(a)]
+	kb, okB := kinds[strings.ToLower(b)]
+	return okA && okB && IsWebAI(ka) != IsWebAI(kb)
+}
+
+// evidenceScope 는 페이지의 모든 웹 AI 카드의 근거 범위(카드 ID, 소문자)와 카드 종류를 돌려준다.
+func evidenceScope(d *detail) (scope map[string]bool, kinds map[string]string) {
+	kinds = map[string]string{}
+	byID := map[string]map[string]any{}
+	for _, c := range d.Cards {
+		id := strings.ToLower(str(c, "id"))
+		kinds[id], byID[id] = str(c, "kind"), c
+	}
+	scope = map[string]bool{}
+	for _, l := range d.Links {
+		if !isEvidenceLink(kinds, l.Source, l.Target, l.Memo) {
+			continue
+		}
+		src := strings.ToLower(l.Source)
+		if IsWebAI(kinds[src]) {
+			src = strings.ToLower(l.Target)
+		}
+		scope[src] = true
+		if k := kinds[src]; k == "compare" || k == "chart" {
+			if xs, ok := byID[src]["sources"].([]any); ok {
+				for _, x := range xs {
+					if sid, ok := x.(string); ok && kinds[strings.ToLower(sid)] != "" {
+						scope[strings.ToLower(sid)] = true
+					}
+				}
+			}
+		}
+	}
+	return scope, kinds
+}
+
+// evidenceNote 는 조작(op: link, unlink, remove, memo)이 웹 AI 카드의 근거 범위에 닿으면 알림을 돌려준다. 해당 없으면 빈 글이다.
+// link 는 a, b 를 잇는 것, unlink 는 선 a 를 끊는 것, remove 는 카드 a 를 지우는 것, memo 는 카드나 선 a 의 메모를 고치는 것이다.
+func evidenceNote(d *detail, op, a, b string) string {
+	if d == nil {
+		return ""
+	}
+	scope, kinds := evidenceScope(d)
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	hit := false
+	switch op {
+	case "link":
+		already := false
+		for _, l := range d.Links {
+			s, t := strings.ToLower(l.Source), strings.ToLower(l.Target)
+			already = already || ((s == a && t == b) || (s == b && t == a)) && isEvidenceLink(kinds, s, t, l.Memo)
+		}
+		hit = (isEvidenceLink(kinds, a, b, nil) && !already) || (scope[a] && scope[b])
+	case "unlink":
+		for _, l := range d.Links {
+			if strings.EqualFold(l.ID, a) {
+				hit = isEvidenceLink(kinds, l.Source, l.Target, l.Memo) || (scope[strings.ToLower(l.Source)] && scope[strings.ToLower(l.Target)])
+			}
+		}
+	case "remove":
+		hit = scope[a] // 웹 AI 카드 자신을 지우면 근거 바뀜을 보일 카드가 없다
+	case "memo":
+		hit = scope[a] // 카드 메모와 메모 카드의 본문은 근거 내용이다
+		for _, l := range d.Links {
+			if strings.EqualFold(l.ID, a) {
+				hit = scope[strings.ToLower(l.Source)] && scope[strings.ToLower(l.Target)]
+			}
+		}
+	}
+	if !hit {
+		return ""
+	}
+	return evidenceMsg
 }
 
 // memoEvent 는 카드나 연결 하나의 글을 고치는 이벤트를 만든다. 메모 카드는 본문, 다른 카드는 카드 메모, 연결은 선 메모다.

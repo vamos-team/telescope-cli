@@ -97,7 +97,7 @@ func call(t *testing.T, tools []tool.Tool, name, args string) (map[string]any, e
 func TestToolsShape(t *testing.T) {
 	_, tools := newFake(t)
 	want := []string{"search_filing_tables", "get_filing_table", "list_filing_tables", "get_document_table",
-		"list_documents", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_metric_keys", "get_dashboard"}
+		"list_documents", "search_live_news", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_metric_keys", "get_dashboard"}
 	if len(tools) != len(want) {
 		t.Fatalf("도구 수 = %d", len(tools))
 	}
@@ -312,8 +312,25 @@ func TestListAndGetDocument(t *testing.T) {
 	if res["documentId"].(float64) != 21 || res["uploaded"] != true || res["summaryTruncated"] != true || len(res["figures"].([]any)) != 1 {
 		t.Errorf("doc = %v", res)
 	}
+	if res["summaryNote"] != nil {
+		t.Errorf("공시 원문이 아닌데 자동 요약 안내가 붙음: %v", res["summaryNote"])
+	}
 	if _, err := call(t, tools, "get_document", `{}`); err == nil {
 		t.Error("번호 없는 요청을 받음")
+	}
+
+	// 공시 원문의 요약은 적재 때 모델이 만든 자동 요약이다(#645). 목록에는 첫 문장, 단건에는 안내를 붙인다.
+	dart := map[string]any{"id": 99, "kind": "dart", "company": "가나통신", "title": "분기보고서", "date": "2026-11-16",
+		"summary": "\n가나통신은 통신 회사입니다.\n영업이익이 늘었습니다.", "url": ""}
+	f.data("/api/v1/documents", []map[string]any{{"why": "", "doc": dart}})
+	res, _ = call(t, tools, "list_documents", `{"kind":"dart"}`)
+	if d := res["documents"].([]any)[0].(map[string]any); d["summaryPreview"] != "가나통신은 통신 회사입니다." || d["summary"] != nil {
+		t.Errorf("목록 맛보기 = %v", d)
+	}
+	f.data("/api/v1/documents/99", dart)
+	res, _ = call(t, tools, "get_document", `{"documentId":"99"}`)
+	if res["summaryNote"] != AutoSummaryNote || res["summary"] == nil {
+		t.Errorf("자동 요약 안내 = %v", res)
 	}
 }
 
@@ -725,5 +742,40 @@ func TestListDocumentsLongQuery(t *testing.T) {
 	}
 	if _, err := call(t, tools, "list_documents", `{"q":"1분기 실적"}`); err != nil || f.seen[len(f.seen)-1].URL.Query().Has("kind") {
 		t.Errorf("짧은 검색어: %v", err)
+	}
+}
+
+// 실시간 뉴스 검색(#686): 적재 전 기사라 번호를 빼고 출처만 돌려준다. 가짜 결과와 횟수 제한은 알기 쉽게 알린다.
+func TestSearchLiveNews(t *testing.T) {
+	f, tools := newFake(t)
+	f.data("/api/v1/news/live", map[string]any{"items": []any{map[string]any{"id": "news:00112233aabbccdd", "kind": "news", "company": "SKT",
+		"title": "요금제 개편", "publisher": "가나일보", "date": "2026-12-09", "publishedAt": nil, "summary": "새 요금제", "url": "https://example.com/a",
+		"item": map[string]any{"title": "요금제 개편"}}}})
+	res, err := call(t, tools, "search_live_news", `{"company":"skt","q":"  요금제  "}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := f.seen[0].URL.Query(); q.Get("company") != "SKT" || q.Get("q") != "요금제" {
+		t.Errorf("쿼리 = %v", q)
+	}
+	a := res["articles"].([]any)[0].(map[string]any)
+	if a["title"] != "요금제 개편" || a["publisher"] != "가나일보" || a["id"] != nil || a["item"] != nil || res["note"] == nil {
+		t.Errorf("결과 = %v", res)
+	}
+	for _, bad := range []string{`{"company":"삼성","q":"x"}`, `{"company":"KT","q":"  "}`, `{"company":"KT","q":"` + strings.Repeat("가", 101) + `"}`} {
+		if _, err := call(t, tools, "search_live_news", bad); err == nil {
+			t.Errorf("잘못된 입력을 받음: %s", bad)
+		}
+	}
+	f.data("/api/v1/news/live", map[string]any{"items": []any{map[string]any{"title": "가짜 기사", "summary": "가짜 결과입니다(NewsLiveClientStub). 실제 네이버 검색이 아닙니다."}}})
+	res, _ = call(t, tools, "search_live_news", `{"company":"KT","q":"5G"}`)
+	if len(res["articles"].([]any)) != 0 || !strings.Contains(res["note"].(string), "가짜") {
+		t.Errorf("가짜 결과 = %v", res)
+	}
+	f.routes["/api/v1/news/live"] = func(w http.ResponseWriter, r *http.Request) {
+		fail(w, 429, "D003", "요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.", nil)
+	}
+	if _, err := call(t, tools, "search_live_news", `{"company":"KT","q":"5G"}`); err == nil || !strings.Contains(err.Error(), "1분에 10번") {
+		t.Errorf("횟수 제한 = %v", err)
 	}
 }

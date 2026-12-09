@@ -112,6 +112,27 @@ func typeText(m *model, s string) {
 	}
 }
 
+func TestListFollowsChainsFromMemo(t *testing.T) {
+	m, _ := open(t)
+	// 웹 카드 구성처럼 메모 → 표 → 문서로 한 줄기로 이으면 줄기 끝의 카드도 그 메모 아래에 묶는다.
+	// 웹 AI 카드에서는 더 따라가지 않는다.
+	m.cards["ai"] = &card{id: "ai", kind: "analyst_view", text: "의견"}
+	m.order = append(m.order, "ai")
+	m.links = append(m.links, link{id: "l2", a: "t1", b: "d1"}, link{id: "l3", a: "d1", b: "ai"}, link{id: "l4", a: "ai", b: "d2"})
+	m.build()
+	var got []string
+	for _, r := range m.rows {
+		if r.head != "" {
+			got = append(got, "#"+r.head)
+		} else {
+			got = append(got, strings.Repeat(">", r.indent)+r.cardID)
+		}
+	}
+	if strings.Join(got, " ") != "m1 >t1 >d1 >ai #메모에 이어지지 않은 카드 d2" {
+		t.Fatalf("줄기 묶음 = %v", got)
+	}
+}
+
 func TestListGroupsCardsUnderMemo(t *testing.T) {
 	m, _ := open(t)
 	var got []string

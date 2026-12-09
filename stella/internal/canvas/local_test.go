@@ -128,7 +128,7 @@ func TestLocalPageImport(t *testing.T) {
 	memo := "공개 메모"
 	e.f.cards = []map[string]any{
 		{"id": cardA, "kind": "table", "x": 40.0, "y": 40.0, "tableId": "T9", "rows": []any{1.0}, "cols": []any{0.0}, "createdBy": map[string]any{"id": 1}},
-		{"id": memoC, "kind": "memo", "x": 480.0, "y": 40.0, "text": "검토 의견", "textVersion": 3.0},
+		{"id": memoC, "kind": "memo", "x": 480.0, "y": 40.0, "text": "검토 의견", "textVersion": 3.0, "createdBy": map[string]any{"id": 7.0, "name": "가나"}},
 	}
 	e.f.links = []map[string]any{{"id": linkL, "source": memoC, "target": cardA, "memo": memo}}
 	out := e.run(t, "create_canvas", `{"where":"local","from_canvas_id":"7"}`)
@@ -138,6 +138,10 @@ func TestLocalPageImport(t *testing.T) {
 	got := e.run(t, "open_canvas", `{}`)
 	if len(got["cards"].([]any)) != 2 || len(got["links"].([]any)) != 1 {
 		t.Fatalf("가져온 페이지: %v", got)
+	}
+	// 만든 사람은 이름만 가져온다
+	if d, _ := e.local.load(out["canvas_id"].(string)); d == nil || findCard(d, memoC)["createdBy"].(map[string]any)["name"] != "가나" || findCard(d, memoC)["createdBy"].(map[string]any)["id"] != nil {
+		t.Errorf("만든 사람: %v", d)
 	}
 	if len(e.f.posts) != 0 {
 		t.Fatal("가져오면서 서버에 무언가를 보냈습니다")

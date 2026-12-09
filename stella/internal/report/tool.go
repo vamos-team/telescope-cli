@@ -54,6 +54,7 @@ var kinds = map[string]string{
 	"kpis": "요약 지표", "perf_combo": "매출·영업이익과 영업이익률", "margin_lines": "영업이익률·순이익률",
 	"growth_rev_op": "매출·영업이익 성장률", "stab_ratios": "부채비율·유동비율", "bs_le": "부채와 자본",
 	"cf_act": "현금흐름과 FCF", "capex_combo": "CapEx와 감가상각비", "peer_opm": "3사 영업이익률 순위",
+	"yoy_heat": "주요 지표 전년 대비 증감",
 }
 
 // Tools 는 보고서 도구를 돌려준다.
@@ -321,8 +322,8 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 				doc.Cards = append(doc.Cards, PageCard{Kind: "사내 자료", Name: c.Path})
 			case c.Kind == "compare":
 				rest["비교"]++
-			case c.Kind == "summary":
-				rest["웹 AI 정리"]++ // 웹 stella 가 쓴 글이라 메모로 싣지 않는다
+			case c.Kind == "summary" || c.Kind == "analyst_view":
+				rest["웹 AI 카드"]++ // telescope 웹 화면의 AI 가 쓴 글이라 메모로 싣지 않는다
 			case strings.TrimSpace(c.Text) != "":
 				text := strings.TrimSpace(c.Text)
 				if r := []rune(text); len(r) > 600 {
@@ -332,7 +333,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 			}
 		}
 		var parts []string
-		for _, k := range []string{"표", "문서", "그림", "비교", "웹 AI 정리"} {
+		for _, k := range []string{"표", "문서", "그림", "비교", "웹 AI 카드"} {
 			if rest[k] > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d장", k, rest[k]))
 			}
@@ -415,7 +416,7 @@ func explain(err error) error {
 	return errors.New("telescope에서 받아 오지 못했습니다. 잠시 뒤 다시 해 주세요")
 }
 
-var annualOnly = map[string]bool{"kpis": true, "stab_ratios": true, "bs_le": true, "cf_act": true, "capex_combo": true, "peer_opm": true}
+var annualOnly = map[string]bool{"kpis": true, "stab_ratios": true, "bs_le": true, "cf_act": true, "capex_combo": true, "peer_opm": true, "yoy_heat": true}
 
 func (w *writer) figure(ctx context.Context, b blockIn) (*Figure, error) {
 	kind := strings.TrimSpace(b.Kind)

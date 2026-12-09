@@ -14,7 +14,8 @@ import (
 
 // 카드 안의 그림. 보고서와 같은 그리기(report.Draw)를 쓰고, 숫자는 telescope 가 준 그대로다.
 //   - 대시보드 카드: telescope 가 계산한 그림 자료(ChartSpec)를 받아 그린다. 웹 화면과 같이
-//     "v2:종류:회사:기간:기준:단위" 번호의 9종만 서버 그림으로 그리고, 예전 번호나 웹 화면이 직접 계산하는 칸은 그리지 않는다.
+//     "v2:종류:회사:기간:기준:단위" 번호의 10종만 서버 그림으로 그리고, 예전 번호는 그리지 않는다. 주요 지표 전년 대비 증감(yoy_heat)은
+//     웹 화면이 직접 계산해 그리지만, 서버도 같은 값을 표 모양으로 주므로(#683) 그것을 받아 연도별 표로 보인다.
 //   - 비교 카드: 묶인 공시 표 카드들의 고른 행을 계정 이름으로 맞춰 막대로 그린다. 표준 계정 번호가 오지 않아 이름으로만 맞춘다.
 
 var peers = map[string]bool{"SKT": true, "KT": true, "LGU+": true}
@@ -93,6 +94,9 @@ func (s *Server) dash(ctx context.Context, panel string) (map[string]any, error)
 			cs = append(cs, map[string]any{"name": c.Name, "value": c.Value, "unit": c.Unit, "period": c.Period, "change": c.Change, "up": c.Up})
 		}
 		out["cards"] = cs
+		if kind == "yoy_heat" {
+			out["heat"] = heat(sp) // 웹 화면처럼 해마다의 값과 전년 대비 증감을 표로 보인다
+		}
 	} else {
 		svg := report.Draw(sp)
 		if svg == "" {
@@ -107,6 +111,48 @@ func (s *Server) dash(ctx context.Context, panel string) (map[string]any, error)
 		out["missing"] = fmt.Sprintf("값이 없는 칸 %d개는 비워 두었습니다.", sp.Missing)
 	}
 	return map[string]any{"chart": out}, nil
+}
+
+// heat 는 주요 지표 전년 대비 증감(yoy_heat)을 행 = 지표, 열 = 연도인 표로 만든다. 칸마다 그해 값과 한 해 앞과의 증감이다.
+// 증감의 크기는 lv(1~3)로 나눠 화면이 색의 진하기로 보인다. 금액은 증감률(%), 비율은 차이(%p)다.
+func heat(sp *report.Spec) map[string]any {
+	var rows []map[string]any
+	for _, s := range sp.Series {
+		var cells []map[string]any
+		for i, p := range s.Points {
+			c := map[string]any{"v": ""}
+			if p.Value != nil {
+				c["v"] = report.Num(*p.Value, s.Format)
+				if i > 0 && s.Points[i-1].Value != nil {
+					v, prev := *p.Value, *s.Points[i-1].Value
+					d := 0.0
+					switch {
+					case s.Format == "percent":
+						d = v - prev
+						c["ch"] = fmt.Sprintf("%+.1f%%p", d)
+					case prev > 0:
+						d = (v - prev) / prev * 100
+						c["ch"] = fmt.Sprintf("%+.1f%%", d)
+					}
+					if c["ch"] != nil {
+						c["up"] = d >= 0
+						a := math.Abs(d)
+						c["lv"] = map[bool]int{true: 1, false: 2}[a < 5]
+						if a >= 20 {
+							c["lv"] = 3
+						}
+					}
+				}
+			}
+			cells = append(cells, c)
+		}
+		unit := ""
+		if s.Format != "percent" {
+			unit = sp.UnitLabel
+		}
+		rows = append(rows, map[string]any{"name": s.Name, "unit": unit, "cells": cells})
+	}
+	return map[string]any{"head": sp.Labels, "rows": rows}
 }
 
 func unitText(u string) string {

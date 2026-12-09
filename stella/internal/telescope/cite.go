@@ -97,7 +97,11 @@ func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
 		if r.Table == "" {
 			d := docs[r.Doc]
 			if d.err != nil {
-				out[i] = Proof{Text: fmt.Sprintf("문서 %s번을 telescope에서 확인하지 못했습니다", r.Doc)}
+				text := fmt.Sprintf("문서 %s번을 telescope에서 확인하지 못했습니다", r.Doc)
+				if (docRef{s: r.Doc}).news() && strings.Contains(d.err.Error(), "(C002)") {
+					text = fmt.Sprintf("기사 %s는 아직 telescope에 적재되지 않아 확인하지 못했습니다", r.Doc)
+				}
+				out[i] = Proof{Text: text}
 				continue
 			}
 			if (docRef{s: r.Doc}).news() || d.Kind == "news" {

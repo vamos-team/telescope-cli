@@ -92,7 +92,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Name: "list_documents",
 			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적, 뉴스)의 목록을 보거나 제목과 회사로 찾습니다. 본문 내용으로는 찾지 않습니다. " +
 				"kind 로 종류를, company 로 회사를, q 로 제목의 낱말을 좁힙니다. 공시 원문, IR 자료, 잠정실적이 먼저 나오고 뉴스는 그 뒤에 붙으므로, 뉴스를 보려면 kind 에 news 를 넣습니다. " +
-				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)입니다. " +
+				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)이고, 공시 원문은 자동 요약의 첫 문장(summaryPreview)이 붙을 수 있습니다. 자동 요약은 문서를 고르는 데만 씁니다. " +
 				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 페이지에 문서 카드를 올릴 때도 이 documentId 를 씁니다. " +
 				"뉴스(kind news)는 documentId 가 news: 로 시작하고, 요약과 원문 주소만 있어 본문을 읽지 못합니다. 뉴스는 검색어 낱말이 제목, 요약, 본문 가운데 어디엔가 모두 들어간 기사 가운데 최신 50건까지 나오고(어디서 맞았는지는 why), company 는 SKT, SKB, KT, LGU+ 표기만 맞습니다. 뉴스 검색어는 10낱말, 200자까지입니다. 뉴스는 흐름을 보는 데만 쓰고 숫자는 공시와 IR 자료로 확인합니다.",
 			Schema: tool.Object(map[string]any{
@@ -104,11 +104,12 @@ func Tools(c *api.Client) []tool.Tool {
 			}),
 			Run: s.listDocuments,
 		},
+		searchLiveNewsTool(s),
 		{
 			Name: "get_document",
 			Description: "문서 번호로 문서 하나의 정보를 읽습니다. " +
 				"documentId 는 list_documents 결과의 documentId 입니다. " +
-				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. 뉴스는 언론사(publisher), 발행일, 요약, 원문 주소만 있습니다. " +
+				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. 공시 원문의 요약은 telescope 가 적재할 때 모델로 만든 자동 요약(summaryNote 가 붙음)이라 근거로 인용하지 않고 원문으로 확인합니다. 뉴스는 언론사(publisher), 발행일, 요약, 원문 주소만 있습니다. " +
 				"본문은 list_document_units 와 get_document_unit 으로 읽습니다.",
 			Schema: tool.Object(map[string]any{
 				"documentId": tool.Prop("string", docIDHelp),
@@ -682,6 +683,22 @@ type serverDoc struct {
 	DocumentKey string          `json:"documentKey"`
 }
 
+// AutoSummaryNote 는 공시 원문의 요약에 붙이는 말이다. telescope 가 적재할 때 모델로 만든 요약이라(#645) 원문과 구분한다.
+const AutoSummaryNote = "이 요약은 telescope 가 적재할 때 모델로 만든 자동 요약입니다. 문서를 고르는 데만 쓰고, 숫자와 사실은 list_document_units 와 get_document_unit 으로 원문을 읽거나 공시 표로 확인한 뒤 근거를 다세요."
+
+// autoPreview 는 공시 원문 목록에 붙일 자동 요약의 첫 문장이다. 문서를 열기 전에 고르기 쉽게 한다.
+func (d serverDoc) autoPreview() string {
+	if d.Kind != "dart" {
+		return ""
+	}
+	for _, l := range strings.Split(d.Summary, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return clip(l, 120)
+		}
+	}
+	return ""
+}
+
 // card 는 목록과 단건이 함께 쓰는 문서의 추린 모양이다.
 func (d serverDoc) card() map[string]any {
 	out := map[string]any{"documentId": d.ID.value(), "kind": d.Kind, "company": d.Company, "title": d.Title}
@@ -734,6 +751,9 @@ func (s *svc) listDocuments(ctx context.Context, args json.RawMessage) (any, err
 	docs := make([]map[string]any, 0, hi-lo)
 	for _, it := range items[lo:hi] {
 		c := it.Doc.card()
+		if p := it.Doc.autoPreview(); p != "" {
+			c["summaryPreview"] = p
+		}
 		putStr(c, "why", it.Why)
 		docs = append(docs, c)
 	}
@@ -801,6 +821,9 @@ func (s *svc) getDocument(ctx context.Context, args json.RawMessage) (any, error
 		out["summary"] = clip(d.Summary, maxSummary)
 		if len([]rune(d.Summary)) > maxSummary {
 			out["summaryTruncated"] = true
+		}
+		if d.Kind == "dart" {
+			out["summaryNote"] = AutoSummaryNote
 		}
 	}
 	putList(out, "figures", d.Figures, 40)

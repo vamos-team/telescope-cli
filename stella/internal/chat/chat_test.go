@@ -359,3 +359,28 @@ func TestNumberNewsCite(t *testing.T) {
 		t.Errorf("%q %+v", out, list)
 	}
 }
+
+func TestQuestionReachesAgentWithoutStellaWording(t *testing.T) {
+	var out bytes.Buffer
+	var qs, prompts []string
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("/view\nSKT 이익이 왜 줄었어\n/report 3사 비교\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "7", "시험 페이지" },
+		Ask: func(ctx context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
+			qs, prompts = append(qs, agent.QuestionOf(ctx)), append(prompts, prompt)
+			return agent.Result{Text: "답"}, nil
+		},
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		View: func() (string, error) {
+			return "페이지의 공시 표 카드 「손익」(card_id 1111)를 기준으로 답해 주세요.\n질문: 왜 줄었어?", nil
+		},
+	}
+	if err := s.Run(true); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"왜 줄었어?", "SKT 이익이 왜 줄었어", ""}
+	if strings.Join(qs, "|") != strings.Join(want, "|") || !strings.Contains(prompts[0], "card_id 1111") {
+		t.Errorf("질문 %q, 보낸 글 %q", qs, prompts)
+	}
+}

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"stella/internal/canvas"
 )
 
 func fakeClaude(t *testing.T, found bool) {
@@ -96,7 +98,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "매출 추이를 정리해 주세요", Model: "sonnet"})
+	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Question: "매출 추이를 정리해 주세요", Model: "sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +106,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 		t.Fatalf("Path = %s", cmd.Path)
 	}
 	args := cmd.Args[1:]
-	if flag(t, args, "-p") != "매출 추이를 정리해 주세요" || flag(t, args, "--model") != "sonnet" || flag(t, args, "--add-dir") != dir || cmd.Dir != dir {
+	if flag(t, args, "-p") != "안내 문장. 매출 추이를 정리해 주세요" || flag(t, args, "--model") != "sonnet" || flag(t, args, "--add-dir") != dir || cmd.Dir != dir {
 		t.Fatalf("args = %v", args)
 	}
 	if !slices.Contains(args, "--strict-mcp-config") {
@@ -145,6 +147,9 @@ func TestCommandWithInternalDir(t *testing.T) {
 			t.Fatalf("환경에 남았다: %s", kv)
 		}
 	}
+	if !slices.Contains(cmd.Env, canvas.QuestionEnv+"=매출 추이를 정리해 주세요") {
+		t.Fatal("이번 질문이 도구 서버에 넘어가지 않는다") // 질문 메모가 글자 그대로 적는다
+	}
 	cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("임시 파일이 남았다")
@@ -153,6 +158,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 
 func TestCommandInteractiveNoDir(t *testing.T) {
 	fakeClaude(t, true)
+	t.Setenv(canvas.QuestionEnv, "바깥에서 남은 질문")
 	cmd, cleanup, err := Command(Options{Self: "/opt/stella"})
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +178,11 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 	}
 	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" {
 		t.Fatalf("disallowedTools = %s", got)
+	}
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, canvas.QuestionEnv+"=") {
+			t.Fatalf("대화형 실행에 바깥 질문이 남았다: %s", kv)
+		}
 	}
 	if _, _, err := Command(Options{}); err == nil {
 		t.Fatal("Self 가 비면 오류여야 한다")

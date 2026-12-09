@@ -213,6 +213,10 @@ func docLines(d map[string]any, w int) []string {
 	add("원문  ", str(d, "url"))
 	if s := str(d, "summary"); s != "" {
 		out = append(out, "")
+		if str(d, "summaryNote") != "" {
+			// 공시 원문의 요약은 적재 때 모델이 만든 자동 요약이다. 원문으로 오해하지 않게 머리를 단다.
+			out = append(out, "자동 요약 (telescope 가 적재할 때 모델로 만든 요약입니다. 근거는 원문에서 확인합니다)")
+		}
 		out = append(out, wrap(s, w)...)
 	}
 	if s := str(d, "note"); s != "" {
@@ -342,6 +346,9 @@ func (m *model) detailLines(w int) []string {
 	case "summary":
 		out = append(out, wrap(c.text, w)...)
 		out = append(out, "", m.paint(dim, "telescope 웹 화면의 stella 가 만든 AI 정리입니다. 주장과 근거는 웹 화면에서 볼 수 있습니다."))
+	case "analyst_view":
+		out = append(out, wrap(c.text, w)...)
+		out = append(out, "", m.paint(dim, "telescope 웹 화면의 애널리스트 Agent(예측 모델과 AI)가 만든 투자의견 카드의 제목입니다. 근거가 아니며, 의견과 확률은 웹 화면에서 볼 수 있습니다."))
 	case "table":
 		if m.whole && len(c.rows) > 0 {
 			// 표 전체를 보이고, 카드에 고른 행을 칠한다. 근거가 표의 어디에 있는지 보인다.

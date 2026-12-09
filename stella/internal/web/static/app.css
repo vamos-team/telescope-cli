@@ -175,3 +175,16 @@ table.t tr.bd.ai td:first-child, .ln.bd.ai { text-decoration: underline dotted v
 #look .keys { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 8px 0; font-size: 13px; }
 #look .keys .key { cursor: pointer; white-space: nowrap; }
 @media (max-width: 900px) { #look { position: absolute; right: 0; top: 0; bottom: 0; z-index: 40; width: min(460px, 100%); } main { position: relative; } }
+
+/* 공시 원문의 자동 요약(적재 때 모델이 만든 요약)은 원문과 구분해 흐리게 보인다 */
+.text.auto { opacity: .8; font-style: italic; }
+/* 주요 지표 전년 대비 증감 표 */
+.chartbox table.heat { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.chartbox table.heat th, .chartbox table.heat td { border: 1px solid var(--line); padding: 4px 8px; text-align: right; white-space: nowrap; }
+.chartbox table.heat td.lab { text-align: left; }
+.chartbox table.heat small { display: block; font-size: 11px; }
+.chartbox table.heat td.up.lv1 { background: rgba(47, 125, 79, .10); } .chartbox table.heat td.up.lv2 { background: rgba(47, 125, 79, .22); } .chartbox table.heat td.up.lv3 { background: rgba(47, 125, 79, .38); }
+.chartbox table.heat td.down.lv1 { background: rgba(181, 74, 60, .10); } .chartbox table.heat td.down.lv2 { background: rgba(181, 74, 60, .22); } .chartbox table.heat td.down.lv3 { background: rgba(181, 74, 60, .38); }
+
+/* 메모를 만든 사람(질문 메모) */
+.card .by { margin-top: 6px; font-size: 11px; color: var(--muted, #777); }

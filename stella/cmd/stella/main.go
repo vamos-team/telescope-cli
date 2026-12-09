@@ -571,7 +571,7 @@ func canvasLabel(list []map[string]any, id string) string {
 
 // localPages 는 내 컴퓨터 페이지를 둘 곳이다. 설정 파일 옆의 pages 폴더라 사내 자료 폴더(에이전트가 읽는 곳) 밖에 있다.
 func localPages(cfg *config.Config) canvas.Local {
-	return canvas.Local{Dir: filepath.Join(filepath.Dir(config.Path()), "pages"), InternalDir: cfg.InternalDir}
+	return canvas.Local{Dir: filepath.Join(filepath.Dir(config.Path()), "pages"), InternalDir: cfg.InternalDir, User: cfg.UserName}
 }
 
 // pageTag 는 에이전트와 사용자에게 알리는 페이지 이름이다.
@@ -827,7 +827,7 @@ func runChat(o chatOpts) error {
 				dir = c.InternalDir
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
-				Canvas: label, Resume: resume, Dialog: dialog, Model: model()}, on)
+				Canvas: label, Resume: resume, Dialog: dialog, Model: model(), Question: agent.QuestionOf(ctx)}, on)
 		},
 		Account: func() chat.Account {
 			c, err := config.Load()

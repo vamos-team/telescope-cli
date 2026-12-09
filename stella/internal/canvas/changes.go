@@ -287,7 +287,7 @@ const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
 	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드",
-	"summary": "웹 AI 정리 카드"}
+	"summary": "웹 AI 정리 카드", "analyst_view": "웹 애널리스트 의견 카드"}
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]
@@ -442,7 +442,10 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 			moves = append(moves, fmt.Sprintf("카드 이동: %s %s → %s", describe(cid, c), pos(o.X, o.Y), pos(c.X, c.Y)))
 			moved = append(moved, describe(cid, c))
 		}
-		if o.Text != c.Text {
+		if o.Text != c.Text && IsWebAI(c.Kind) {
+			// 웹 화면에서 AI 카드를 다시 만든 것이다. 사용자가 쓴 글이 아니다.
+			add("웹 AI 카드 다시 만듦: %s%s\n  새 제목: %s (근거로 쓰지 않습니다)", describe(cid, c), by(who(cid, "")), cut(c.Text, maxText))
+		} else if o.Text != c.Text {
 			add("메모 수정: %s%s\n  새 글: %s", describe(cid, c), by(who(cid, "메모를 고침")), cut(c.Text, maxText))
 		}
 		if o.Memo != c.Memo {

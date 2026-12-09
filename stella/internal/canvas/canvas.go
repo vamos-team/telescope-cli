@@ -275,8 +275,8 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	if e, ok := c["edits"].(map[string]any); ok && len(e) > 0 {
 		v["edited_cells"] = len(e)
 	}
-	if str(c, "kind") == "summary" {
-		v["note"] = summaryNote
+	if n := webAINote[str(c, "kind")]; n != "" {
+		v["note"] = n
 	}
 	if t := str(c, "text"); t != "" {
 		v["text"] = cut(t, n)
@@ -576,8 +576,8 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		{
 			Name: "open_canvas",
 			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
-				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, summary 웹 AI 정리), 좌표, 메모 글을 돌려주고, " +
-				"summary 카드는 telescope 웹 화면의 stella 가 만든 AI 정리입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
+				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, summary 웹 AI 정리, analyst_view 웹 애널리스트 의견), 좌표, 메모 글을 돌려주고, " +
+				"summary 와 analyst_view 카드는 telescope 웹 화면의 AI 가 만든 카드(AI 정리, 예측 모델의 투자의견)입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
 				"연결마다 link_id 와 양 끝 카드를 돌려줍니다. 긴 메모는 앞부분만 보여 줍니다. " +
 				"다른 도구에 넣을 card_id 와 link_id 는 여기서 얻습니다. 이때 읽은 상태가 canvas_changes 의 비교 기준이 됩니다.",
 			Schema: tool.Object(withCanvas(map[string]any{})),
@@ -608,9 +608,9 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 			Name: "add_dashboard_card",
 			Description: "대시보드의 그림 한 칸을 페이지에 카드로 올립니다. 그림의 숫자는 telescope 가 계산합니다. " +
 				"panel 은 v2:종류:회사:기간:기준:단위 모양입니다. 종류는 kpis(요약 지표), perf_combo(매출·영업이익과 영업이익률), margin_lines(영업이익률·순이익률), " +
-				"growth_rev_op(매출·영업이익 성장률), stab_ratios(부채비율·유동비율), bs_le(부채와 자본), cf_act(현금흐름과 FCF), capex_combo(CapEx와 감가상각비), peer_opm(3사 영업이익률 순위)이고, " +
+				"growth_rev_op(매출·영업이익 성장률), stab_ratios(부채비율·유동비율), bs_le(부채와 자본), cf_act(현금흐름과 FCF), capex_combo(CapEx와 감가상각비), peer_opm(3사 영업이익률 순위), yoy_heat(주요 지표 전년 대비 증감)이고, " +
 				"회사는 SKT, KT, LGU+(peer_opm 은 칠해 보일 회사), 기간은 y(연간) 또는 q(분기), 기준은 consolidated(연결) 또는 separate(별도), 단위는 eok(억원), bil(십억원), tril(조원)입니다. " +
-				"kpis, stab_ratios, bs_le, cf_act, capex_combo, peer_opm 은 연간으로만 그려지니 기간에 y 를 넣습니다. 예: v2:perf_combo:KT:q:consolidated:eok. " +
+				"kpis, stab_ratios, bs_le, cf_act, capex_combo, peer_opm, yoy_heat 은 연간으로만 그려지니 기간에 y 를 넣습니다. 예: v2:perf_combo:KT:q:consolidated:eok. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"panel": tool.Prop("string", "대시보드 칸의 이름입니다. v2:종류:회사:기간:기준:단위 모양으로 넣습니다. 예: v2:cf_act:SKT:y:consolidated:eok"),
@@ -625,6 +625,22 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"text": tool.Prop("string", "메모에 적을 글입니다(4000자까지). telescope 페이지면 사내 자료의 내용은 적지 않습니다."),
 			}), "text"),
 			Run: s.addMemo,
+		},
+		{
+			Name: "add_question_memo",
+			Description: "사용자의 질문으로 분석을 시작해 페이지에 카드를 올릴 때, 그 묶음의 맨 앞에 질문 메모를 만듭니다. " +
+				"메모 첫 줄에는 질문의 주제를 한 줄로 줄여 적고, 그 아래에는 사용자가 이번에 친 질문이 글자 그대로 붙습니다(질문은 도구가 넣으니 옮겨 적지 않습니다). " +
+				"메모는 사용자 이름으로 남고, telescope 웹의 AI 카드 구성처럼 시작 카드들의 왼쪽에 놓여 시작 카드와 선으로 이어집니다. " +
+				"시작 카드는 묶음 안에서 다른 카드로부터 들어오는 선이 없는 카드입니다(보통 문서나 처음 올린 표). 비교 카드처럼 다른 카드를 거쳐 이어지는 카드는 넣지 않습니다. " +
+				"한 질문에 한 번만 부르고, 같은 주제의 메모가 이미 있으면 새로 만들지 않고 그 메모와 잇습니다. " +
+				"telescope 페이지에서 사용자의 질문에 사내 자료의 내용이 섞였으면 with_question 을 false 로 해 주제만 남기고, 주제에도 사내 자료의 내용을 적지 않습니다. " +
+				"새 메모의 card_id, 좌표, 적힌 글, 만든 선의 link_ids 를 돌려줍니다.",
+			Schema: tool.Object(withPos(map[string]any{
+				"topic":         tool.Prop("string", "질문의 주제를 함축한 한 줄입니다(80자까지). 비슷한 질문끼리 묶여 보이게 회사, 기간, 대상을 담습니다. 예: SKT 2025년 영업이익 감소 원인"),
+				"card_ids":      arrayOf("string", "질문 메모와 이을 시작 카드의 card_id 목록입니다. 카드를 먼저 올린 뒤 부르면 그 카드들의 왼쪽에 놓입니다. 비우면 잇지 않습니다."),
+				"with_question": tool.Prop("boolean", "사용자가 친 질문을 주제 아래에 붙일지 정합니다. 기본은 true 입니다. 이번 문장이 \"페이지에 정리해 줘\"처럼 질문이 아니거나, telescope 페이지인데 사내 자료의 내용이 섞였으면 false 로 합니다."),
+			}), "topic"),
+			Run: s.addQuestion,
 		},
 		{
 			Name: "add_internal_file_card",

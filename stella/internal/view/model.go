@@ -244,7 +244,30 @@ func (m *model) neighbors(id string) []string {
 	return out
 }
 
-// build 는 왼쪽 목록을 만든다. 메모마다 그 메모에 이어진 카드를 아래에 묶고, 어느 메모에도 이어지지 않은 카드는 끝에 모은다.
+// reach 는 메모에서 선을 따라 닿는 카드들이다. 웹 카드 구성처럼 메모 → 표 → 비교로 한 줄기로 이은 카드도 그 메모 아래에 묶는다.
+// 다른 메모와 웹 AI 카드에서는 더 따라가지 않는다(그 카드 자체는 넣는다). 가까운 카드부터 놓는다.
+func (m *model) reach(memo string) []string {
+	seen := map[string]bool{memo: true}
+	var out []string
+	queue := []string{memo}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, n := range m.neighbors(id) {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			out = append(out, n)
+			if k := m.cards[n].kind; k != "memo" && k != "summary" && k != "analyst_view" {
+				queue = append(queue, n)
+			}
+		}
+	}
+	return out
+}
+
+// build 는 왼쪽 목록을 만든다. 메모마다 그 메모에서 선을 따라 닿는 카드를 아래에 묶고, 어느 메모에도 이어지지 않은 카드는 끝에 모은다.
 func (m *model) build() {
 	m.rows = nil
 	var memos []string
@@ -263,7 +286,7 @@ func (m *model) build() {
 	linked := map[string]bool{}
 	for _, id := range memos {
 		m.rows = append(m.rows, row{cardID: id})
-		ns := m.neighbors(id)
+		ns := m.reach(id)
 		sort.SliceStable(ns, func(i, j int) bool {
 			return m.cards[ns[i]].kind != "memo" && m.cards[ns[j]].kind == "memo"
 		})
@@ -348,7 +371,7 @@ func (m *model) get(key, tool string, args map[string]any) {
 
 // ---- 이름 ----
 
-var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료", "summary": "웹 AI 정리"}
+var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료", "summary": "웹 AI 정리", "analyst_view": "웹 애널리스트 의견"}
 
 func year(s string) string {
 	if len(s) >= 4 {
@@ -404,7 +427,7 @@ func docTitle(d map[string]any, id string) string {
 
 func (m *model) title(c *card) string {
 	switch c.kind {
-	case "memo", "summary":
+	case "memo", "summary", "analyst_view":
 		for _, l := range strings.Split(c.text, "\n") {
 			if l = strings.TrimSpace(l); l != "" {
 				return l
@@ -445,6 +468,8 @@ func (m *model) label(c *card) string {
 		k = "사내"
 	case "summary":
 		k = "AI정리"
+	case "analyst_view":
+		k = "AI의견"
 	}
 	if k == "" {
 		k = c.kind
@@ -707,7 +732,7 @@ func (m *model) keyInput(k Key) {
 			m.find(c.docID, text)
 			return
 		}
-		m.ask = fmt.Sprintf("페이지의 %s 카드 「%s」(card_id %s)를 기준으로 답해 주세요. %s", kindName[c.kind], m.title(c), c.id, text)
+		m.ask = fmt.Sprintf("페이지의 %s 카드 「%s」(card_id %s)를 기준으로 답해 주세요."+askSep+"%s", kindName[c.kind], m.title(c), c.id, text)
 		m.done = true
 		return
 	}
@@ -838,4 +863,18 @@ func (m *model) keyList(k Key) {
 			m.status = "문서 카드를 고른 뒤에 누르면 그 문서 안에서 낱말을 찾습니다."
 		}
 	}
+}
+
+// askSep 는 카드를 골라 물을 때 안내 문장과 사용자가 친 글을 가르는 자리다. 사용자의 글은 한 줄이다.
+const askSep = "\n질문: "
+
+// Question 은 페이지 화면이 돌려준 물음에서 사용자가 직접 친 글만 꺼낸다.
+// 페이지 화면에서 온 물음이 아니면 받은 글을 그대로 돌려준다.
+func Question(ask string) string {
+	if strings.HasPrefix(ask, "페이지의 ") {
+		if i := strings.LastIndex(ask, askSep); i >= 0 {
+			return strings.TrimSpace(ask[i+len(askSep):])
+		}
+	}
+	return ask
 }

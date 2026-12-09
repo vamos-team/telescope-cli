@@ -101,7 +101,7 @@ func TestMarks(t *testing.T) {
 		t.Fatal("원시 이벤트로 강조를 받았습니다")
 	}
 	// 뉴스 문서의 대목은 원문이 없어 받지 않는다.
-	doc := e.run(t, "add_document_card", `{"doc_id":"news:9"}`)["card_id"].(string)
+	doc := e.run(t, "add_document_card", `{"doc_id":"NEWS:89E27B93C07F603A"}`)["card_id"].(string)
 	if _, err := e.call("mark_card", `{"card_id":"`+doc+`","marks":[{"text":"요금","unit":"p1"}]}`); err == nil {
 		t.Fatal("뉴스 대목을 받았습니다")
 	}

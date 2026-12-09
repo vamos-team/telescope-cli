@@ -132,3 +132,24 @@ func TestDashChart(t *testing.T) {
 		t.Fatal("웹 화면이 계산하는 칸은 받지 않고 그렇다고 알려야 합니다")
 	}
 }
+
+// 주요 지표 전년 대비 증감은 해마다의 값과 한 해 앞과의 증감을 표로 만든다. 금액은 증감률, 비율은 차이다.
+func TestHeatTable(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	sp := &report.Spec{Labels: []string{"2024", "2025"}, UnitLabel: "억원", Series: []report.Series{
+		{Name: "영업이익", Points: []report.Point{{Value: f(100)}, {Value: f(70)}}},
+		{Name: "부채비율", Format: "percent", Points: []report.Point{{Value: f(150)}, {Value: f(152)}}},
+		{Name: "현금", Points: []report.Point{{Value: nil}, {Value: f(5)}}},
+	}}
+	rows := heat(sp)["rows"].([]map[string]any)
+	op := rows[0]["cells"].([]map[string]any)[1]
+	if op["v"] != "70" || op["ch"] != "-30.0%" || op["up"] != false || op["lv"] != 3 || rows[0]["unit"] != "억원" {
+		t.Errorf("영업이익 = %v %v", op, rows[0]["unit"])
+	}
+	if r := rows[1]["cells"].([]map[string]any)[1]; r["ch"] != "+2.0%p" || r["lv"] != 1 || rows[1]["unit"] != "" {
+		t.Errorf("부채비율 = %v", r)
+	}
+	if c := rows[2]["cells"].([]map[string]any); c[0]["v"] != "" || c[1]["ch"] != nil {
+		t.Errorf("빈 해 = %v", c)
+	}
+}
