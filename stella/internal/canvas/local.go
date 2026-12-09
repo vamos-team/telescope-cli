@@ -451,6 +451,8 @@ func applyLocal(d *detail, e event) (bool, error) {
 			}
 		}
 		return false, nil
+	case "set_marks":
+		return applyMarks(d, e)
 	case "sort_card", "edit_cell", "revert_card", "confirm_mapping":
 		return false, fmt.Errorf("내 컴퓨터 페이지에서는 %s 를 할 수 없습니다(표 정렬, 칸 값 고치기, 계정 대응 확정은 telescope 페이지에서만 됩니다)", t)
 	}

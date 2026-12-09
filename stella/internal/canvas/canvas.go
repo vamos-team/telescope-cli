@@ -290,6 +290,9 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	if by := personOf(c["createdBy"]); by != "" {
 		v["created_by"] = by
 	}
+	if ms := marksView(c); len(ms) > 0 {
+		v["marks"] = ms
+	}
 	return v
 }
 
@@ -691,6 +694,30 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"text":      tool.Prop("string", "새 글 전체입니다(4000자까지). 기존 글에 덧붙이려면 기존 글까지 포함해 넣습니다."),
 			}), "target_id", "text"),
 			Run: s.updateMemo,
+		},
+		{
+			Name: "mark_card",
+			Description: "내 컴퓨터 페이지(번호가 L 로 시작)의 카드에서 사용자가 눈여겨봐야 할 곳을 형광펜이나 굵게로 칠합니다. 근거가 된 값의 행, 주의해서 볼 낱말, IR 자료나 공시 원문의 대목, 사내 자료의 줄을 짚을 때 씁니다. " +
+				"칠한 곳은 브라우저 화면(대화 화면의 /open, 터미널의 stella page open)의 카드 맛보기와 펼친 내용에 함께 보이고, note 는 그 곳에 마우스를 올리면 보입니다. " +
+				"marks 의 한 항목에는 row(공시 표 카드의 행 번호 r), line(사내 자료 카드의 줄 번호), text(카드에 보이는 낱말이나 구절) 가운데 하나를 넣습니다. " +
+				"문서 카드에서 원문의 대목을 짚으려면 text 에 원문 글자 그대로의 구절을, unit 에 get_document_unit 으로 읽은 단위 번호(예: p11)를 넣습니다. 원문에 없는 구절은 받지 않습니다. " +
+				"기본은 에이전트가 전에 남긴 강조에 더하고, replace 가 true 면 에이전트의 강조를 이것으로 바꾸고, clear 가 true 면 에이전트의 강조를 모두 지웁니다. 사용자가 칠한 강조는 건드리지 않습니다. " +
+				"telescope 페이지에는 강조를 담을 자리가 없어 되지 않습니다. 사용자가 칠한 강조는 open_canvas 의 marks 와 canvas_changes 로 읽습니다.",
+			Schema: tool.Object(withCanvas(map[string]any{
+				"card_id": tool.Prop("string", "칠할 카드의 card_id 입니다."),
+				"marks": map[string]any{"type": "array", "description": "칠할 곳의 목록입니다(카드 하나에 100개까지).",
+					"items": map[string]any{"type": "object", "properties": map[string]any{
+						"row":   tool.Prop("integer", "공시 표 카드에서 칠할 행 번호(r)입니다."),
+						"line":  tool.Prop("integer", "사내 자료 카드에서 칠할 줄 번호입니다(1부터)."),
+						"text":  tool.Prop("string", "칠할 낱말이나 구절입니다(300자까지). 카드 제목, 메모, 표의 계정 이름, 문서 요약, 사내 자료 글에서 같은 글자를 모두 칠합니다."),
+						"unit":  tool.Prop("string", "문서 카드에서 원문 대목을 짚을 때 그 대목이 있는 단위 번호입니다(예: p11, s20)."),
+						"style": map[string]any{"type": "string", "enum": []string{"mark", "bold"}, "description": "mark 는 형광펜(기본), bold 는 굵게입니다."},
+						"note":  tool.Prop("string", "왜 봐야 하는지 짧게 적습니다(300자까지). 칠한 곳에 마우스를 올리면 보입니다."),
+					}}},
+				"replace": tool.Prop("boolean", "true 면 에이전트가 이 카드에 남긴 강조를 marks 로 바꿉니다. 기본은 더합니다."),
+				"clear":   tool.Prop("boolean", "true 면 에이전트가 이 카드에 남긴 강조를 모두 지웁니다. 이때 marks 는 비웁니다."),
+			}), "card_id"),
+			Run: s.markCard,
 		},
 		{
 			Name: "send_canvas_events",

@@ -15,6 +15,7 @@
   </div>
   <span class="badge local">이 컴퓨터에만 저장</span>
   <div class="tools">
+    <button id="btnLook" type="button" aria-pressed="false" title="공시 표와 주요 지표를 telescope 에서 바로 찾아 봅니다">재무제표 조회</button>
     <select id="arrangeBy" title="정리할 때 묶는 기준" aria-label="정리할 때 묶는 기준">
       <option value="link">연결 기준</option>
       <option value="company">회사별</option>
@@ -60,6 +61,31 @@
     </div>
     <div id="empty" hidden>아직 카드가 없습니다. 대화 화면에서 자료를 찾아 올리거나, 위의 ＋ 메모로 시작해 보세요.</div>
   </section>
+  <aside id="look" hidden aria-label="재무제표 조회">
+    <div class="lh">
+      <b>재무제표 조회</b>
+      <div class="tabs">
+        <button id="tabFind" type="button" aria-pressed="true">표 찾기</button>
+        <button id="tabMetric" type="button" aria-pressed="false">주요 지표</button>
+      </div>
+      <button id="lookClose" type="button" class="x" title="닫기" aria-label="조회 창 닫기">✕</button>
+    </div>
+    <div id="lookFind" class="box">
+      <input id="lookQ" type="search" placeholder="예: SKT 2025 영업이익, KT 리스부채" aria-label="찾을 계정이나 주제">
+      <div id="lookList"></div>
+      <div id="lookTable"></div>
+    </div>
+    <div id="lookMetric" class="box" hidden>
+      <div class="row">
+        <select id="mCompany" aria-label="회사"></select>
+        <input id="mFrom" size="6" aria-label="시작 연도" placeholder="2022"> ~ <input id="mTo" size="6" aria-label="끝 연도" placeholder="2025">
+        <select id="mPer" aria-label="연간 또는 분기"><option value="y">연간</option><option value="q">분기</option></select>
+        <select id="mBasis" aria-label="연결 또는 별도"><option value="consolidated">연결</option><option value="separate">별도</option></select>
+      </div>
+      <div id="mKeys" class="keys"></div>
+      <div id="mOut"></div>
+    </div>
+  </aside>
 </main>
 <footer id="status" aria-live="polite">카드를 끌어 옮기고, 누르면 그 자리에서 펼쳐 봅니다. 카드 오른쪽의 점을 끌어 다른 카드에 놓으면 잇습니다. 빈 곳을 끌면 판이 움직이고, Ctrl(⌘)을 누른 채 휠을 돌리면 크기가 바뀝니다.</footer>
 <script src="/app.js"></script>

@@ -34,6 +34,9 @@ func (u *User) Read(ctx context.Context, id string) (map[string]any, error) {
 				delete(v, k+"_count")
 			}
 		}
+		if ms, ok := c["marks"].([]any); ok && len(ms) > 0 { // 화면은 누가 칠했는지를 user·stella 그대로 받아 가른다
+			v["marks"] = ms
+		}
 		cards = append(cards, v)
 	}
 	links := make([]any, 0, len(d.Links))
@@ -64,14 +67,40 @@ func (u *User) send(ctx context.Context, id string, events []event) error {
 
 // AddTable 은 공시 표를 카드로 올린다. rows 와 cols 는 하나 이상이어야 한다.
 func (u *User) AddTable(ctx context.Context, id, tableID string, rows, cols []int) error {
+	_, err := u.AddTableAt(ctx, id, tableID, rows, cols, nil, nil)
+	return err
+}
+
+// AddTableAt 은 공시 표를 정한 자리에 카드로 올리고 그 번호를 돌려준다. 자리를 주지 않으면 빈 곳에 놓는다.
+func (u *User) AddTableAt(ctx context.Context, id, tableID string, rows, cols []int, x, y *float64) (string, error) {
 	if tableID == "" || len(rows) == 0 || len(cols) == 0 {
-		return errors.New("올릴 표의 행과 열을 정하지 못했습니다")
+		return "", errors.New("올릴 표의 행과 열을 정하지 못했습니다")
 	}
 	cid, err := newUUID()
 	if err != nil {
+		return "", err
+	}
+	e := event{"type": "add_card", "cardId": cid, "tableId": tableID, "rows": rows, "cols": cols}
+	if x != nil && y != nil {
+		e["x"], e["y"] = *x, *y
+	}
+	return cid, u.send(ctx, id, []event{e})
+}
+
+// SetMarks 는 카드의 강조를 바꾼다. by 는 user(사용자가 칠한 것) 또는 stella(에이전트가 짚은 것)이고 그 사람의 강조만 건드린다.
+// mode 가 add 면 더하고, remove 면 같은 자리의 강조를 빼고, replace 면 marks 로 바꾼다. 사용자는 화면에서 에이전트가 짚은 것도 지울 수 있다.
+func (u *User) SetMarks(ctx context.Context, id, cardID, by, mode string, marks []map[string]any) error {
+	if err := needUUID("card_id", cardID); err != nil {
 		return err
 	}
-	return u.send(ctx, id, []event{{"type": "add_card", "cardId": cid, "tableId": tableID, "rows": rows, "cols": cols}})
+	if !IsLocal(id) {
+		return errors.New("강조는 내 컴퓨터 페이지에서만 남길 수 있습니다")
+	}
+	list := make([]any, len(marks))
+	for i, m := range marks {
+		list[i] = m
+	}
+	return u.send(ctx, id, []event{{"type": "set_marks", "cardId": cardID, "by": by, "mode": mode, "marks": list}})
 }
 
 // AddDoc 은 문서를 카드로 올린다.

@@ -36,6 +36,7 @@
     frameMode: "",      // 테두리를 그리는 기준(마지막으로 정리해 저장한 기준)
     arranging: false,   // 정리하려고 제목을 기다리는 중
     busy: false, editing: false, fitted: false,
+    pen: null,          // 강조 펜: mark(형광펜) · bold(굵게) · erase(지우개). 펼친 카드에서 고른다
     acting: 0, inflight: 0,          // 이 화면이 보낸 조작 횟수(내가 고친 것을 다른 곳에서 고친 것으로 알리지 않게)
     gone: false
   };
@@ -214,7 +215,7 @@
           var t = j.table ? tableTitle(j.table) : j.doc ? docTitle(j.doc) : j.chart && state.byId[id] && state.byId[id].kind === "dash" ? str(j.chart.title) : "";
           var co = j.table ? j.table.company : j.doc ? j.doc.company : "";
           if (co) state.company[id] = co;
-          if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] > .t'); if (el) el.textContent = t; }
+          if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] > .t'); if (el) { el.textContent = t; if (state.byId[id]) paint(el, state.byId[id]); } }
           var c = state.byId[id];
           state.raw[id] = j;
           if (c) {
@@ -264,13 +265,16 @@
     state.cards.forEach(function (c) {
       var k = KIND[c.kind] || [c.kind, "other"];
       var memoLike = c.kind === "memo" || c.kind === "summary";
+      var nm = (c.marks || []).length;
       var el = h("div", { class: "card", "data-id": c.card_id, role: "button", tabindex: "-1" },
         h("span", { class: "k " + k[1], text: k[0] }),
+        nm ? h("span", { class: "mkcount", title: markSummary(c), text: "강조 " + nm }) : null,
         h("div", { class: "t" + (memoLike ? " memo" : ""), text: memoLike ? (str(c.text).trim() || "(빈 메모)") : title(c) }),
         snipEl(c),
         !memoLike && c.memo ? h("div", { class: "m", text: "메모: " + c.memo }) : null,
         h("span", { class: "handle", title: "끌어서 다른 카드에 놓으면 잇습니다", "aria-hidden": "true" }));
       place(el, c);
+      paint(el, c);
       if (state.sel && state.sel.type === "card" && state.sel.id === c.card_id) el.classList.add("sel");
       if (state.linkFrom === c.card_id) el.classList.add("linking");
       dragCard(el, c);
@@ -303,7 +307,7 @@
       (t.rows || []).forEach(function (r, i) {
         var no = r.r === undefined || r.r === null ? i : Number(r.r);
         if ((any && !pick[no]) || out.length >= 4) return;
-        out.push({ v: [str(r.label), sc.fmt((r.values || [])[col], r.label)] });
+        out.push({ v: [str(r.label), sc.fmt((r.values || [])[col], r.label)], r: no });
       });
       var cap = [names[col] ? str(names[col]) : "", sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율은 그대로" : ""].filter(Boolean).join(" · ");
       if (cap) out.unshift({ hint: cap });
@@ -314,7 +318,7 @@
     } else if (j.chart) {
       out.push({ chart: j.chart });
     } else if (j.lines) {
-      out.push({ pre: j.lines.slice(0, 4).map(function (l) { return String(l.n).padStart(3) + " " + str(l.text).replace(/\t/g, "  "); }).join("\n") });
+      out.push({ lines: j.lines.slice(0, 4) });
       if (!j.lines.length && j.note) out.push({ hint: j.note });
     }
     return out;
@@ -325,13 +329,17 @@
       if (c.kind === "table" || c.kind === "doc" || c.kind === "file" || CHARTY[c.kind]) return h("div", { class: "s", text: "불러오는 중입니다…" });
       return h("div", { class: "s" });
     }
-    return h("div", { class: "s" }, xs.map(function (x) {
-      if (x.v) return h("div", { class: "v" }, h("span", { text: x.v[0] }), h("span", { text: x.v[1] }));
+    var el = h("div", { class: "s" }, xs.map(function (x) {
+      if (x.v) return h("div", { class: "v", "data-r": x.r }, h("span", { text: x.v[0] }), h("span", { text: x.v[1] }));
       if (x.sum) return h("div", { class: "sum", text: x.sum });
-      if (x.pre) return h("pre", { text: x.pre });
+      if (x.lines) return h("pre", null, x.lines.map(function (l) {
+        return h("span", { class: "ln", "data-n": l.n }, String(l.n).padStart(3) + " " + str(l.text).replace(/\t/g, "  ") + "\n");
+      }));
       if (x.chart) return chartEl(x.chart, true);
-      return h("div", { text: x.hint });
+      return h("div", { class: "hint", text: x.hint });
     }));
+    paint(el, c);
+    return el;
   }
 
   function place(el, c) { el.style.left = (+c.x || 0) + "px"; el.style.top = (+c.y || 0) + "px"; }
@@ -532,6 +540,7 @@
   function select(sel) {
     if (state.editing && !confirm("고치던 글이 저장되지 않았습니다. 그대로 넘어갈까요?")) return;
     state.editing = false;
+    if (!sel || !state.sel || sel.id !== state.sel.id) state.pen = null;
     state.sel = sel;
     Array.prototype.forEach.call(world.querySelectorAll(".card"), function (el) {
       el.classList.toggle("sel", !!(sel && sel.type === "card" && el.getAttribute("data-id") === sel.id));
@@ -580,7 +589,8 @@
     var body = h("div");
     panel.appendChild(body);
     if (c.kind === "memo") {
-      editor(body, c.text, "메모 글", function (t) { return act({ op: "text", target: c.card_id, text: t }, "메모를 고쳤습니다."); }, false);
+      readOrEdit(body, c, c.text, "메모 글", "글 고치기", function (t) { return act({ op: "text", target: c.card_id, text: t }, "메모를 고쳤습니다."); }, false);
+      panel.appendChild(markBar(c));
     } else {
       if (c.kind === "summary") {
         body.appendChild(h("div", { class: "text", text: str(c.text) }));
@@ -591,18 +601,21 @@
           if (!state.sel || state.sel.id !== c.card_id) return;
           body.textContent = "";
           renderContent(body, c, j);
+          paint(body, c);
         }).catch(function (e) {
           if (!state.sel || state.sel.id !== c.card_id) return;
           body.textContent = "";
           body.appendChild(h("p", { class: "hint", text: e.message }));
         });
       }
+      panel.appendChild(markBar(c));
       var memoBox = h("div");
       panel.appendChild(h("h3", { text: "카드 메모" }));
       panel.appendChild(memoBox);
-      editor(memoBox, c.memo, "이 카드에 붙일 메모", function (t) { return act({ op: "text", target: c.card_id, text: t }, t ? "카드 메모를 저장했습니다." : "카드 메모를 지웠습니다."); }, true);
+      readOrEdit(memoBox, c, c.memo, "이 카드에 붙일 메모", c.memo ? "메모 고치기" : "메모 달기", function (t) { return act({ op: "text", target: c.card_id, text: t }, t ? "카드 메모를 저장했습니다." : "카드 메모를 지웠습니다."); }, true);
     }
     linkedList(c);
+    penEvents(panel, c);
     panel.appendChild(h("div", { class: "row" },
       h("button", { type: "button", text: state.linkFrom === c.card_id ? "잇기 그만두기" : "다른 카드와 잇기", onclick: function () {
         state.linkFrom = state.linkFrom === c.card_id ? null : c.card_id;
@@ -697,6 +710,382 @@
   }
 
   // ---- 카드 내용 ----
+  // ---- 강조: 카드에서 눈여겨볼 곳을 형광펜이나 굵게로 칠한다 ----
+  // 내가 칠한 것(by user)과 stella 가 짚은 것(by stella)을 따로 저장하고, 카드 제목·맛보기·펼친 내용·메모 어디에 있든 같은 글자를 함께 칠한다.
+  var PEN = { mark: "형광펜", bold: "굵게", erase: "지우개" };
+  var DONE = { mark: "형광펜으로 칠했습니다.", bold: "굵게 표시했습니다." };
+  var MAX_MARK = 300;
+  function whoName(m) { return m.by === "stella" ? "stella 가 짚음" : "내가 칠함"; }
+  function markTip(m) { return whoName(m) + (m.style === "bold" ? " · 굵게" : " · 형광펜") + (m.note ? "\n" + m.note : ""); }
+  function markSummary(c) {
+    var ms = c.marks || [], ai = ms.filter(function (m) { return m.by === "stella"; }).length;
+    return "강조 " + ms.length + "곳" + (ai ? " (stella 가 짚은 곳 " + ai + ")" : "") + ". 펼치면 칠한 곳과 이유가 보입니다.";
+  }
+  // paint 는 root 안에서 강조한 행·줄에 표시를 달고, 강조한 글자를 칠한다. 이미 칠한 글자는 건드리지 않는다.
+  function paint(root, c) {
+    var ms = (c && c.marks) || [];
+    if (!ms.length || !root) return;
+    ms.forEach(function (m) {
+      var sel = m.row !== undefined && m.row !== null ? '[data-r="' + Number(m.row) + '"]' : m.line !== undefined && m.line !== null ? '[data-n="' + Number(m.line) + '"]' : "";
+      if (!sel) return;
+      var list = root.querySelectorAll(sel);
+      if (root.matches && root.matches(sel)) list = [root].concat(Array.prototype.slice.call(list));
+      Array.prototype.forEach.call(list, function (el) {
+        el.classList.add(m.style === "bold" ? "bd" : "mk");
+        if (m.by === "stella") el.classList.add("ai");
+        el.title = markTip(m);
+      });
+    });
+    var texts = ms.filter(function (m) { return m.text; }).slice().sort(function (a, b) { return b.text.length - a.text.length; });
+    if (!texts.length) return;
+    // 앞서 칠한 글자를 풀어 글을 한 덩이로 되돌린 뒤 모두 다시 칠한다(칠한 낱말에 걸친 새 강조도 찾도록)
+    Array.prototype.slice.call(root.querySelectorAll(".mkx, .bdx")).forEach(function (w) {
+      if (!w._mark) return; // 강조 목록의 이름표처럼 칠하기로 만든 것이 아니면 둔다
+      var p = w.parentNode;
+      p.replaceChild(document.createTextNode(w.textContent), w);
+      p.normalize();
+    });
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        var p = n.parentNode;
+        if (!n.data.trim() || !p || p.closest("svg, textarea, button, select, input, .mkx, .bdx, .k, .mkcount, .markbar, .n")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(function (n) {
+      var data = n.data, spans = [];
+      texts.forEach(function (m) {
+        var re = markRe(m.text);
+        if (!re) return;
+        for (var x = re.exec(data); x; x = re.exec(data)) {
+          var a = x.index, b = a + x[0].length;
+          if (b === a) { re.lastIndex++; continue; }
+          if (!spans.some(function (s) { return a < s.b && b > s.a; })) spans.push({ a: a, b: b, m: m });
+        }
+      });
+      if (!spans.length) return;
+      spans.sort(function (x, y) { return x.a - y.a; });
+      var frag = document.createDocumentFragment(), at = 0;
+      spans.forEach(function (s) {
+        if (s.a > at) frag.appendChild(document.createTextNode(data.slice(at, s.a)));
+        var w = h(s.m.style === "bold" ? "b" : "mark", { class: (s.m.style === "bold" ? "bdx" : "mkx") + (s.m.by === "stella" ? " ai" : ""), title: markTip(s.m) });
+        w.textContent = data.slice(s.a, s.b);
+        w._mark = s.m; // 지우개로 누르면 이 강조 하나만 지운다
+        frag.appendChild(w);
+        at = s.b;
+      });
+      if (at < data.length) frag.appendChild(document.createTextNode(data.slice(at)));
+      n.parentNode.replaceChild(frag, n);
+    });
+  }
+  // markRe 는 강조한 글자를 찾는 식이다. 줄바꿈과 겹친 빈칸은 하나의 빈칸과 같게 본다.
+  function markRe(text) {
+    var parts = str(text).trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return null;
+    return new RegExp(parts.map(function (p) { return p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("\\s+"), "g");
+  }
+  function plainMark(m) {
+    var o = {};
+    ["row", "line", "text", "unit", "where", "style", "note"].forEach(function (k) { if (m[k] !== undefined && m[k] !== null && m[k] !== "") o[k] = m[k]; });
+    return o;
+  }
+  function marksBy(c, by) { return (c.marks || []).filter(function (m) { return (m.by || "user") === by; }).map(plainMark); }
+  // saveOps 는 강조를 더하거나 빼는 조작을 차례로 보낸다. 서버가 페이지 잠금 안에서 지금 강조에 더하거나 빼므로,
+  // 화면이 아직 다시 읽지 못한 에이전트의 강조를 지우지 않는다.
+  var markQ = Promise.resolve();
+  function saveOps(c, ops, msg) {
+    if (state.editing) { notice("쓰던 메모를 먼저 저장하거나 되돌린 뒤에 칠해 주세요.", true); return markQ; }
+    ops = ops.filter(function (o) { return o.marks.length; });
+    if (!ops.length) { status("바뀐 강조가 없습니다."); return markQ; }
+    ops.forEach(function (o) {
+      markQ = markQ.then(function () { return act({ op: "marks", card: c.card_id, by: o.by, mode: o.mode, marks: o.marks }, msg); }).catch(function () {});
+    });
+    return markQ;
+  }
+  function sameSpot(m, k, v) { return m[k] !== undefined && m[k] !== null && Number(m[k]) === Number(v); }
+  // spot 은 행(row)이나 줄(line)을 지금 고른 펜으로 칠하거나 지운다. 같은 펜으로 다시 누르면 지운다.
+  function spot(c, k, v) {
+    c = state.byId[c.card_id] || c; // 펼친 뒤 다시 읽은 최신 강조로 판단한다
+    var pen = state.pen, o = {};
+    o[k] = Number(v);
+    if (pen === "erase") {
+      saveOps(c, ["user", "stella"].map(function (by) {
+        return { by: by, mode: "remove", marks: marksBy(c, by).some(function (m) { return sameSpot(m, k, v); }) ? [o] : [] };
+      }), "강조를 지웠습니다.");
+      return;
+    }
+    var had = marksBy(c, "user").filter(function (m) { return sameSpot(m, k, v); })[0];
+    if (had && had.style === pen) { saveOps(c, [{ by: "user", mode: "remove", marks: [o] }], "강조를 지웠습니다."); return; }
+    o.style = pen;
+    saveOps(c, [{ by: "user", mode: "add", marks: [o] }], DONE[pen]);
+  }
+  // word 는 고른 글자를 칠하거나, 지우개면 그 글자와 겹치는 강조를 지운다.
+  function word(c, text) {
+    c = state.byId[c.card_id] || c;
+    text = text.replace(/\s+/g, " ").trim();
+    if (!text) return;
+    if (state.pen === "erase") {
+      var hit = function (m) { var t = str(m.text).replace(/\s+/g, " ").trim(); return t && (t.indexOf(text) >= 0 || text.indexOf(t) >= 0); };
+      saveOps(c, ["user", "stella"].map(function (by) {
+        return { by: by, mode: "remove", marks: marksBy(c, by).filter(hit) };
+      }), "강조를 지웠습니다.");
+      return;
+    }
+    if (text.length > MAX_MARK) { notice("한 번에 " + MAX_MARK + "자까지 칠할 수 있습니다. 조금 짧게 골라 주세요.", true); return; }
+    saveOps(c, [{ by: "user", mode: "add", marks: [{ text: text, style: state.pen }] }], "고른 글자를 " + DONE[state.pen]);
+  }
+  function markBar(c) {
+    var bar = h("div", { class: "markbar" });
+    var pens = h("div", { class: "row" }, h("span", { class: "hint", text: "강조" }), Object.keys(PEN).map(function (p) {
+      return h("button", { type: "button", class: "pen " + p, "aria-pressed": state.pen === p ? "true" : "false", text: PEN[p], onclick: function () {
+        state.pen = state.pen === p ? null : p;
+        Array.prototype.forEach.call(bar.querySelectorAll(".pen"), function (b) { b.setAttribute("aria-pressed", b.classList.contains(state.pen) ? "true" : "false"); });
+        if (panel) panel.classList.toggle("pen-on", !!state.pen);
+        status(state.pen ? (state.pen === "erase" ? "지울 강조를 누르거나 끌어 고릅니다." : "칠할 글자를 끌어 고르거나, 표의 행·사내 자료의 줄을 누릅니다.") : "강조 펜을 내려놓았습니다.");
+      } });
+    }));
+    bar.appendChild(pens);
+    var ms = c.marks || [];
+    if (ms.length) {
+      var raw = state.raw[c.card_id], rows = {};
+      ((raw && raw.table && raw.table.rows) || []).forEach(function (r, i) { rows[r.r === undefined || r.r === null ? i : Number(r.r)] = str(r.label); });
+      bar.appendChild(h("ul", { class: "marks" }, ms.map(function (m) {
+        var what = m.row !== undefined && m.row !== null ? "행 " + (rows[Number(m.row)] || "r" + m.row) : m.line ? m.line + "번째 줄" : "“" + short(m.text, 40) + "”";
+        return h("li", { class: m.by === "stella" ? "ai" : null },
+          h("span", { class: (m.style === "bold" ? "bdx" : "mkx") + (m.by === "stella" ? " ai" : ""), text: what }),
+          h("span", { class: "hint", text: " " + whoName(m) + (m.note ? " · " + m.note : "") }),
+          h("button", { type: "button", class: "x", title: "이 강조 지우기", "aria-label": "이 강조 지우기", text: "✕", onclick: function () {
+            saveOps(c, [{ by: m.by === "stella" ? "stella" : "user", mode: "remove", marks: [plainMark(m)] }], "강조를 지웠습니다.");
+          } }));
+      })));
+    } else bar.appendChild(h("p", { class: "hint", text: "펜을 고른 뒤 글자를 끌어 고르거나 표의 행, 사내 자료의 줄을 누르면 칠합니다. stella 에게 \"근거를 칠해 줘\"라고 하면 stella 도 짚어 둡니다." }));
+    return bar;
+  }
+  // blockOf 는 글자가 든 칸(표의 칸, 메모 글, 줄 하나 등)을 찾는다. 칠한 글자 덕에 글이 여러 조각이어도 같은 칸으로 본다.
+  function blockOf(n) {
+    var el = n && (n.nodeType === 1 ? n : n.parentElement);
+    return el ? el.closest("td, th, .text, .ln, .passage, .t, .m, .sum, li, p, pre, .v span") : null;
+  }
+  // penEvents 는 펼친 카드에서 펜을 든 동안 글자 고르기와 행·줄 누르기를 강조로 바꾼다.
+  function penEvents(box, c) {
+    box.classList.toggle("pen-on", !!state.pen);
+    var marked = false;
+    box.addEventListener("mouseup", function (e) {
+      if (!state.pen || e.target.closest("textarea, button, select, input, .markbar")) return;
+      var s = window.getSelection(), t = s ? s.toString() : "";
+      if (e.detail > 1) { if (s) s.removeAllRanges(); marked = true; return; } // 두 번 누르기는 한 번 누른 것으로 본다(행·줄을 칠하고 낱말까지 칠하지 않게)
+      if (!t.trim() || !box.contains(s.anchorNode)) return;
+      marked = true;
+      var rg = s.rangeCount ? s.getRangeAt(0) : null;
+      s.removeAllRanges();
+      if (rg && blockOf(rg.startContainer) !== blockOf(rg.endContainer) && state.pen !== "erase") {
+        notice("한 칸이나 한 글 안의 글자만 칠할 수 있습니다. 표의 여러 칸이나 여러 줄은 행·줄을 눌러 칠해 주세요.", true);
+        return;
+      }
+      word(c, t);
+    });
+    box.addEventListener("click", function (e) {
+      if (marked) { marked = false; return; }
+      if (!state.pen || e.target.closest("textarea, button, select, input, .markbar, a")) return;
+      var w = state.pen === "erase" && e.target.closest(".mkx, .bdx");
+      if (w && box.contains(w) && w._mark) {
+        saveOps(c, [{ by: w._mark.by === "stella" ? "stella" : "user", mode: "remove", marks: [plainMark(w._mark)] }], "강조를 지웠습니다.");
+        return;
+      }
+      var r = e.target.closest("[data-r]"), n = e.target.closest("[data-n]");
+      if (r && box.contains(r)) spot(c, "row", r.getAttribute("data-r"));
+      else if (n && box.contains(n)) spot(c, "line", n.getAttribute("data-n"));
+    });
+  }
+  // readOrEdit 는 글을 칠한 채로 보여 주고, 단추를 누르면 고치는 칸으로 바꾼다. 글이 없으면 바로 쓰는 칸을 연다.
+  function readOrEdit(box, c, value, label, btnText, save, allowEmpty) {
+    if (!str(value).trim()) { editor(box, value, label, save, allowEmpty); return; }
+    var view = h("div", { class: "text" + (c.kind === "memo" ? " memotext" : ""), text: str(value) });
+    box.appendChild(view);
+    paint(view, c);
+    box.appendChild(h("div", { class: "row" }, h("button", { type: "button", text: btnText, onclick: function () {
+      box.textContent = "";
+      editor(box, value, label, save, allowEmpty);
+      var ta = box.querySelector("textarea");
+      if (ta) ta.focus();
+    } })));
+  }
+
+  // ---- 조회 창: 공시 표를 낱말로 바로 찾아 보고 판에 올리며, 회사의 주요 지표를 기간별로 본다 ----
+  // 모두 telescope 에서 그때그때 읽는다(같은 것을 2분 안에 다시 보면 stella 가 받아 둔 것을 씁니다).
+  var look = { tab: "find", seq: 0, tseq: 0, mseq: 0, timer: 0, keys: null, rerender: null };
+  var COMPANIES = ["SKT", "KT", "LGU+"];
+  function openLook(on) {
+    $("look").hidden = !on;
+    $("btnLook").setAttribute("aria-pressed", on ? "true" : "false");
+    if (on) lookTab(look.tab);
+  }
+  function lookTab(t) {
+    look.tab = t;
+    $("tabFind").setAttribute("aria-pressed", t === "find" ? "true" : "false");
+    $("tabMetric").setAttribute("aria-pressed", t === "metric" ? "true" : "false");
+    $("lookFind").hidden = t !== "find";
+    $("lookMetric").hidden = t !== "metric";
+    if (t === "find") $("lookQ").focus(); else loadKeys();
+  }
+  function lookHint(box, text, err) { box.textContent = ""; box.appendChild(h("p", { class: "hint" + (err ? " err" : ""), text: text })); }
+  function findSoon() { clearTimeout(look.timer); look.timer = setTimeout(findNow, 350); }
+  function findNow() {
+    var q = $("lookQ").value.trim(), my = ++look.seq, list = $("lookList");
+    if (q.length < 2) { lookHint(list, "두 글자 이상 치면 바로 찾습니다. 회사 이름이나 연도를 함께 넣으면 좁혀집니다(예: KT 2025 리스부채)."); return; }
+    lookHint(list, "찾는 중입니다…");
+    api("GET", "/api/search?q=" + encodeURIComponent(q)).then(function (j) {
+      if (my !== look.seq) return;
+      list.textContent = "";
+      var ts = j.tables || [];
+      if (!ts.length) { lookHint(list, "맞는 표를 찾지 못했습니다. 계정 이름을 바꿔 보세요."); return; }
+      ts.forEach(function (t) {
+        var hits = (t.hits || []).map(function (x) { return x.r; });
+        list.appendChild(h("button", { type: "button", class: "hit", onclick: function () {
+          Array.prototype.forEach.call(list.querySelectorAll(".hit"), function (b) { b.classList.remove("on"); });
+          this.classList.add("on");
+          showLookTable(t.tableId, hits);
+        } }, h("b", { text: [t.company, t.title].filter(Boolean).join(" · ") }),
+          h("div", { class: "hint", text: [t.basis, t.period, t.unit ? "단위 " + t.unit : ""].filter(Boolean).join(" · ") }),
+          (t.hits || []).length ? h("div", { class: "hint", text: "맞은 행: " + t.hits.slice(0, 4).map(function (x) { return x.label; }).join(", ") }) : null));
+      });
+      if (j.note) list.appendChild(h("p", { class: "hint", text: j.note }));
+    }).catch(function (e) { if (my === look.seq) lookHint(list, e.message, true); });
+  }
+  // showLookTable 은 고른 표를 읽어 행과 기간을 골라 판에 올릴 수 있게 보인다.
+  function showLookTable(id, hits, label) {
+    var box = $("lookTable"), my = ++look.tseq;
+    look.rerender = null; // 읽는 동안 단위를 바꿔도 앞의 표를 다시 그리지 않게
+    lookTab("find");
+    lookHint(box, "표를 읽는 중입니다…");
+    box.scrollIntoView({ block: "nearest" });
+    api("GET", "/api/table?id=" + encodeURIComponent(id)).then(function (t) {
+      if (my !== look.tseq) return;
+      var names = t.cols || [], rows = t.rows || [];
+      var rowNo = function (r, i) { return r.r === undefined || r.r === null ? i : Number(r.r); };
+      var pick = {};
+      (hits || []).forEach(function (r) { pick[Number(r)] = true; });
+      if (label && !Object.keys(pick).length) rows.forEach(function (r, i) { if (str(r.label).replace(/\s/g, "").indexOf(label) >= 0) pick[rowNo(r, i)] = true; });
+      var first = Object.assign({}, pick); // "처음 고른 행" 단추가 되돌릴 자리(검색에 맞은 행이나 지표 이름에 맞은 행)
+      var colOn = names.map(function () { return true; });
+      function render() {
+        box.textContent = "";
+        box.appendChild(h("div", { class: "lt" }, h("b", { text: tableTitle(t) || id }),
+          h("div", { class: "hint", text: [t.period ? "기준일 " + t.period : "", t.rceptDate ? "접수 " + t.rceptDate : ""].filter(Boolean).join(" · ") })));
+        var cols = names.map(function (_, i) { return i; }).filter(function (i) { return colOn[i]; });
+        var sc = scaler(t, cols, null);
+        var head = h("tr", null, h("th", { text: "계정" }), names.map(function (n, i) {
+          var cb = h("input", { type: "checkbox", "aria-label": str(n) + " 열 담기" });
+          cb.checked = colOn[i];
+          cb.addEventListener("change", function () { colOn[i] = cb.checked; render(); });
+          return h("th", null, h("label", null, cb, " " + str(n)));
+        }));
+        var body = rows.map(function (r, i) {
+          var no = rowNo(r, i), cb = h("input", { type: "checkbox", "aria-label": str(r.label) + " 행 담기" });
+          cb.checked = !!pick[no];
+          var tr = h("tr", { class: pick[no] ? "pick" : null }, h("td", null, h("label", null, cb, " " + str(r.label))),
+            names.map(function (_, ci) { return h("td", { class: colOn[ci] ? null : "off", text: sc.fmt((r.values || [])[ci], r.label) }); }));
+          cb.addEventListener("change", function () { pick[no] = cb.checked; tr.classList.toggle("pick", cb.checked); count(); });
+          return tr;
+        });
+        box.appendChild(h("p", { class: "hint", text: [t.basis, sc.label ? "단위 " + sc.label : ""].filter(Boolean).join(" · ") }));
+        box.appendChild(h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, head), h("tbody", null, body))));
+        if (t.truncated) box.appendChild(h("p", { class: "hint", text: "표가 길어 앞부분만 읽었습니다." }));
+        var add = h("button", { type: "button", class: "primary" });
+        function count() {
+          var n = Object.keys(pick).filter(function (k) { return pick[k]; }).length;
+          add.textContent = n ? "고른 행 " + n + "개를 판에 올리기" : "행을 골라 주세요";
+          add.disabled = !n || !cols.length;
+        }
+        add.addEventListener("click", function () {
+          var rs = Object.keys(pick).filter(function (k) { return pick[k]; }).map(Number).sort(function (a, b) { return a - b; });
+          var p = toWorld(board.clientWidth / 2, board.clientHeight / 2);
+          add.disabled = true;
+          act({ op: "table", table: id, rows: rs, cols: cols, x: Math.round(p[0] - CARD_W / 2), y: Math.round(p[1] - 40) }, "표를 판 가운데에 올렸습니다. 대화 화면의 stella 도 이 카드를 봅니다.")
+            .then(function (j) { if (j && j.card) select({ type: "card", id: j.card }); })
+            .catch(function () {}).then(count);
+        });
+        count();
+        box.appendChild(h("div", { class: "row" }, add, Object.keys(first).length ? h("button", { type: "button", text: "처음 고른 행으로", onclick: function () {
+          pick = Object.assign({}, first); render();
+        } }) : null, h("button", { type: "button", text: "모두 비우기", onclick: function () { pick = {}; render(); } })));
+      }
+      look.rerender = render;
+      render();
+    }).catch(function (e) { if (my === look.tseq) lookHint(box, e.message, true); });
+  }
+  // ---- 주요 지표 ----
+  var DEFAULT_KEYS = { rev: 1, op: 1, ni: 1 };
+  function loadKeys() {
+    if (look.keys) return;
+    lookHint($("mKeys"), "지표 목록을 읽는 중입니다…");
+    api("GET", "/api/metric-keys").then(function (j) {
+      look.keys = (j.metrics || []).filter(function (m) { return m.kind === "flow" || m.kind === "stock"; });
+      var box = $("mKeys");
+      box.textContent = "";
+      look.keys.forEach(function (m) {
+        var cb = h("input", { type: "checkbox", value: m.id });
+        cb.checked = !!DEFAULT_KEYS[m.id];
+        cb.addEventListener("change", runMetrics);
+        box.appendChild(h("label", { class: "key", title: m.quarterly ? "분기 값이 있습니다" : "연간 값만 있습니다" }, cb, " " + m.name));
+      });
+      runMetrics();
+    }).catch(function (e) { look.keys = null; lookHint($("mKeys"), e.message, true); });
+  }
+  function runMetrics() {
+    var out = $("mOut"), my = ++look.mseq;
+    var keys = Array.prototype.map.call($("mKeys").querySelectorAll("input:checked"), function (x) { return x.value; });
+    if (!keys.length) { look.metric = null; lookHint(out, "볼 지표를 하나 이상 골라 주세요."); return; }
+    var from = $("mFrom").value.trim(), to = $("mTo").value.trim();
+    var q = "company=" + encodeURIComponent($("mCompany").value) + "&metrics=" + encodeURIComponent(keys.join(",")) +
+      (from ? "&from=" + encodeURIComponent(from) : "") + (to ? "&to=" + encodeURIComponent(to) : "");
+    look.metric = null; // 새로 읽는 동안이나 실패하면 앞의 표를 다시 그리지 않는다
+    lookHint(out, "telescope 에서 읽는 중입니다…");
+    var company = $("mCompany").value;
+    api("GET", "/api/metrics?" + q).then(function (j) {
+      if (my !== look.mseq) return;
+      look.metric = { j: j, keys: keys, company: company };
+      drawMetrics();
+    }).catch(function (e) { if (my === look.mseq) lookHint(out, e.message, true); });
+  }
+  function drawMetrics() {
+    var out = $("mOut"), mt = look.metric;
+    if (!mt) return;
+    var q = $("mPer").value === "q", basis = $("mBasis").value;
+    var names = {};
+    (look.keys || []).forEach(function (m) { names[m.id] = m.name; });
+    var vals = (mt.j.values || []).filter(function (v) { return v.basis === basis && (q ? /Q/.test(v.period) : !/Q/.test(v.period)); });
+    var periods = [];
+    vals.forEach(function (v) { if (periods.indexOf(v.period) < 0) periods.push(v.period); });
+    periods.sort();
+    var cell = {};
+    vals.forEach(function (v) { cell[v.metric + "|" + v.period] = v; });
+    out.textContent = "";
+    if (!periods.length) { lookHint(out, q ? "분기 값이 없습니다. 분기 값은 매출·영업이익 등 일부 지표에만 있습니다." : "이 범위에 값이 없습니다."); return; }
+    var keys = mt.keys.filter(function (k) { return periods.some(function (p) { return cell[k + "|" + p]; }); });
+    var empty = mt.keys.filter(function (k) { return keys.indexOf(k) < 0; }).map(function (k) { return names[k] || k; });
+    var t = { unit: "원", rows: keys.map(function (k) { return { label: names[k] || k, values: periods.map(function (p) { var v = cell[k + "|" + p]; return v ? v.value : null; }) }; }) };
+    var sc = scaler(t, periods.map(function (_, i) { return i; }), null);
+    var head = h("tr", null, h("th", { text: "지표" }), periods.map(function (p) { return h("th", { text: p.replace("Q", " Q") }); }));
+    var rows = keys.map(function (k) {
+      return h("tr", null, h("td", { text: names[k] || k }), periods.map(function (p) {
+        var v = cell[k + "|" + p];
+        if (!v) return h("td", { class: "off", text: "" });
+        var src = v.tableId || (v.derived && v.derived.inputs && v.derived.inputs[0] && v.derived.inputs[0].tableId);
+        var td = h("td", { class: src ? "go" : null, text: sc.fmt(v.value, names[k]) + (v.derived ? "*" : ""),
+          title: (v.derived ? "계산한 값: " + str(v.derived.expr) + "\n" : "") + (src ? "누르면 근거 공시 표를 엽니다" : "") });
+        if (src) td.addEventListener("click", function () { showLookTable(src, [], str(names[k]).split("(")[0].replace(/\s/g, "")); });
+        return td;
+      }));
+    });
+    out.appendChild(h("p", { class: "hint", text: mt.company + " · " + (basis === "separate" ? "별도" : "연결") + " · " + (q ? "분기" : "연간") + (sc.label ? " · 단위 " + sc.label : "") }));
+    out.appendChild(h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, head), h("tbody", null, rows))));
+    if (empty.length) out.appendChild(h("p", { class: "hint", text: (q ? "분기 값이 없어 뺀 지표: " : "이 범위에 값이 없어 뺀 지표: ") + empty.join(", ") }));
+    out.appendChild(h("p", { class: "hint", text: "칸을 누르면 그 값이 나온 공시 표를 열어 판에 올릴 수 있습니다. *는 telescope 가 계산한 값(예: 4분기 = 연간 − 3분기 누적)입니다." + (mt.j.note ? " " + mt.j.note : "") }));
+  }
+
   // ---- 그림(대시보드·비교 카드) ----
   var CHARTY = { dash: 1, compare: 1, chart: 1 };
   // chartEl 은 서버가 보고서와 같은 방식으로 그린 그림(SVG)과 범례, 요약 지표를 붙인다. small 이면 카드 맛보기용이다.
@@ -741,7 +1130,7 @@
       return;
     }
     if (j.table) return renderTable(body, c, j.table);
-    if (j.doc) return renderDoc(body, j.doc);
+    if (j.doc) return renderDoc(body, j.doc, c);
     if (j.lines) return renderFile(body, j);
     if (c.kind === "dash") body.appendChild(h("p", { class: "hint", text: "지표 카드입니다(" + str(c.panel) + "). 그림은 telescope 웹 화면이나 보고서에서 봅니다." }));
     else if (c.kind === "compare" || c.kind === "chart") body.appendChild(h("p", { class: "hint", text: "공시 표 " + (c.sources || []).length + "장을 묶은 카드입니다. 묶인 표는 판의 공시 표 카드에서 봅니다." }));
@@ -815,6 +1204,8 @@
       });
     } else draw();
     fetchTitles();
+    if (look.rerender) look.rerender();
+    drawMetrics();
     status("표 금액을 " + $("unit").selectedOptions[0].textContent + "(으)로 보입니다. 보기만 바뀌고 페이지에는 저장하지 않습니다.");
   }
 
@@ -836,12 +1227,13 @@
         var no = r.r === undefined || r.r === null ? i : Number(r.r);
         if (only && !pick[no]) return null;
         var vals = r.values || [];
-        return h("tr", { class: pick[no] && !only ? "pick" : null }, h("td", { text: str(r.label) }), cols.map(function (ci) { return h("td", { text: sc.fmt(vals[ci], r.label) }); }));
+        return h("tr", { class: pick[no] && !only ? "pick" : null, "data-r": no }, h("td", { text: str(r.label) }), cols.map(function (ci) { return h("td", { text: sc.fmt(vals[ci], r.label) }); }));
       });
       wrap.appendChild(h("table", { class: "t" }, h("thead", null, head), h("tbody", null, rows)));
       meta.textContent = [t.basis, sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율 행은 그대로" : ""].filter(Boolean).join(" · ");
       meta.hidden = !meta.textContent;
-      if (!only) wrap.appendChild(h("p", { class: "hint", text: "칠한 줄이 이 카드에 고른 행입니다." }));
+      if (!only) wrap.appendChild(h("p", { class: "hint", text: "옅은 파란 줄이 이 카드에 고른 행입니다." }));
+      paint(wrap, c);
       if (t.truncated) wrap.appendChild(h("p", { class: "hint", text: "표가 길어 앞부분만 읽었습니다." }));
       toggle.textContent = only ? "표 전체 보기" : "고른 행만 보기";
     }
@@ -857,13 +1249,21 @@
     if (c.edited_cells) body.appendChild(h("p", { class: "hint", text: "telescope 페이지에서 고친 칸 값은 여기에 반영되지 않았습니다." }));
   }
 
-  function renderDoc(body, d) {
+  function renderDoc(body, d, c) {
     var kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
     var dl = [["종류", kinds[d.kind] || d.kind], ["회사", d.company], ["발행일", d.date], ["출처", d.publisher]];
     dl.forEach(function (x) { if (x[1]) body.appendChild(h("div", null, h("span", { class: "hint", text: x[0] + "  " }), str(x[1]))); });
     if (d.url && /^https?:\/\//.test(d.url)) body.appendChild(h("div", null, h("span", { class: "hint", text: "원문  " }), h("a", { class: "ext", href: d.url, target: "_blank", rel: "noopener noreferrer", text: d.url })));
     if (d.summary) body.appendChild(h("p", { class: "text", text: d.summary }));
     if (d.note) body.appendChild(h("p", { class: "hint", text: d.note }));
+    var ps = ((c && c.marks) || []).filter(function (m) { return m.unit && m.text; });
+    if (ps.length) {
+      body.appendChild(h("h3", { text: "눈여겨볼 원문 대목" }));
+      ps.forEach(function (m) {
+        body.appendChild(h("div", { class: "passage" }, h("div", { class: "text", text: m.text }),
+          h("div", { class: "hint", text: [m.where || m.unit, m.by === "stella" ? "stella 가 짚음" : "내가 칠함", m.note].filter(Boolean).join(" · ") })));
+      });
+    }
   }
 
   function renderFile(body, f) {
@@ -871,8 +1271,7 @@
     body.appendChild(h("p", { class: "hint", text: "파일은 볼 때마다 이 컴퓨터의 사내 자료 폴더에서 읽습니다." + where }));
     var pre = h("pre", { class: "lines" });
     (f.lines || []).forEach(function (l) {
-      pre.appendChild(h("span", { class: "n", text: ("    " + l.n).slice(-4) + "  " }));
-      pre.appendChild(document.createTextNode(str(l.text).replace(/\t/g, "  ") + "\n"));
+      pre.appendChild(h("span", { class: "ln", "data-n": l.n }, h("span", { class: "n", text: ("    " + l.n).slice(-4) + "  " }), str(l.text).replace(/\t/g, "  ") + "\n"));
     });
     body.appendChild(pre);
     if (f.note) body.appendChild(h("p", { class: "hint", text: f.note }));
@@ -1338,6 +1737,21 @@
     setFrames(!state.frames);
   });
   $("btnMemo").addEventListener("click", function () { select({ type: "new" }); });
+  $("btnLook").addEventListener("click", function () { openLook($("look").hidden); });
+  $("lookClose").addEventListener("click", function () { openLook(false); });
+  $("tabFind").addEventListener("click", function () { lookTab("find"); });
+  $("tabMetric").addEventListener("click", function () { lookTab("metric"); });
+  $("lookQ").addEventListener("input", findSoon);
+  $("lookQ").addEventListener("keydown", function (e) { if (e.key === "Enter") { clearTimeout(look.timer); findNow(); } });
+  (function () {
+    var sel = $("mCompany");
+    COMPANIES.forEach(function (c) { sel.appendChild(h("option", { value: c, text: c })); });
+    var y = new Date().getFullYear();
+    $("mFrom").value = String(y - 3); $("mTo").value = String(y);
+  })();
+  ["mCompany", "mFrom", "mTo"].forEach(function (id) { $(id).addEventListener("change", runMetrics); });
+  ["mPer", "mBasis"].forEach(function (id) { $(id).addEventListener("change", drawMetrics); });
+  $("look").addEventListener("wheel", function (e) { e.stopPropagation(); }, { passive: true });
   $("btnFit").addEventListener("click", fit);
   $("btnIn").addEventListener("click", function () { zoom(1.2); });
   $("btnOut").addEventListener("click", function () { zoom(1 / 1.2); });
@@ -1347,7 +1761,10 @@
   });
   document.addEventListener("keydown", function (e) {
     if (e.target.tagName === "TEXTAREA") return;
-    if (e.key === "Escape") { state.linkFrom = null; select(null); }
+    if (e.key === "Escape") {
+      if (state.pen) { state.pen = null; if (panel) panel.classList.remove("pen-on"); Array.prototype.forEach.call(document.querySelectorAll(".pen"), function (b) { b.setAttribute("aria-pressed", "false"); }); status("강조 펜을 내려놓았습니다."); return; }
+      state.linkFrom = null; select(null);
+    }
   });
   window.addEventListener("beforeunload", function (e) { if (state.editing) { e.preventDefault(); e.returnValue = ""; } });
 
@@ -1366,7 +1783,7 @@
 
   if (!key) {
     $("name").textContent = "이 화면을 열 수 없습니다";
-    $("empty").textContent = "stella 에서 페이지 화면을 다시 열어 주세요(대화 화면의 /view 에서 o, 또는 stella page open).";
+    $("empty").textContent = "stella 에서 페이지 화면을 다시 열어 주세요. 대화 화면에서는 /open 을 입력하고, 터미널에서는 stella page open 을 실행합니다.";
     $("empty").hidden = false;
     return;
   }

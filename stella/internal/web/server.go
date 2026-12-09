@@ -44,6 +44,8 @@ type Page interface {
 	Link(ctx context.Context, id, source, target string) (string, error)
 	Unlink(ctx context.Context, id, linkID string) error
 	Remove(ctx context.Context, id, cardID string) error
+	AddTableAt(ctx context.Context, id, tableID string, rows, cols []int, x, y *float64) (string, error)
+	SetMarks(ctx context.Context, id, cardID, by, mode string, marks []map[string]any) error
 }
 
 // Options 는 화면 하나를 띄우는 데 필요한 것이다.
@@ -150,6 +152,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out = map[string]any{"stamp": s.o.Page.Stamp(s.o.ID)}
 	case r.Method == http.MethodGet && r.URL.Path == "/api/card":
 		out, err = s.card(ctx, r.URL.Query().Get("id"), r.URL.Query().Get("unit"))
+	case r.Method == http.MethodGet && r.URL.Path == "/api/search":
+		out, err = s.search(ctx, r.URL.Query())
+	case r.Method == http.MethodGet && r.URL.Path == "/api/table":
+		out, err = s.tool(ctx, "get_filing_table", map[string]any{"tableId": r.URL.Query().Get("id"), "maxRows": 200})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/metric-keys":
+		out, err = s.tool(ctx, "list_metric_keys", map[string]any{})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/metrics":
+		out, err = s.metrics(ctx, r.URL.Query())
 	case r.Method == http.MethodPost && r.URL.Path == "/api/do":
 		out, err = s.do(ctx, r)
 	default:
@@ -336,15 +346,21 @@ func num(v any) int {
 }
 
 type doIn struct {
-	Op     string         `json:"op"`
-	Card   string         `json:"card"`
-	Target string         `json:"target"`
-	Source string         `json:"source"`
-	Link   string         `json:"link"`
-	Text   string         `json:"text"`
-	X      *float64       `json:"x"`
-	Y      *float64       `json:"y"`
-	Places []canvas.Place `json:"places"`
+	Op     string           `json:"op"`
+	Card   string           `json:"card"`
+	Target string           `json:"target"`
+	Source string           `json:"source"`
+	Link   string           `json:"link"`
+	Text   string           `json:"text"`
+	X      *float64         `json:"x"`
+	Y      *float64         `json:"y"`
+	Places []canvas.Place   `json:"places"`
+	Table  string           `json:"table"` // 올릴 공시 표 번호(조회 창)
+	Rows   []int            `json:"rows"`
+	Cols   []int            `json:"cols"`
+	By     string           `json:"by"`    // 강조: user 또는 stella
+	Marks  []map[string]any `json:"marks"` // 강조: 더하거나 뺄 강조
+	Mode   string           `json:"mode"`  // 강조: add 또는 remove
 }
 
 // do 는 화면에서 한 조작을 페이지에 반영한다.
@@ -384,6 +400,18 @@ func (s *Server) do(ctx context.Context, r *http.Request) (map[string]any, error
 		err = p.Unlink(ctx, id, in.Link)
 	case "remove":
 		err = p.Remove(ctx, id, in.Card)
+	case "marks":
+		if in.By != "user" && in.By != "stella" {
+			return nil, errors.New("누가 칠한 강조인지 알 수 없습니다")
+		}
+		if in.Mode != "add" && in.Mode != "remove" {
+			return nil, errors.New("강조를 더할지 뺄지 알 수 없습니다")
+		}
+		err = p.SetMarks(ctx, id, in.Card, in.By, in.Mode, in.Marks)
+	case "table":
+		var cid string
+		cid, err = p.AddTableAt(ctx, id, in.Table, in.Rows, in.Cols, in.X, in.Y)
+		out["card"] = cid
 	default:
 		return nil, errors.New("모르는 조작입니다")
 	}

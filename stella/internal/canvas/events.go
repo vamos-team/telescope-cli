@@ -571,6 +571,9 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 			// 경로와 줄 범위를 확인하는 전용 도구로만 올린다.
 			return nil, errors.New("사내 자료 카드는 add_internal_file_card 로 올려 주세요")
 		}
+		if t == "set_marks" {
+			return nil, errors.New("강조는 mark_card 로 남겨 주세요")
+		}
 		if t == "add_summary" || t == "update_summary" {
 			// AI 정리 카드는 telescope 웹 화면의 stella 가 만든다. 이 도구가 그 자리를 쓰지 않는다.
 			return nil, errors.New("AI 정리 카드는 telescope 웹 화면의 AI 정리로만 만듭니다. 정리한 내용은 메모로 올려 주세요")

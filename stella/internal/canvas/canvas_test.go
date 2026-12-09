@@ -187,7 +187,7 @@ func isV4(s string) bool {
 func TestToolShapes(t *testing.T) {
 	e := setup(t)
 	want := []string{"list_canvases", "create_canvas", "open_canvas", "add_table_card", "add_document_card", "add_dashboard_card",
-		"add_memo", "add_internal_file_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo",
+		"add_memo", "add_internal_file_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo", "mark_card",
 		"send_canvas_events", "canvas_changes", "find_people", "list_canvas_members", "share_canvas"}
 	if len(e.tools) != len(want) {
 		t.Fatalf("도구 수 %d, 기대 %d", len(e.tools), len(want))

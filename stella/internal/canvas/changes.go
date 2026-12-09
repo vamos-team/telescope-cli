@@ -78,7 +78,7 @@ func cachePath(id string) (string, error) {
 // contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
 // 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
 // 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
-var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to"}
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks"}
 
 // propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
 func propsOf(c map[string]any) string {
@@ -239,7 +239,7 @@ func (s *svc) applyOwn(id string, events []event) {
 				}
 				snap.Cards[cid] = c
 			}
-		case "add_rows", "remove_row", "select_period", "sort_card", "edit_cell", "revert_card":
+		case "add_rows", "remove_row", "select_period", "sort_card", "edit_cell", "revert_card", "set_marks":
 			if c, ok := snap.Cards[cid]; ok {
 				c.Props = ownProps
 				snap.Cards[cid] = c
@@ -431,6 +431,10 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 			if c.Memo != "" {
 				line += "\n  카드 메모: " + cut(c.Memo, maxText)
 			}
+			var p map[string]any
+			if json.Unmarshal([]byte(c.Props), &p) == nil && p["marks"] != nil {
+				line += "\n  강조: " + marksLine(p["marks"])
+			}
 			lines = append(lines, line)
 			continue
 		}
@@ -456,7 +460,11 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 			if c.Kind == "compare" || c.Kind == "chart" {
 				what = "원본 표 목록"
 			}
-			add("카드 내용 변경: %s (%s이 달라졌습니다)%s", describe(cid, c), what, by(who(cid, "")))
+			if old, now, ok := splitMarks(sameForm(o.Props), c.Props); ok && old != now {
+				add("강조 변경: %s%s\n  지금 강조: %s", describe(cid, c), by(who(cid, "")), now)
+			} else {
+				add("카드 내용 변경: %s (%s이 달라졌습니다)%s", describe(cid, c), what, by(who(cid, "")))
+			}
 		}
 	}
 	if len(moves) >= manyMoves {
@@ -539,4 +547,53 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(ks)
 	return ks
+}
+
+// splitMarks 는 두 props 가 강조(marks)만 다른지 보고, 그렇다면 앞뒤 강조를 한 줄씩 돌려준다.
+func splitMarks(a, b string) (string, string, bool) {
+	var x, y map[string]any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return "", "", false
+	}
+	mx, my := x["marks"], y["marks"]
+	delete(x, "marks")
+	delete(y, "marks")
+	bx, _ := json.Marshal(x)
+	by, _ := json.Marshal(y)
+	if string(bx) != string(by) {
+		return "", "", false
+	}
+	return marksLine(mx), marksLine(my), true
+}
+
+// marksLine 은 강조 목록을 사람이 읽을 한 줄로 만든다.
+func marksLine(v any) string {
+	xs, _ := v.([]any)
+	if len(xs) == 0 {
+		return "없음"
+	}
+	style := map[string]string{"mark": "형광펜", "bold": "굵게"}
+	var parts []string
+	for i, x := range xs {
+		if i == 12 {
+			parts = append(parts, fmt.Sprintf("외 %d개", len(xs)-i))
+			break
+		}
+		m, _ := x.(map[string]any)
+		what := ""
+		switch {
+		case m["row"] != nil:
+			what = fmt.Sprintf("행 r=%v", m["row"])
+		case m["line"] != nil:
+			what = fmt.Sprintf("%v번째 줄", m["line"])
+		default:
+			what = fmt.Sprintf("%q", cut(str(m, "text"), 40))
+		}
+		who := "사용자"
+		if str(m, "by") == "stella" {
+			who = "에이전트"
+		}
+		parts = append(parts, fmt.Sprintf("%s(%s, %s)", what, style[str(m, "style")], who))
+	}
+	return strings.Join(parts, ", ")
 }

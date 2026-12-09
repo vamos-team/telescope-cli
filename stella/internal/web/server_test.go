@@ -51,6 +51,14 @@ func (f *fakePage) Remove(ctx context.Context, id, c string) error {
 	f.did = append(f.did, "remove "+c)
 	return nil
 }
+func (f *fakePage) AddTableAt(ctx context.Context, id, table string, rows, cols []int, x, y *float64) (string, error) {
+	f.did = append(f.did, fmt.Sprintf("table %s %v %v", table, rows, cols))
+	return "c-new", nil
+}
+func (f *fakePage) SetMarks(ctx context.Context, id, card, by, mode string, marks []map[string]any) error {
+	f.did = append(f.did, fmt.Sprintf("marks %s %s %s %d", card, by, mode, len(marks)))
+	return nil
+}
 
 func start(t *testing.T) (*Server, *fakePage, *[]string) {
 	t.Helper()
