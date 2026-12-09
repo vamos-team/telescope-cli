@@ -524,3 +524,33 @@ func searchFiles(ctx context.Context, dir, query, folder string) (any, error) {
 	res.Note = strings.Join(notes, " ")
 	return res, nil
 }
+
+// ReadText 는 사내 자료 폴더 안의 파일 하나를 글로 읽는다. read_internal_file 과 같은 규칙(폴더 밖, 숨김, 10MB 넘는 파일 거부)을 따른다.
+// 페이지 화면과 내 컴퓨터 페이지의 사내 자료 카드가 쓴다.
+func ReadText(dir, rel string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", errors.New("사내 자료 폴더를 정하지 않았습니다. /folder 로 먼저 정해 주세요")
+	}
+	root, err := openRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(rel) == "" {
+		return "", errors.New("읽을 파일의 경로(path)를 넣어 주세요")
+	}
+	abs, err := resolve(root, rel)
+	if err != nil {
+		return "", err
+	}
+	f, err := openInside(root, abs)
+	if err != nil {
+		return "", fmt.Errorf("%q 을(를) 열지 못했습니다", rel)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("%q 은(는) 읽을 수 있는 파일이 아닙니다", rel)
+	}
+	text, _, err := extract(f, rel)
+	return text, err
+}

@@ -29,15 +29,17 @@ type Options struct {
 	Now  func() time.Time
 }
 
-// Page 는 보고서의 바탕이 된 telescope 페이지다.
+// Page 는 보고서의 바탕이 된 페이지다. Local 이면 내 컴퓨터 페이지다.
 type Page struct {
 	Name  string
+	Local bool
 	Cards []Source
 }
 
-// Source 는 페이지의 카드 하나다. 표, 문서, 그림, 메모 가운데 하나다.
+// Source 는 페이지의 카드 하나다. 표, 문서, 그림, 메모, 사내 자료(내 컴퓨터 페이지) 가운데 하나다.
+// 사내 자료 카드는 Path 에 파일 경로와 줄 범위를 담는다.
 type Source struct {
-	Kind, TableID, DocID, Panel, Text string
+	Kind, TableID, DocID, Panel, Text, Path string
 }
 
 const (
@@ -182,6 +184,11 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 		// 페이지를 읽지 못해도 보고서는 만든다. 참고한 페이지 목록만 빠진다.
 		if p, err := w.o.Page(ctx); err == nil && p != nil {
 			page, doc.Page = p, p.Name
+			doc.PageWhere = "telescope 페이지"
+			if p.Local {
+				// 내 컴퓨터 페이지의 메모와 사내 자료 카드는 사내 자료일 수 있어 끝에 싣는 순간 사내 자료가 들어간다.
+				doc.PageWhere, doc.Internal = "내 컴퓨터 페이지", true
+			}
 		}
 	}
 	onPage := func(tableID, docID string) bool {
@@ -309,6 +316,8 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 				rest["문서"]++
 			case c.Panel != "":
 				rest["그림"]++
+			case c.Kind == "file" && c.Path != "":
+				doc.Cards = append(doc.Cards, PageCard{Kind: "사내 자료", Name: c.Path})
 			case c.Kind == "compare":
 				rest["비교"]++
 			case strings.TrimSpace(c.Text) != "":

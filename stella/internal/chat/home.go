@@ -22,7 +22,7 @@ type CanvasInfo struct {
 // 카드 종류의 이름과 색(옅은 보라, 청록, 살구). 페이지 화면에서도 같은 색을 쓴다.
 var kinds = []struct{ key, name, color string }{
 	{"memo", "메모", "\033[38;5;183m"}, {"table", "표", "\033[38;5;116m"}, {"doc", "문서", "\033[38;5;216m"},
-	{"compare", "비교", ""}, {"chart", "시각화", ""}, {"dash", "지표", ""},
+	{"compare", "비교", ""}, {"chart", "시각화", ""}, {"dash", "지표", ""}, {"file", "사내 자료", "\033[38;5;151m"},
 }
 
 // 별은 옅은 노랑이다.
@@ -115,7 +115,11 @@ func (s *Session) home(st style, h Home, w int) string {
 		line("  %s", d("╰"+strings.Repeat("─", inner+2)+"╯"))
 	}
 	if c := h.Canvas; c != nil {
-		name := st.bold + fitWidth(c.ID+"  "+c.Name, inner) + st.reset
+		title := c.ID + "  " + c.Name
+		if localID(c.ID) {
+			title = "내 컴퓨터  " + c.Name
+		}
+		name := st.bold + fitWidth(title, inner) + st.reset
 		var parts []string
 		used := 0
 		add := func(text, color string) {
@@ -134,6 +138,8 @@ func (s *Session) home(st style, h Home, w int) string {
 			add("아직 카드가 없습니다", "\033[2m")
 		}
 		switch {
+		case localID(c.ID):
+			add("· 이 컴퓨터에만 저장", "\033[2m")
 		case c.With == 0:
 			add("· 혼자 씀", "\033[2m")
 		case c.With > 0:

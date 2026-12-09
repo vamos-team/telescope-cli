@@ -341,3 +341,20 @@ func TestHighlights(t *testing.T) {
 		}
 	}
 }
+
+func TestFileCardLines(t *testing.T) {
+	f := map[string]any{"content": "## 시트: 손익\n항목\t2026\n매출\t43500\n마케팅비\t7830\n"}
+	got := strings.Join(fileLines(f, 2, 3, 60, false), "\n")
+	if !strings.Contains(got, "   2 항목  2026") || !strings.Contains(got, "   3 매출  43500") || strings.Contains(got, "마케팅비") {
+		t.Errorf("줄 범위:\n%s", got)
+	}
+	if got := strings.Join(fileLines(f, 9, 0, 60, false), ""); !strings.Contains(got, "이제 4줄") {
+		t.Errorf("범위 밖: %s", got)
+	}
+	if got := strings.Join(fileLines(map[string]any{"error": "없음"}, 0, 0, 60, false), ""); !strings.Contains(got, "읽지 못했습니다") {
+		t.Errorf("오류: %s", got)
+	}
+	if LineRange(2, 4) != " (2~4줄)" || LineRange(0, 0) != "" || LineRange(3, 0) != " (3줄부터)" {
+		t.Error("LineRange")
+	}
+}

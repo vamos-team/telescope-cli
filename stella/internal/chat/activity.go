@@ -68,7 +68,12 @@ func Activity(tool string, in map[string]any) string {
 	case "list_canvases":
 		return "페이지 목록을 봅니다"
 	case "create_canvas":
+		if arg(in, "where") == "local" {
+			return with("내 컴퓨터 페이지를 만듭니다", arg(in, "name"))
+		}
 		return with("새 페이지를 만듭니다", arg(in, "name"))
+	case "add_internal_file_card":
+		return with("내 컴퓨터 페이지에 사내 자료를 올립니다", arg(in, "path"))
 	case "open_canvas":
 		return "페이지를 읽습니다"
 	case "add_table_card":

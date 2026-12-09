@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +114,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type env struct {
+	local   Local
 	f       *fake
 	tools   map[string]tool.Tool
 	current string
@@ -128,7 +130,7 @@ func setup(t *testing.T) *env {
 	f := &fake{t: t}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	e := &env{f: f, url: srv.URL}
+	e := &env{f: f, url: srv.URL, local: Local{Dir: filepath.Join(dir, "pages"), InternalDir: dir}}
 	e.reload()
 	return e
 }
@@ -137,7 +139,7 @@ func setup(t *testing.T) *env {
 func (e *env) reload() {
 	c := api.New(e.url, func() (string, error) { return "tok", nil })
 	e.tools = map[string]tool.Tool{}
-	for _, x := range Tools(c, func() string { return e.current }, func(id string) error { e.current = id; return nil }) {
+	for _, x := range Tools(c, e.local, func() string { return e.current }, func(id string) error { e.current = id; return nil }) {
 		e.tools[x.Name] = x
 	}
 }
@@ -185,7 +187,7 @@ func isV4(s string) bool {
 func TestToolShapes(t *testing.T) {
 	e := setup(t)
 	want := []string{"list_canvases", "create_canvas", "open_canvas", "add_table_card", "add_document_card", "add_dashboard_card",
-		"add_memo", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo",
+		"add_memo", "add_internal_file_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo",
 		"send_canvas_events", "canvas_changes", "find_people", "list_canvas_members", "share_canvas"}
 	if len(e.tools) != len(want) {
 		t.Fatalf("도구 수 %d, 기대 %d", len(e.tools), len(want))
@@ -196,7 +198,7 @@ func TestToolShapes(t *testing.T) {
 			t.Errorf("도구 %s 의 모양이 올바르지 않습니다", n)
 		}
 	}
-	if !strings.Contains(e.tools["add_memo"].Description, "사내 자료의 내용은 메모에 적지 않습니다") {
+	if !strings.Contains(e.tools["add_memo"].Description, "사내 자료의 내용을 적지 않습니다") {
 		t.Error("add_memo 설명에 사내 자료 주의가 없습니다")
 	}
 }

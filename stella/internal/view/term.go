@@ -199,6 +199,8 @@ func Run(opt Options) (ask string, err error) {
 		if m.open {
 			m.open = false
 			switch {
+			case opt.Open == nil && m.local:
+				m.status = "내 컴퓨터 페이지는 이 컴퓨터에만 있어 브라우저에서 열 수 없습니다."
 			case opt.Open == nil:
 				m.status = "브라우저를 열 수 없습니다."
 			case opt.Open() != nil:

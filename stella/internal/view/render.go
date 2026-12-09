@@ -343,9 +343,16 @@ func (m *model) detailLines(w int) []string {
 				out = append(out, "  · "+clip(m.title(s), w-4))
 			}
 		}
-		out = append(out, "", m.paint(dim, "비교한 결과는 o 를 눌러 브라우저에서 볼 수 있습니다."))
+		if !m.local {
+			out = append(out, "", m.paint(dim, "비교한 결과는 o 를 눌러 브라우저에서 볼 수 있습니다."))
+		}
 	case "dash":
-		out = append(out, m.paint(dim, "지표 카드의 내용은 o 를 눌러 브라우저에서 볼 수 있습니다."))
+		if !m.local {
+			out = append(out, m.paint(dim, "지표 카드의 내용은 o 를 눌러 브라우저에서 볼 수 있습니다."))
+		}
+	case "file":
+		out = append(out, fileLines(m.meta["f:"+c.path], c.from, c.to, w, m.color)...)
+		out = append(out, "", m.paint(dim, "이 카드의 내용은 사내 자료 폴더의 파일에서 읽었습니다. telescope 로는 보내지 않습니다."))
 	}
 	var ls []string
 	for _, l := range m.links {
@@ -587,4 +594,36 @@ func plain(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+// fileLines 는 사내 자료 카드의 내용이다. 카드에 정한 줄 범위만 줄 번호를 붙여 보인다.
+func fileLines(f map[string]any, from, to, w int, color bool) []string {
+	if f == nil {
+		return []string{"파일을 읽는 중입니다…"}
+	}
+	if e := str(f, "error"); e != "" {
+		return wrap("이 파일을 읽지 못했습니다: "+e+" 사내 자료 폴더를 바꿨거나 파일을 옮겼을 수 있습니다.", w)
+	}
+	lines := strings.Split(strings.TrimRight(str(f, "content"), "\n"), "\n")
+	if from < 1 {
+		from = 1
+	}
+	if to < 1 || to > len(lines) {
+		to = len(lines)
+	}
+	if from > len(lines) {
+		return wrap(fmt.Sprintf("이 파일은 이제 %d줄이라 카드에 정한 %d번째 줄이 없습니다. 파일이 바뀌었을 수 있습니다.", len(lines), from), w)
+	}
+	var out []string
+	for i := from; i <= to; i++ {
+		no := fmt.Sprintf("%4d ", i)
+		if color {
+			no = dim + no + reset
+		}
+		out = append(out, no+clip(strings.ReplaceAll(lines[i-1], "\t", "  "), max(8, w-5)))
+	}
+	if b, _ := f["truncated"].(bool); b {
+		out = append(out, "", "파일이 길어 앞부분만 읽었습니다.")
+	}
+	return out
 }

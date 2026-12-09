@@ -185,6 +185,9 @@ func (s *svc) listMembers(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if err := serverOnly(id); err != nil {
+		return nil, err
+	}
 	sh, err := s.shares(ctx, id)
 	if err != nil {
 		return nil, err
@@ -206,6 +209,9 @@ func (s *svc) shareTool(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	id, err := s.canvasID(in.CanvasID)
 	if err != nil {
+		return nil, err
+	}
+	if err := serverOnly(id); err != nil {
 		return nil, err
 	}
 	sh, what, err := s.share(ctx, id, *in.UserID, strings.ToLower(strings.TrimSpace(in.Role)))

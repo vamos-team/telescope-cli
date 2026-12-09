@@ -28,7 +28,7 @@ func newUUID() (string, error) {
 type event = map[string]any
 
 // 카드를 새로 만드는 이벤트. 좌표(x, y)를 함께 보낸다.
-var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true}
+var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true, "add_file": true}
 
 type eventsResponse struct {
 	LastSeq           int64   `json:"lastSeq"`
@@ -46,6 +46,15 @@ type textConflict struct {
 // postOnce 는 묶음을 한 번 보낸다. 응답을 받지 못했으면(연결 끊김, 시간 초과, 게이트웨이 오류)
 // 같은 requestId 로 한 번 더 보낸다. 서버는 같은 requestId 를 처음 응답으로 답하므로 두 번 반영되지 않는다.
 func (s *svc) postOnce(ctx context.Context, id string, events []event) (*eventsResponse, error) {
+	if IsLocal(id) {
+		return s.local.send(id, events)
+	}
+	for _, e := range events {
+		// 사내 자료 카드는 파일 경로를 담으므로 서버 페이지로는 보내지 않는다.
+		if t, _ := e["type"].(string); t == "add_file" {
+			return nil, errors.New("사내 자료 카드는 내 컴퓨터 페이지에만 올릴 수 있습니다. telescope 페이지에는 올리지 않습니다")
+		}
+	}
 	rid, err := newUUID()
 	if err != nil {
 		return nil, err
@@ -571,6 +580,10 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 		if e == nil || t == "" {
 			return nil, fmt.Errorf("%d번째 이벤트에 type 이 없습니다", i+1)
 		}
+		if t == "add_file" {
+			// 경로와 줄 범위를 확인하는 전용 도구로만 올린다.
+			return nil, errors.New("사내 자료 카드는 add_internal_file_card 로 올려 주세요")
+		}
 		field := ""
 		if addTypes[t] {
 			field = "cardId"
@@ -603,4 +616,42 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 		out["generated_ids"] = made
 	}
 	return out, nil
+}
+
+func (s *svc) addFile(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in struct {
+		posIn
+		Path string `json:"path"`
+		From int    `json:"from"`
+		To   int    `json:"to"`
+	}
+	if err := decode(raw, &in); err != nil {
+		return nil, err
+	}
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	if !IsLocal(id) {
+		return nil, errors.New("사내 자료 카드는 내 컴퓨터 페이지에만 올릴 수 있습니다. create_canvas 에 where 를 local 로 넣어 내 컴퓨터 페이지를 먼저 만들거나 열어 주세요")
+	}
+	if in.From < 0 || in.To < 0 || (in.To > 0 && in.From > in.To) {
+		return nil, errors.New("from 과 to 는 1부터 세는 줄 번호이고, from 이 to 보다 클 수 없습니다")
+	}
+	text, err := readInternal(s.local.InternalDir, in.Path)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Count(text, "\n") + 1
+	if in.From > lines {
+		return nil, fmt.Errorf("이 파일은 %d줄이라 %d번째 줄부터 담을 수 없습니다", lines, in.From)
+	}
+	e := event{"type": "add_file", "path": strings.TrimSpace(in.Path)}
+	if in.From > 0 {
+		e["from"] = in.From
+	}
+	if in.To > 0 {
+		e["to"] = min(in.To, lines)
+	}
+	return s.addCard(ctx, in.posIn, e)
 }

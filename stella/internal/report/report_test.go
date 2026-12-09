@@ -261,3 +261,27 @@ func TestNumbers(t *testing.T) {
 		t.Errorf("값이 하나일 때 눈금 = %v", tk)
 	}
 }
+
+// 내 컴퓨터 페이지를 바탕으로 쓰면 에이전트가 표시하지 않아도 "사내 자료 포함"이 붙고, 사내 자료 카드가 끝에 실린다.
+func TestReportFromLocalPage(t *testing.T) {
+	c, _ := server(t)
+	o := Options{Dir: t.TempDir(), Page: func(context.Context) (*Page, error) {
+		return &Page{Name: "사내 검토", Local: true, Cards: []Source{{Kind: "file", Path: "재무/계획.xlsx (2~4줄)"}, {Kind: "memo", Text: "마케팅비 7,830억"}}}, nil
+	}}
+	res, err := run(t, o, c, map[string]any{"title": "검토", "lead": "요약입니다.",
+		"sections": []map[string]any{{"title": "a", "blocks": []map[string]any{{"type": "text", "text": "본문"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(res["path"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := string(b)
+	for _, want := range []string{"사내 자료 포함", "내 컴퓨터 페이지 「사내 검토」 기준", "내 컴퓨터 페이지의 카드와 메모",
+		`<span class="kind">사내 자료</span>재무/계획.xlsx (2~4줄)`, "마케팅비 7,830억"} {
+		if !strings.Contains(h, want) {
+			t.Errorf("보고서에 %q 가 없음", want)
+		}
+	}
+}

@@ -35,7 +35,7 @@ type userRef struct {
 
 // 페이지 목록 한 줄이자 열기 응답의 meta.
 type summary struct {
-	ID        int64    `json:"id"`
+	ID        flexID   `json:"id"` // 서버 페이지는 숫자, 내 컴퓨터 페이지는 L 로 시작하는 글
 	Name      string   `json:"name"`
 	Quarter   string   `json:"quarter"`
 	Owner     *userRef `json:"owner"`
@@ -72,6 +72,7 @@ type activity struct {
 
 type svc struct {
 	c          *api.Client
+	local      Local
 	current    func() string
 	setCurrent func(id string) error
 
@@ -112,13 +113,16 @@ func (s *svc) canvasID(given flexID) (string, error) {
 	if id == "" {
 		return "", errors.New("지금 보고 있는 페이지가 없습니다. list_canvases 로 번호를 찾아 open_canvas 로 먼저 열어 주세요")
 	}
-	if !digits.MatchString(id) {
-		return "", fmt.Errorf("페이지 번호는 숫자여야 합니다: %q", id)
+	if !digits.MatchString(id) && !IsLocal(id) {
+		return "", fmt.Errorf("페이지 번호는 숫자(telescope 페이지)이거나 L 로 시작하는 번호(내 컴퓨터 페이지)여야 합니다: %q", id)
 	}
 	return id, nil
 }
 
 func (s *svc) get(ctx context.Context, id string) (*detail, error) {
+	if IsLocal(id) {
+		return s.local.load(id)
+	}
 	d := &detail{}
 	if err := s.c.Do(ctx, http.MethodGet, base+"/"+id, nil, nil, d); err != nil {
 		return nil, explain(err)
@@ -128,6 +132,9 @@ func (s *svc) get(ctx context.Context, id string) (*detail, error) {
 
 // activities 는 활동 기록(최근 순)을 읽는다. 실패해도 다른 일을 막지 않도록 ok 만 false 로 돌려준다.
 func (s *svc) activities(ctx context.Context, id string) (out []activity, ok bool) {
+	if IsLocal(id) {
+		return nil, true // 내 컴퓨터 페이지는 나만 고치므로 활동 기록이 없다
+	}
 	if err := s.c.Do(ctx, http.MethodGet, base+"/"+id+"/activities", nil, nil, &out); err != nil {
 		return nil, false
 	}
@@ -226,7 +233,7 @@ func personOf(v any) string {
 
 func summaryView(m summary) map[string]any {
 	return map[string]any{
-		"canvas_id": fmt.Sprint(m.ID), "name": m.Name, "quarter": m.Quarter, "owner": person(m.Owner),
+		"canvas_id": string(m.ID), "where": Where(string(m.ID)), "name": m.Name, "quarter": m.Quarter, "owner": person(m.Owner),
 		"my_role": m.MyRole, "updated_at": m.UpdatedAt, "updated_by": person(m.UpdatedBy), "card_count": m.CardCount,
 	}
 }
@@ -237,7 +244,7 @@ func cardView(c map[string]any) map[string]any { return cardViewN(c, maxText) }
 // cardViewN 은 메모 글을 n 자까지 담는다.
 func cardViewN(c map[string]any, n int) map[string]any {
 	v := map[string]any{"card_id": str(c, "id"), "kind": str(c, "kind"), "x": num(c, "x"), "y": num(c, "y")}
-	for from, to := range map[string]string{"tableId": "table_id", "docId": "doc_id", "panel": "panel"} {
+	for from, to := range map[string]string{"tableId": "table_id", "docId": "doc_id", "panel": "panel", "path": "path"} {
 		if s := str(c, from); s != "" {
 			v[to] = s
 		}
@@ -249,6 +256,11 @@ func cardViewN(c map[string]any, n int) map[string]any {
 				xs = xs[:50]
 			}
 			v[k] = xs
+		}
+	}
+	for _, k := range []string{"from", "to"} { // 사내 자료 카드의 줄 범위. 다른 숫자처럼 float64 로 둔다(JSON 으로 읽은 모양과 같게)
+		if f, ok := toFloat(c[k]); ok && f > 0 {
+			v[k] = f
 		}
 	}
 	if p, ok := c["vcol"]; ok && p != nil {
@@ -286,13 +298,30 @@ func (s *svc) list(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, errors.New("filter 는 all, mine, shared 가운데 하나여야 합니다")
 	}
 	var xs []summary
+	var notes []string
+	out := map[string]any{}
 	if err := s.c.Do(ctx, http.MethodGet, base, url.Values{"filter": {in.Filter}}, nil, &xs); err != nil {
-		return nil, explain(err)
+		if s.local.Dir == "" {
+			return nil, explain(err)
+		}
+		// 내 컴퓨터 페이지는 보여 주되, 서버 목록이 빠졌다는 것을 부르는 쪽이 알 수 있게 남긴다.
+		// (목록에 없다고 작업 중인 telescope 페이지를 지우지 않게 하기 위해서다)
+		out["server_error"] = explain(err).Error()
+		notes = append(notes, "telescope 페이지 목록을 받지 못했습니다: "+explain(err).Error())
 	}
-	out := map[string]any{"total": len(xs)}
+	total := len(xs)
 	if len(xs) > maxCards {
-		out["note"] = fmt.Sprintf("페이지가 %d개라서 최근에 고친 %d개만 보였습니다.", len(xs), maxCards)
+		notes = append(notes, fmt.Sprintf("telescope 페이지가 %d개라서 최근에 고친 %d개만 보였습니다.", len(xs), maxCards))
 		xs = xs[:maxCards]
+	}
+	if in.Filter != "shared" {
+		mine := s.local.list()
+		total += len(mine)
+		xs = append(mine, xs...)
+	}
+	out["total"] = total
+	if len(notes) > 0 {
+		out["note"] = strings.Join(notes, " ")
 	}
 	views := make([]map[string]any, 0, len(xs))
 	for _, x := range xs {
@@ -312,9 +341,22 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 		Name      string  `json:"name"`
 		Quarter   string  `json:"quarter"`
 		EditorIDs []int64 `json:"editor_ids"`
+		Where     string  `json:"where"`
+		From      flexID  `json:"from_canvas_id"`
 	}
 	if err := decode(raw, &in); err != nil {
 		return nil, err
+	}
+	switch strings.TrimSpace(in.Where) {
+	case "local":
+		return s.createLocal(ctx, in.Name, in.Quarter, string(in.From))
+	case "", "telescope":
+	default:
+		// 잘못 적은 값으로 서버에 만들지 않는다. 이름에 사내 자료가 들어 있을 수 있다.
+		return nil, fmt.Errorf("where 는 telescope 또는 local 이어야 합니다: %q", in.Where)
+	}
+	if in.From != "" {
+		return nil, errors.New("from_canvas_id 는 내 컴퓨터 페이지를 만들 때(where 가 local)만 씁니다")
 	}
 	if !quarterRe.MatchString(in.Quarter) {
 		return nil, errors.New(`quarter 는 "2026년 1분기" 같은 모양이어야 합니다`)
@@ -330,7 +372,7 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := s.c.Do(ctx, http.MethodPost, base, nil, body, &m); err != nil {
 		return nil, explain(err)
 	}
-	id := fmt.Sprint(m.ID)
+	id := string(m.ID)
 	out := summaryView(m)
 	s.remember(&snapshot{CanvasID: id, Name: m.Name, ReadAt: now(), Cards: map[string]snapCard{}, Links: map[string]snapLink{}})
 	if err := s.setCur(id); err != nil {
@@ -338,6 +380,49 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	} else {
 		out["note"] = "새 페이지를 만들고 지금 보는 페이지로 정했습니다."
 	}
+	return out, nil
+}
+
+// createLocal 은 내 컴퓨터 페이지를 만든다. from 이 있으면 그 페이지의 카드와 연결을 한 번 복사해 온다.
+func (s *svc) createLocal(ctx context.Context, name, quarter, from string) (any, error) {
+	if quarter != "" && !quarterRe.MatchString(quarter) {
+		return nil, errors.New(`quarter 는 "2026년 1분기" 같은 모양이어야 합니다`)
+	}
+	if len([]rune(name)) > 200 {
+		return nil, errors.New("페이지 이름은 200자를 넘을 수 없습니다")
+	}
+	var src *detail
+	if from != "" {
+		if !digits.MatchString(from) && !IsLocal(from) {
+			return nil, fmt.Errorf("from_canvas_id 가 페이지 번호가 아닙니다: %q", from)
+		}
+		d, err := s.get(ctx, from)
+		if err != nil {
+			return nil, err
+		}
+		src = d
+		if strings.TrimSpace(name) == "" {
+			name = d.Meta.Name + " (내 컴퓨터)"
+		}
+	}
+	d, err := s.local.create(name, quarter, src)
+	if err != nil {
+		return nil, err
+	}
+	id := string(d.Meta.ID)
+	out := summaryView(d.Meta)
+	out["card_count"] = len(d.Cards)
+	snap := snapshotOf(id, d)
+	s.remember(snap)
+	notes := []string{"내 컴퓨터 페이지를 만들고 지금 보는 페이지로 정했습니다. 이 페이지는 사용자 컴퓨터에만 저장되고 telescope 서버로 보내지 않습니다."}
+	notes = append(notes, d.Warnings...)
+	if src != nil {
+		notes = append(notes, fmt.Sprintf("페이지 %s 에서 카드 %d장과 연결 %d개를 복사해 왔습니다. 원래 페이지는 그대로입니다.", from, len(d.Cards), len(d.Links)))
+	}
+	if err := s.setCur(id); err != nil {
+		notes = append(notes, "지금 보는 페이지로 저장하지 못했습니다: "+err.Error())
+	}
+	out["note"] = strings.Join(notes, " ")
 	return out, nil
 }
 
@@ -419,7 +504,11 @@ func decode(raw json.RawMessage, v any) error {
 	return nil
 }
 
-const canvasIDDesc = "페이지 번호(숫자)입니다. 비우면 지금 보고 있는 페이지(open_canvas 로 마지막에 연 것)를 씁니다."
+const canvasIDDesc = "페이지 번호입니다. telescope 페이지는 숫자, 내 컴퓨터 페이지는 L 로 시작합니다(예: L7f3a9c12). 비우면 지금 보고 있는 페이지(open_canvas 로 마지막에 연 것)를 씁니다."
+
+// 메모 도구의 사내 자료 안내. 페이지가 어디에 있느냐에 따라 다르다.
+const privacyNote = "telescope 페이지(번호가 숫자)의 글은 서버에 저장되고 함께 쓰는 사람 모두에게 보이므로 사내 자료의 내용을 적지 않습니다. " +
+	"내 컴퓨터 페이지(번호가 L 로 시작)는 사용자 컴퓨터에만 저장되므로 사내 자료의 내용을 적어도 됩니다."
 
 func withCanvas(props map[string]any) map[string]any {
 	props["canvas_id"] = tool.Prop("string", canvasIDDesc)
@@ -440,13 +529,14 @@ func arrayOf(kind, description string) map[string]any {
 
 // Tools 는 페이지 도구 묶음을 돌려준다.
 // current 는 지금 보고 있는 페이지 번호(비어 있을 수 있다), setCurrent 는 바꾼 번호를 저장한다.
-func Tools(c *api.Client, current func() string, setCurrent func(id string) error) []tool.Tool {
-	s := &svc{c: c, current: current, setCurrent: setCurrent, seen: map[string]*snapshot{}}
+// loc 은 내 컴퓨터 페이지를 둘 곳이다.
+func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id string) error) []tool.Tool {
+	s := &svc{c: c, local: loc, current: current, setCurrent: setCurrent, seen: map[string]*snapshot{}}
 	out := []tool.Tool{
 		{
 			Name: "list_canvases",
-			Description: "내가 볼 수 있는 페이지 목록을 최근에 고친 순서로 보여 줍니다. " +
-				"페이지마다 번호(canvas_id), 이름, 분기, 소유자, 내 권한(owner·edit·view), 카드 수를 돌려줍니다. " +
+			Description: "내가 볼 수 있는 페이지 목록을 보여 줍니다. 내 컴퓨터 페이지를 먼저, 그다음 telescope 페이지를 최근에 고친 순서로 보여 줍니다. " +
+				"페이지마다 번호(canvas_id), 있는 곳(where: 내 컴퓨터 또는 telescope), 이름, 분기, 소유자, 내 권한(owner·edit·view), 카드 수를 돌려줍니다. " +
 				"페이지 번호를 모를 때 먼저 부르고, 이어서 open_canvas 로 엽니다.",
 			Schema: tool.Object(map[string]any{
 				"filter": map[string]any{"type": "string", "enum": []string{"all", "mine", "shared"},
@@ -456,20 +546,25 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "create_canvas",
-			Description: "새 페이지를 만들고 지금 보는 페이지로 정합니다. 만든 사람이 소유자가 됩니다. " +
-				"페이지 이름은 서버에 저장되므로 사내 자료의 내용은 이름에 적지 않습니다. " +
+			Description: "새 페이지를 만들고 지금 보는 페이지로 정합니다. 사용자가 새 페이지를 분명히 부탁했을 때만 부릅니다. " +
+				"where 가 telescope(기본값)면 서버에 만들고 만든 사람이 소유자가 됩니다. 이때 이름은 서버에 저장되므로 사내 자료의 내용을 적지 않습니다. " +
+				"where 가 local 이면 사용자 컴퓨터에만 저장되는 내 컴퓨터 페이지를 만듭니다. 사내 자료를 메모와 사내 자료 카드로 정리하고 싶다고 할 때 씁니다. " +
+				"from_canvas_id 를 넣으면 그 페이지의 카드와 연결을 한 번 복사해 와서 시작합니다(원래 페이지는 바뀌지 않고, 이후 서로 맞춰지지 않습니다). " +
 				"돌려주는 canvas_id 로 바로 카드 추가 도구(add_table_card, add_memo 등)를 부를 수 있습니다.",
 			Schema: tool.Object(map[string]any{
-				"name":       tool.Prop("string", "페이지 이름입니다(200자까지). 비우면 서버가 \"제목 없는 페이지\"로 정합니다."),
-				"quarter":    tool.Prop("string", "페이지가 다루는 분기입니다. 반드시 \"2026년 1분기\" 모양으로 적습니다."),
-				"editor_ids": arrayOf("integer", "편집 권한으로 바로 초대할 사용자의 숫자 ID 목록입니다. 비우면 나만 씁니다."),
-			}, "quarter"),
+				"name":       tool.Prop("string", "페이지 이름입니다(200자까지). 비우면 \"제목 없는 페이지\"가 됩니다."),
+				"quarter":    tool.Prop("string", "페이지가 다루는 분기입니다. \"2026년 1분기\" 모양으로 적습니다. telescope 페이지에는 반드시 넣고, 내 컴퓨터 페이지에는 비워도 됩니다."),
+				"editor_ids": arrayOf("integer", "편집 권한으로 바로 초대할 사용자의 숫자 ID 목록입니다(telescope 페이지만). 비우면 나만 씁니다."),
+				"where": map[string]any{"type": "string", "enum": []string{"telescope", "local"},
+					"description": "telescope 는 서버 페이지(기본값), local 은 내 컴퓨터 페이지입니다."},
+				"from_canvas_id": tool.Prop("string", "내 컴퓨터 페이지를 만들 때 카드와 연결을 복사해 올 페이지 번호입니다. 비우면 빈 페이지로 시작합니다."),
+			}),
 			Run: s.create,
 		},
 		{
 			Name: "open_canvas",
 			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
-				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화), 좌표, 메모 글을 돌려주고, " +
+				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료), 좌표, 메모 글을 돌려주고, " +
 				"연결마다 link_id 와 양 끝 카드를 돌려줍니다. 긴 메모는 앞부분만 보여 줍니다. " +
 				"다른 도구에 넣을 card_id 와 link_id 는 여기서 얻습니다. 이때 읽은 상태가 canvas_changes 의 비교 기준이 됩니다.",
 			Schema: tool.Object(withCanvas(map[string]any{})),
@@ -507,13 +602,24 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		},
 		{
 			Name: "add_memo",
-			Description: "페이지에 메모 카드를 새로 만듭니다. 메모 글은 telescope 서버에 저장되고 페이지를 함께 쓰는 사람 모두에게 보입니다. " +
-				"사내 자료의 내용은 메모에 적지 않습니다. 공개 자료에서 확인한 내용이나 생각만 적어 주세요. " +
+			Description: "페이지에 메모 카드를 새로 만듭니다. " + privacyNote + " " +
 				"새 메모의 card_id 와 놓인 좌표를 돌려줍니다. 메모를 근거 카드와 이으려면 이어서 link_cards 를 부릅니다.",
 			Schema: tool.Object(withPos(map[string]any{
-				"text": tool.Prop("string", "메모에 적을 글입니다(4000자까지). 사내 자료의 내용은 적지 않습니다."),
+				"text": tool.Prop("string", "메모에 적을 글입니다(4000자까지). telescope 페이지면 사내 자료의 내용은 적지 않습니다."),
 			}), "text"),
 			Run: s.addMemo,
+		},
+		{
+			Name: "add_internal_file_card",
+			Description: "사내 자료 폴더의 파일을 내 컴퓨터 페이지에 카드로 올립니다. 내 컴퓨터 페이지(번호가 L 로 시작)에서만 되고, telescope 페이지에는 올리지 않습니다. " +
+				"카드에는 파일 경로와 줄 범위만 담기고, 내용은 볼 때마다 파일에서 읽습니다. 줄 번호는 read_internal_file 로 읽은 글의 줄 번호입니다(엑셀은 시트 제목 줄을 포함해 한 행이 한 줄). " +
+				"새 카드의 card_id 를 돌려주니, 이어서 link_cards 로 메모나 공시 카드와 이을 수 있습니다.",
+			Schema: tool.Object(withPos(map[string]any{
+				"path": tool.Prop("string", "사내 자료 폴더 안의 상대 경로입니다. list_internal_files 나 search_internal_files 가 돌려준 path 를 그대로 넣습니다."),
+				"from": tool.Prop("integer", "카드에 보일 첫 줄 번호입니다(1부터). 비우면 처음부터 보입니다."),
+				"to":   tool.Prop("integer", "카드에 보일 마지막 줄 번호입니다. 비우면 끝까지 보입니다."),
+			}), "path"),
+			Run: s.addFile,
 		},
 		{
 			Name: "create_compare_card",
@@ -530,7 +636,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 		{
 			Name: "link_cards",
 			Description: "페이지의 카드 두 장을 선으로 잇습니다. 선에 짧은 메모를 함께 달 수 있습니다. " +
-				"두 카드가 모두 이 페이지에 있어야 합니다. 새 연결의 link_id 를 돌려줍니다. 선 메모도 서버에 저장되므로 사내 자료의 내용은 적지 않습니다.",
+				"두 카드가 모두 이 페이지에 있어야 합니다. 새 연결의 link_id 를 돌려줍니다. 선 메모도 " + privacyNote,
 			Schema: tool.Object(withCanvas(map[string]any{
 				"source_card_id": tool.Prop("string", "선이 시작하는 카드의 card_id 입니다."),
 				"target_card_id": tool.Prop("string", "선이 닿는 카드의 card_id 입니다. 시작 카드와 달라야 합니다."),
@@ -569,7 +675,7 @@ func Tools(c *api.Client, current func() string, setCurrent func(id string) erro
 			Name: "update_memo",
 			Description: "이미 있는 메모의 글을 고칩니다. 대상에 따라 알맞게 처리합니다: 메모 카드면 본문을, 다른 종류의 카드면 그 카드에 붙은 메모를, 연결이면 선 메모를 고칩니다. " +
 				"글을 비워 보내면 카드 메모와 선 메모는 지워집니다. 메모는 단 사람만 고칠 수 있습니다. " +
-				"메모 글은 서버에 저장되므로 사내 자료의 내용은 적지 않습니다.",
+				privacyNote,
 			Schema: tool.Object(withCanvas(map[string]any{
 				"target_id": tool.Prop("string", "고칠 대상의 card_id 또는 link_id 입니다. open_canvas 결과에서 얻습니다."),
 				"text":      tool.Prop("string", "새 글 전체입니다(4000자까지). 기존 글에 덧붙이려면 기존 글까지 포함해 넣습니다."),

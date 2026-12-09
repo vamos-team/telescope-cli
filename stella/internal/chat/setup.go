@@ -312,7 +312,29 @@ func (s *Session) newPage(ed *lineEditor, st style, live bool, name string) {
 			return
 		}
 	}
-	text, err := s.NewPage(name)
+	local, from := false, ""
+	if live {
+		opts := []Page{
+			{ID: "telescope", Name: "telescope 페이지", Info: "서버에 저장되고 웹 화면에서도 보입니다. 사내 자료는 올리지 않습니다"},
+			{ID: "local", Name: "내 컴퓨터 페이지", Info: "이 컴퓨터에만 저장됩니다. 사내 자료를 메모와 카드로 올릴 수 있습니다"},
+		}
+		if id, nm := s.Canvas(); id != "" && !localID(id) {
+			opts = append(opts, Page{ID: "copy:" + id, Name: "지금 페이지를 내 컴퓨터로 복사", Info: "「" + nm + "」의 카드와 연결을 가져와 시작합니다. 원래 페이지는 그대로입니다"})
+		}
+		ed.hint = "↑↓ 고르기 · Enter 정하기 · q 그만두기"
+		i := ed.pick("어디에 만들까요?", opts, "")
+		ed.hint = ""
+		if i < 0 {
+			fmt.Fprintln(s.Out, "만들지 않았습니다.")
+			return
+		}
+		local = opts[i].ID != "telescope"
+		from, _ = strings.CutPrefix(opts[i].ID, "copy:")
+		if from == opts[i].ID {
+			from = ""
+		}
+	}
+	text, err := s.NewPage(name, local, from)
 	if err != nil {
 		fmt.Fprintf(s.Out, "%s%s%s\n", st.warn, s.Explain(err), st.reset)
 		return

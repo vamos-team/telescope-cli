@@ -131,24 +131,24 @@ func tools(cfg *config.Config) []tool.Tool {
 	}
 	var out []tool.Tool
 	out = append(out, telescope.Tools(c)...)
-	out = append(out, canvas.Tools(c, current, setCurrent)...)
+	out = append(out, canvas.Tools(c, localPages(cfg), current, setCurrent)...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
 	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, Page: func(ctx context.Context) (*report.Page, error) {
 		if cfg.CanvasID == "" {
 			return nil, nil
 		}
-		return reportPage(ctx, c, cfg.CanvasID)
+		return reportPage(ctx, c, localPages(cfg), cfg.CanvasID)
 	}})...)
 	return out
 }
 
 // reportPage 는 보고서 끝에 붙일 페이지의 이름과 카드를 읽는다.
-func reportPage(ctx context.Context, c *api.Client, id string) (*report.Page, error) {
-	d, err := canvas.ForUser(c).Read(ctx, id)
+func reportPage(ctx context.Context, c *api.Client, loc canvas.Local, id string) (*report.Page, error) {
+	d, err := canvas.ForUser(c, loc).Read(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	p := &report.Page{}
+	p := &report.Page{Local: canvas.IsLocal(id)}
 	if m, ok := d["canvas"].(map[string]any); ok {
 		p.Name, _ = m["name"].(string)
 	}
@@ -163,7 +163,13 @@ func reportPage(ctx context.Context, c *api.Client, id string) (*report.Page, er
 		if text == "" {
 			text = get("memo")
 		}
-		p.Cards = append(p.Cards, report.Source{Kind: get("kind"), TableID: get("table_id"), DocID: get("doc_id"), Panel: get("panel"), Text: text})
+		path := get("path")
+		if path != "" {
+			from, _ := m["from"].(float64)
+			to, _ := m["to"].(float64)
+			path += view.LineRange(int(from), int(to))
+		}
+		p.Cards = append(p.Cards, report.Source{Kind: get("kind"), TableID: get("table_id"), DocID: get("doc_id"), Panel: get("panel"), Text: text, Path: path})
 	}
 	return p, nil
 }
@@ -534,6 +540,10 @@ func canvasList(cfg *config.Config) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if e, _ := out["server_error"].(string); e != "" {
+		// 서버 목록 없이 고르거나 지우면 작업 중인 telescope 페이지를 잃을 수 있다.
+		return nil, errors.New(e)
+	}
 	var list []map[string]any
 	if arr, ok := out["canvases"].([]any); ok {
 		for _, x := range arr {
@@ -549,10 +559,23 @@ func canvasList(cfg *config.Config) ([]map[string]any, error) {
 func canvasLabel(list []map[string]any, id string) string {
 	for _, m := range list {
 		if fmt.Sprint(m["canvas_id"]) == id {
-			return fmt.Sprintf("%s번 「%v」", id, m["name"])
+			return pageTag(id, fmt.Sprint(m["name"]))
 		}
 	}
 	return ""
+}
+
+// localPages 는 내 컴퓨터 페이지를 둘 곳이다. 설정 파일 옆의 pages 폴더라 사내 자료 폴더(에이전트가 읽는 곳) 밖에 있다.
+func localPages(cfg *config.Config) canvas.Local {
+	return canvas.Local{Dir: filepath.Join(filepath.Dir(config.Path()), "pages"), InternalDir: cfg.InternalDir}
+}
+
+// pageTag 는 에이전트와 사용자에게 알리는 페이지 이름이다.
+func pageTag(id, name string) string {
+	if canvas.IsLocal(id) {
+		return fmt.Sprintf("내 컴퓨터 페이지 %s 「%s」", id, name)
+	}
+	return fmt.Sprintf("%s번 「%s」", id, name)
 }
 
 // runStatusline 은 대화 화면 아래 한 줄을 낸다: [페이지] telescope · 사용자. 서버를 부르지 않고 저장해 둔 값만 쓴다.
@@ -564,6 +587,9 @@ func runStatusline() {
 	canvas := "페이지 없음"
 	if cfg.CanvasID != "" {
 		canvas = cfg.CanvasID + "번"
+		if isLocalID(cfg.CanvasID) {
+			canvas = "내 컴퓨터 ·"
+		}
 		if cfg.CanvasName != "" {
 			canvas += " " + cfg.CanvasName
 		}
@@ -663,7 +689,8 @@ func runPage(args []string) error {
 			if fmt.Sprint(m["canvas_id"]) == cfg.CanvasID {
 				mark = "*"
 			}
-			fmt.Printf("%s %4v  %v  (%v, 카드 %v장, %v)\n", mark, m["canvas_id"], m["name"], m["quarter"], m["card_count"], m["my_role"])
+			// "내 컴퓨터"와 "telescope"는 화면에서 같은 너비(9칸)라 따로 맞추지 않는다.
+			fmt.Printf("%s %9v  %v  %v  (%v카드 %v장, %v)\n", mark, m["canvas_id"], m["where"], m["name"], quarterOf(m), m["card_count"], roleName(fmt.Sprint(m["my_role"])))
 		}
 		if cfg.CanvasID == "" {
 			fmt.Println("\n작업할 페이지를 정하려면: stella page <이름이나 번호>")
@@ -787,7 +814,7 @@ func runChat(o chatOpts) error {
 		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
 			label := ""
 			if id, nm := current(); id != "" {
-				label = fmt.Sprintf("%s번 「%s」", id, nm)
+				label = pageTag(id, nm)
 			}
 			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
 			if c, err := config.Load(); err == nil {
@@ -832,14 +859,28 @@ func runChat(o chatOpts) error {
 			return "✓ " + who + " 님, 로그인되었습니다. 로그인 정보는 이 컴퓨터에만 저장됩니다.", nil
 		},
 		SetFolder: setFolder,
-		NewPage: func(name string) (string, error) {
+		NewPage: func(name string, local bool, from string) (string, error) {
 			c, err := config.Load()
 			if err != nil {
 				return "", err
 			}
-			m, err := callTool(c, "create_canvas", map[string]any{"name": name, "quarter": quarterNow()})
+			args := map[string]any{"name": name, "quarter": quarterNow()}
+			if local {
+				args["where"] = "local"
+				if from != "" {
+					args["from_canvas_id"] = from
+				}
+			}
+			m, err := callTool(c, "create_canvas", args)
 			if err != nil {
 				return "", err
+			}
+			if local {
+				text := fmt.Sprintf("✓ 내 컴퓨터 페이지를 만들고 작업 중인 페이지로 정했습니다: 「%v」\n  이 페이지는 이 컴퓨터에만 저장되고 telescope 서버로 보내지 않습니다. 사내 자료를 메모와 카드로 올릴 수 있습니다.", m["name"])
+				if from != "" {
+					text += fmt.Sprintf("\n  %s번 페이지에서 카드 %v장을 복사해 왔습니다. 원래 페이지는 그대로입니다.", from, m["card_count"])
+				}
+				return text, nil
 			}
 			return fmt.Sprintf("✓ 새 페이지를 만들고 작업 중인 페이지로 정했습니다: %v번 「%v」 (%v)", m["canvas_id"], m["name"], m["quarter"]), nil
 		},
@@ -894,7 +935,7 @@ func runChat(o chatOpts) error {
 			var out []chat.Page
 			for _, m := range list {
 				out = append(out, chat.Page{ID: fmt.Sprint(m["canvas_id"]), Name: fmt.Sprint(m["name"]),
-					Info: fmt.Sprintf("%v · 카드 %v장 · %v", m["quarter"], m["card_count"], roleName(fmt.Sprint(m["my_role"])))})
+					Info: fmt.Sprintf("%v · %v카드 %v장 · %v", m["where"], quarterOf(m), m["card_count"], roleName(fmt.Sprint(m["my_role"])))})
 			}
 			return out, c.CanvasID, nil
 		},
@@ -927,9 +968,12 @@ func runShare(args []string) error {
 	if cfg.CanvasID == "" {
 		return errors.New("작업 중인 페이지가 없습니다. stella page <번호> 로 먼저 정해 주세요")
 	}
+	if canvas.IsLocal(cfg.CanvasID) {
+		return errors.New("지금 작업 중인 페이지는 내 컴퓨터 페이지라서 다른 사람과 함께 쓰지 않습니다. 공유하려면 telescope 페이지로 바꿔 주세요")
+	}
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
-	user := canvas.ForUser(c)
+	user := canvas.ForUser(c, localPages(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	id := cfg.CanvasID
@@ -1125,7 +1169,7 @@ func home() chat.Home {
 	}
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
-	user := canvas.ForUser(c)
+	user := canvas.ForUser(c, localPages(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	data, err := user.Read(ctx, cfg.CanvasID)
@@ -1152,7 +1196,9 @@ func home() chat.Home {
 			}
 		}
 	}
-	if sh, err := user.Shares(ctx, cfg.CanvasID); err == nil {
+	if canvas.IsLocal(cfg.CanvasID) {
+		info.With = 0
+	} else if sh, err := user.Shares(ctx, cfg.CanvasID); err == nil {
 		// 소유자와 명단을 합친 사람 가운데 나를 뺀 수다. 내가 소유자든 초대받은 사람이든 명단의 수와 같다.
 		info.With = len(sh.Members)
 	}
@@ -1175,8 +1221,12 @@ func openView() (string, error) {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
 	id := cfg.CanvasID
-	user := canvas.ForUser(c)
-	lookup := telescope.Tools(c)
+	user := canvas.ForUser(c, localPages(cfg))
+	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
+	var open func() error
+	if !canvas.IsLocal(id) {
+		open = func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() }
+	}
 	src := view.Source{
 		Canvas: func(ctx context.Context) (map[string]any, error) { return user.Read(ctx, id) },
 		Tool: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
@@ -1207,7 +1257,7 @@ func openView() (string, error) {
 	}
 	return view.Run(view.Options{Src: src, In: os.Stdin, Out: os.Stdout,
 		Color: os.Getenv("NO_COLOR") == "",
-		Open:  func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() },
+		Open:  open,
 	})
 }
 
@@ -1236,7 +1286,7 @@ func runClaude() error {
 	}
 	label := ""
 	if cfg.CanvasID != "" {
-		label = fmt.Sprintf("%s번 「%s」", cfg.CanvasID, cfg.CanvasName)
+		label = pageTag(cfg.CanvasID, cfg.CanvasName)
 	}
 	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Canvas: label})
 	if err != nil {
@@ -1278,4 +1328,15 @@ func capture(fn func() error) string {
 		text += auth.Explain(ferr)
 	}
 	return text
+}
+
+// isLocalID 는 canvas.IsLocal 이다. runStatusline 처럼 canvas 라는 이름의 변수가 패키지를 가리는 곳에서 쓴다.
+func isLocalID(id string) bool { return canvas.IsLocal(id) }
+
+// quarterOf 는 목록 한 줄의 분기를 "2026년 1분기, " 모양으로 돌려준다. 분기가 없는 내 컴퓨터 페이지는 빈 글이다.
+func quarterOf(m map[string]any) string {
+	if q, _ := m["quarter"].(string); q != "" {
+		return q + ", "
+	}
+	return ""
 }

@@ -12,7 +12,7 @@ import (
 // 다음 canvas_changes 에서 사용자가 고친 것으로 나온다.
 type User struct{ s *svc }
 
-func ForUser(c *api.Client) *User { return &User{s: &svc{c: c}} }
+func ForUser(c *api.Client, loc Local) *User { return &User{s: &svc{c: c, local: loc}} }
 
 // Read 는 페이지 하나를 open_canvas 와 같은 모양으로 읽는다. 메모는 줄이지 않고 다 담는다.
 func (u *User) Read(ctx context.Context, id string) (map[string]any, error) {

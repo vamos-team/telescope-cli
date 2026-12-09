@@ -14,14 +14,15 @@ import (
 
 // Doc 는 보고서 한 편이다.
 type Doc struct {
-	Title    string
-	Lead     []Para // 맨 위에 두는 결론
-	Made     string // 만든 날짜
-	Page     string // 바탕이 된 telescope 페이지
-	Internal bool   // 사내 자료가 들어갔다
-	Sections []Section
-	Cards    []PageCard // 바탕이 된 페이지의 메모와, 보고서에 실린 카드
-	Rest     string     // 보고서에 싣지 않은 카드의 수
+	Title     string
+	Lead      []Para // 맨 위에 두는 결론
+	Made      string // 만든 날짜
+	Page      string // 바탕이 된 페이지의 이름
+	PageWhere string // 그 페이지가 있는 곳("telescope 페이지", "내 컴퓨터 페이지")
+	Internal  bool   // 사내 자료가 들어갔다
+	Sections  []Section
+	Cards     []PageCard // 바탕이 된 페이지의 메모와, 보고서에 실린 카드
+	Rest      string     // 보고서에 싣지 않은 카드의 수
 }
 
 type Section struct {
@@ -252,7 +253,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 <main>
 <header>
 <h1>{{.Title}}</h1>
-<div class="meta">{{.Made}} 작성{{if .Page}} · telescope 페이지 「{{.Page}}」 기준{{end}} · stella</div>
+<div class="meta">{{.Made}} 작성{{if .Page}} · {{.PageWhere}} 「{{.Page}}」 기준{{end}} · stella</div>
 {{if .Internal}}<div class="flag">사내 자료 포함 · 밖으로 보내기 전에 확인이 필요합니다</div>{{end}}
 </header>
 {{if .Lead}}<section class="lead">{{template "paras" .Lead}}</section>{{end}}
@@ -297,7 +298,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 {{if .Cards}}
 <section class="pagecards">
 <h2>참고한 페이지{{if .Page}} 「{{.Page}}」{{end}}</h2>
-<p class="sub">이 보고서가 바탕으로 삼은 telescope 페이지의 카드와 메모입니다. 보고서에 실린 자료에는 표시가 붙습니다.</p>
+<p class="sub">이 보고서가 바탕으로 삼은 {{.PageWhere}}의 카드와 메모입니다. 보고서에 실린 자료에는 표시가 붙습니다.</p>
 <ul>{{range .Cards}}<li{{if .Used}} class="used"{{end}}><span class="kind">{{.Kind}}</span>{{.Name}}{{if .Used}}<span class="onpage">보고서에 실림</span>{{end}}{{if .Text}}<div class="memo">{{.Text}}</div>{{end}}</li>{{end}}</ul>
 {{if .Rest}}<p class="sub">{{.Rest}}</p>{{end}}
 </section>

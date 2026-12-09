@@ -3,6 +3,7 @@ package canvas
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,26 @@ var cacheDir = os.UserCacheDir
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
+// snapPath 는 마지막으로 읽은 상태를 둘 파일이다. 내 컴퓨터 페이지는 메모에 사내 자료가 들어갈 수 있어
+// 캐시 폴더가 아니라 페이지 파일 옆에 둔다.
+func (s *svc) snapPath(id string) (string, error) {
+	if IsLocal(id) {
+		if s.local.Dir == "" {
+			return "", errors.New(errNoLocal)
+		}
+		return filepath.Join(s.local.Dir, id+".seen.json"), nil
+	}
+	return cachePath(id)
+}
+
+// origin 은 상태를 읽어 온 곳이다. 다른 서버의 같은 번호와 섞이지 않게 한다.
+func (s *svc) origin(id string) string {
+	if IsLocal(id) {
+		return "local"
+	}
+	return s.c.BaseURL
+}
+
 func cachePath(id string) (string, error) {
 	dir, err := cacheDir()
 	if err != nil {
@@ -57,7 +78,7 @@ func cachePath(id string) (string, error) {
 // contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
 // 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
 // 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
-var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources"}
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to"}
 
 // propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
 func propsOf(c map[string]any) string {
@@ -96,6 +117,9 @@ func snapshotOf(id string, d *detail) *snapshot {
 		if label == "" {
 			label = str(c, "panel")
 		}
+		if label == "" {
+			label = str(c, "path")
+		}
 		s.Cards[strings.ToLower(str(c, "id"))] = snapCard{Kind: str(c, "kind"), X: num(c, "x"), Y: num(c, "y"), Label: label,
 			Text: str(c, "text"), Memo: str(c, "memo"), Props: props, By: personOf(c["createdBy"])}
 	}
@@ -111,11 +135,11 @@ func snapshotOf(id string, d *detail) *snapshot {
 
 // remember 는 읽은 상태를 메모리와 파일에 둔다. 파일 쓰기 실패는 넘어간다(메모리에는 남는다).
 func (s *svc) remember(snap *snapshot) {
-	snap.Server = s.c.BaseURL
+	snap.Server = s.origin(snap.CanvasID)
 	s.mu.Lock()
 	s.seen[snap.CanvasID] = snap
 	s.mu.Unlock()
-	p, err := cachePath(snap.CanvasID)
+	p, err := s.snapPath(snap.CanvasID)
 	if err != nil {
 		return
 	}
@@ -137,7 +161,7 @@ func (s *svc) recall(id string) *snapshot {
 	if snap != nil {
 		return snap
 	}
-	p, err := cachePath(id)
+	p, err := s.snapPath(id)
 	if err != nil {
 		return nil
 	}
@@ -146,7 +170,7 @@ func (s *svc) recall(id string) *snapshot {
 		return nil
 	}
 	snap = &snapshot{}
-	if json.Unmarshal(b, snap) != nil || snap.CanvasID != id || snap.Server != s.c.BaseURL {
+	if json.Unmarshal(b, snap) != nil || snap.CanvasID != id || snap.Server != s.origin(id) {
 		return nil
 	}
 	if snap.Cards == nil {
@@ -189,6 +213,8 @@ func (s *svc) applyOwn(id string, events []event) {
 			snap.Cards[cid] = snapCard{Kind: "dash", X: x, Y: y, Label: str(e, "panel"), Props: ownProps}
 		case "add_memo":
 			snap.Cards[cid] = snapCard{Kind: "memo", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
+		case "add_file":
+			snap.Cards[cid] = snapCard{Kind: "file", X: x, Y: y, Label: str(e, "path"), Props: ownProps}
 		case "create_compare":
 			kind := "compare"
 			if str(e, "view") == "chart" {
@@ -260,7 +286,7 @@ func (s *svc) applyOwn(id string, events []event) {
 const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
-	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드"}
+	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드"}
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]

@@ -4,7 +4,7 @@
 
 1. 공개 데이터는 telescope에서 조회합니다. 새로 수집하거나 파싱하지 않습니다.
 2. 사내 자료는 사용자 컴퓨터의 지정한 폴더에서만 읽습니다.
-3. 사용자가 평소 말하듯 요청하면 에이전트가 두 곳에서 자료를 찾아 답하고, telescope 페이지에 정리합니다.
+3. 사용자가 평소 말하듯 요청하면 에이전트가 두 곳에서 자료를 찾아 답하고, 페이지에 정리합니다. 공개 자료는 telescope 페이지에, 사내 자료가 섞인 정리는 내 컴퓨터 페이지에 둡니다.
 4. 사용자가 페이지를 직접 고치면, 에이전트가 그 상태를 읽고 다시 분석합니다.
 5. 최종 목적은 분석과 검토로 의사결정을 돕는 것입니다.
 
@@ -15,12 +15,12 @@
                                         └─ 사내 자료 폴더(읽기만)          └─ telescope 페이지(브라우저)
 ```
 
-- **대화 화면** (`internal/chat`): 질문을 받고, 에이전트가 하는 일을 한 줄씩 보여 주고, 답을 그립니다. 켜면 첫 화면에 연결 상태와 작업 중인 페이지(카드 구성, 함께 쓰는 사람)가 보이고, 로그인 전이면 그 자리에서 로그인(`/login`)과 폴더 설정(`/folder`, 목록을 펼쳐 가며 고름)을 합니다. `/new`는 새 페이지를 만들고 `/refresh`는 대화만 새로 시작합니다. 입력 칸은 위아래 선으로 감싸고, 그 아래 줄에 작업 중인 페이지의 이름과 번호가 보입니다. 답의 숫자와 사실에는 근거 번호가 붙고, 답 아래에 그 근거(어느 표의 어느 계정과 값, 어느 문서의 몇 쪽)를 telescope에서 다시 읽어 보여 줍니다. 번호가 가리키는 칸이나 대목이 없으면 그렇다고 알립니다.
-- **페이지 화면** (`internal/view`): 터미널 안에서 작업 중인 페이지를 봅니다(`/view`). 메모마다 이어진 근거 카드를 묶어 보여 주고, 표와 문서를 낱말로 찾아 올리거나 카드를 지우고, 카드를 골라 질문합니다. 표 카드는 표 전체에서 고른 행을 칠해 볼 수 있고, 문서 안에서 찾은 낱말도 칠해 보입니다. 데이터는 telescope 페이지 그대로라 웹 화면과 같은 내용이 보입니다.
+- **대화 화면** (`internal/chat`): 질문을 받고, 에이전트가 하는 일을 한 줄씩 보여 주고, 답을 그립니다. 켜면 첫 화면에 연결 상태와 작업 중인 페이지(카드 구성, 함께 쓰는 사람)가 보이고, 로그인 전이면 그 자리에서 로그인(`/login`)과 폴더 설정(`/folder`, 목록을 펼쳐 가며 고름)을 합니다. `/new`는 새 페이지를 만들고(telescope, 내 컴퓨터, 지금 페이지를 내 컴퓨터로 복사 가운데 고름) `/refresh`는 대화만 새로 시작합니다. 입력 칸은 위아래 선으로 감싸고, 그 아래 줄에 작업 중인 페이지의 이름과 번호가 보입니다. 답의 숫자와 사실에는 근거 번호가 붙고, 답 아래에 그 근거(어느 표의 어느 계정과 값, 어느 문서의 몇 쪽)를 telescope에서 다시 읽어 보여 줍니다. 번호가 가리키는 칸이나 대목이 없으면 그렇다고 알립니다.
+- **페이지 화면** (`internal/view`): 터미널 안에서 작업 중인 페이지를 봅니다(`/view`). 내 컴퓨터 페이지도 같은 화면으로 보고, 사내 자료 카드는 정한 줄 범위를 줄 번호와 함께 보여 줍니다. 메모마다 이어진 근거 카드를 묶어 보여 주고, 표와 문서를 낱말로 찾아 올리거나 카드를 지우고, 카드를 골라 질문합니다. 표 카드는 표 전체에서 고른 행을 칠해 볼 수 있고, 문서 안에서 찾은 낱말도 칠해 보입니다. telescope 페이지는 데이터가 그대로라 웹 화면과 같은 내용이 보입니다.
 - **에이전트 연결** (`internal/agent`): 설치된 Claude Code를 화면 없이 부릅니다. 읽기 도구만 주고, 파일 쓰기와 명령 실행, 웹 접근은 막습니다. 대화는 번호로 이어 갑니다.
 - **도구 묶음** (`internal/mcp`, `internal/tool`): 에이전트가 부르는 도구를 표준 입출력 MCP 서버로 내줍니다.
 - **보고서** (`internal/report`): `/report`나 "보고서로 만들어 줘"라고 하면 혼자 열리는 HTML 파일 하나를 `~/Documents/stella`에 만들어 브라우저에 띄웁니다. 에이전트는 글과 구성(어느 자리에 어떤 그림과 표)만 정하고, 그림과 표의 숫자는 도구가 telescope에서 받아 정해진 틀에 채웁니다. 근거가 되는 표의 행과 칸, 원문의 구절을 칠해 보이고(원문에 없는 구절은 받지 않습니다), 글의 문장에서 그 근거로 가는 고리를 답니다. 끝에는 바탕이 된 페이지의 메모와 보고서에 실린 카드를 붙입니다. 밖에서 받아 오는 것이 없어 망이 막힌 곳에서도 열립니다.
-- **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다.
+- **telescope 호출** (`internal/api`, `internal/auth`, `internal/telescope`, `internal/canvas`): 사용자 토큰으로 공개 API를 부릅니다. 페이지 도구는 번호가 L로 시작하면(내 컴퓨터 페이지) 서버 대신 파일을 읽고 씁니다.
 - **사내 자료** (`internal/local`): 지정한 폴더 안의 파일만 읽습니다.
 - **설정과 비밀 값** (`internal/config`, `internal/keychain`): 설정(사내 자료 폴더, 보고서 폴더 등)은 `~/.config/stella/config.json`, 토큰은 키체인에 둡니다.
 
@@ -29,7 +29,7 @@
 | 묶음 | 도구 |
 |---|---|
 | 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard` |
-| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
+| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `add_internal_file_card`(내 컴퓨터 페이지만), `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
 | 보고서 | `write_report` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
@@ -37,11 +37,13 @@
 
 stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 페이지에 올리고, 새 페이지는 사용자가 분명히 말했을 때만 만듭니다. `stella page`, `/page`로 바꿉니다.
 
+페이지는 두 가지입니다. **telescope 페이지**(번호가 숫자)는 서버에 있고 함께 씁니다. 사내 자료는 올리지 않습니다. **내 컴퓨터 페이지**(번호가 L로 시작)는 설정 폴더 아래 `pages/`에 파일 하나로 두고 서버로 보내지 않습니다. 사내 자료를 메모와 사내 자료 카드(파일 경로와 줄 범위만 담고 내용은 볼 때마다 읽음)로 올릴 수 있습니다. 공시 표와 문서 카드는 번호만 담아 telescope에서 읽습니다. 서버 페이지에서 한 번 복사해 올 수 있고, 거꾸로 올리지는 않습니다. 공유, 표 정렬과 칸 값 고치기, 브라우저로 열기는 telescope 페이지에서만 됩니다. 내 컴퓨터 페이지를 바탕으로 만든 보고서에는 늘 "사내 자료 포함"이 붙습니다.
+
 ## 하지 않는 것
 
 - 수집, 파싱, 적재, 임베딩 (telescope가 합니다)
 - 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
-- 자체 웹 화면과 따로 저장하는 페이지 (터미널 화면도 telescope 페이지를 그대로 읽고 씁니다). 보고서 파일은 내보낸 결과물일 뿐이고, stella가 다시 읽어 작업하지 않습니다
+- 자체 웹 화면. 내 컴퓨터 페이지는 사내 자료를 담기 위한 것만 두고, telescope 페이지와 맞추거나 함께 쓰는 기능은 만들지 않습니다. 보고서 파일은 내보낸 결과물일 뿐이고, stella가 다시 읽어 작업하지 않습니다
 - telescope의 DB나 내부 경로에 직접 붙기
 
 ## telescope에 기대는 것
@@ -54,7 +56,7 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 
 ## 알아 둘 것
 
-- 에이전트는 파일을 직접 쓰지 못합니다. 보고서 파일은 도구가 정해진 폴더에만 씁니다. 사내 자료의 내용은 보고서에는 넣을 수 있고(첫머리에 표시됩니다), 페이지와 telescope 서버로는 보내지 않습니다.
+- 에이전트는 파일을 직접 쓰지 못합니다. 보고서와 내 컴퓨터 페이지는 도구가 정해진 폴더에만 씁니다. 사내 자료의 내용은 보고서와 내 컴퓨터 페이지에는 넣을 수 있고, telescope 페이지와 서버로는 보내지 않습니다. 에이전트의 기본 읽기 도구는 사내 자료 폴더 안에서도 숨김 파일(.env, .git 등)을 읽지 못합니다.
 - 보고서의 그림은 telescope가 주는 9종(SKT, KT, LGU+)만 그립니다. 그 밖의 내용은 표로 넣습니다. 사내 자료로 그림을 그리는 일은 나중에 합니다.
 - 조회한 내용과 페이지의 카드·메모, 그리고 에이전트가 사내 자료 폴더에서 읽은 내용은 에이전트 모델(Claude)로 전송됩니다. 사내 자료는 telescope 서버로는 보내지 않습니다.
 - 페이지 조작은 로그인한 사용자의 권한으로 기록됩니다.

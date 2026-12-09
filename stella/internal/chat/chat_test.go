@@ -280,7 +280,10 @@ func TestLoginFolderAndNewPageInsideChat(t *testing.T) {
 			acct.Dir = dir
 			return "✓ 사내 자료 폴더를 정했습니다: " + dir, nil
 		},
-		NewPage: func(name string) (string, error) {
+		NewPage: func(name string, local bool, from string) (string, error) {
+			if local || from != "" {
+				t.Errorf("터미널이 아닐 때는 telescope 페이지로 만들어야 합니다: %v %q", local, from)
+			}
 			pages = append(pages, name)
 			return "✓ 새 페이지를 만들었습니다: " + name, nil
 		},

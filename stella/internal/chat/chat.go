@@ -50,7 +50,8 @@ type Session struct {
 	// SetFolder 는 폴더를 정하고 알릴 글을 돌려준다. kind 는 internal(사내 자료) 또는 report(보고서 저장), dir 이 none 이면 지운다.
 	SetFolder func(kind, dir string) (string, error)
 	// NewPage 는 새 페이지를 만들어 작업 중인 페이지로 정하고 알릴 글을 돌려준다.
-	NewPage func(name string) (string, error)
+	// local 이면 내 컴퓨터 페이지를 만들고, from 이 있으면 그 페이지의 카드와 연결을 복사해 온다.
+	NewPage func(name string, local bool, from string) (string, error)
 	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
 	Cites func(ctx context.Context, cites []Cite) []Evidence
 
@@ -170,6 +171,9 @@ func (s *Session) footer(st style, w int) string {
 	if name == "" {
 		name = id + "번 페이지" // 이름을 아직 받지 못했을 때만 번호를 보인다
 	}
+	if localID(id) {
+		name = "내 컴퓨터 · " + name
+	}
 	left := "✦ " + fitWidth(name, max(8, w-6-width(hint)))
 	gap := max(2, w-3-width(left)-width(hint))
 	return fmt.Sprintf("  %s%s%s%s%s%s%s", st.accent, left, st.reset, st.dim, strings.Repeat(" ", gap), hint, st.reset)
@@ -269,7 +273,7 @@ func (s *Session) turn(ctx context.Context, st style, text, resume string, live 
 func (s *Session) Once(ctx context.Context, text string, live bool) error {
 	st := newStyle(s.Color)
 	if id, name := s.Canvas(); id != "" {
-		fmt.Fprintf(s.Out, "%s[%s번 %s]%s\n", st.dim, id, name, st.reset)
+		fmt.Fprintf(s.Out, "%s[%s]%s\n", st.dim, pageLabel(id, name), st.reset)
 	}
 	_, err := s.turn(ctx, st, text, "", live)
 	return err
@@ -499,4 +503,25 @@ func reportAsk(line string) (string, bool) {
 		ask += " 요청: " + want
 	}
 	return ask, true
+}
+
+// localID 는 내 컴퓨터 페이지의 번호(L 과 16진수 8자리)인지 본다. canvas.IsLocal 과 같다.
+func localID(id string) bool {
+	if len(id) != 9 || id[0] != 'L' {
+		return false
+	}
+	for _, r := range id[1:] {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return false
+		}
+	}
+	return true
+}
+
+// pageLabel 은 페이지를 한 줄로 이른다. telescope 페이지는 번호와 이름, 내 컴퓨터 페이지는 있는 곳과 이름이다.
+func pageLabel(id, name string) string {
+	if localID(id) {
+		return "내 컴퓨터 · " + name
+	}
+	return id + "번 " + name
 }

@@ -25,6 +25,8 @@ type card struct {
 	id, kind       string
 	tableID, docID string
 	panel, text    string
+	path           string // 사내 자료 카드의 파일 경로(내 컴퓨터 페이지)
+	from, to       int    // 사내 자료 카드의 줄 범위. 0 이면 처음부터, 끝까지
 	by             string
 	rows, cols     []int
 	sources        []string
@@ -57,6 +59,7 @@ const (
 
 type model struct {
 	whole bool // 표 카드에서 표 전체를 보이고 고른 행을 칠한다
+	local bool // 내 컴퓨터 페이지다(브라우저로 열 수 없고, 사내 자료 카드가 있을 수 있다)
 	src   Source
 	name  string // "177번 이름"
 	cards map[string]*card
@@ -175,11 +178,22 @@ func (m *model) apply(data map[string]any, keep string) {
 	m.loaded = true
 	if cv, ok := data["canvas"].(map[string]any); ok {
 		m.name = str(cv, "canvas_id") + "번 " + str(cv, "name")
+		if str(cv, "where") == "내 컴퓨터" {
+			m.local = true
+			m.name = "내 컴퓨터 · " + str(cv, "name")
+		}
 	}
 	m.cards, m.order, m.links = map[string]*card{}, nil, nil
 	for _, c := range list(data["cards"]) {
 		k := &card{id: str(c, "card_id"), kind: str(c, "kind"), tableID: str(c, "table_id"), docID: str(c, "doc_id"),
-			panel: str(c, "panel"), text: str(c, "text"), by: str(c, "created_by"), rows: ints(c["rows"]), cols: ints(c["cols"])}
+			panel: str(c, "panel"), text: str(c, "text"), by: str(c, "created_by"), rows: ints(c["rows"]), cols: ints(c["cols"]),
+			path: str(c, "path")}
+		if f, ok := c["from"].(float64); ok {
+			k.from = int(f)
+		}
+		if f, ok := c["to"].(float64); ok {
+			k.to = int(f)
+		}
 		k.x, _ = c["x"].(float64)
 		k.y, _ = c["y"].(float64)
 		srcs, _ := c["sources"].([]any)
@@ -299,6 +313,8 @@ func (m *model) fetch(c *card) {
 		m.fetchTable(c.tableID)
 	case "doc":
 		m.fetchDoc(c.docID)
+	case "file":
+		m.get("f:"+c.path, "read_internal_file", map[string]any{"path": c.path, "max_chars": 100000})
 	}
 }
 
@@ -311,7 +327,7 @@ func (m *model) fetchDoc(id string) {
 }
 
 func (m *model) get(key, tool string, args map[string]any) {
-	if key == "t:" || key == "d:" || m.meta[key] != nil || m.loading[key] {
+	if key == "t:" || key == "d:" || key == "f:" || m.meta[key] != nil || m.loading[key] {
 		return
 	}
 	m.loading[key] = true
@@ -332,7 +348,7 @@ func (m *model) get(key, tool string, args map[string]any) {
 
 // ---- 이름 ----
 
-var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표"}
+var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료"}
 
 func year(s string) string {
 	if len(s) >= 4 {
@@ -400,12 +416,30 @@ func (m *model) title(c *card) string {
 		return fmt.Sprintf("표 %d장을 묶은 카드", len(c.sources))
 	case "dash":
 		return c.panel
+	case "file":
+		return c.path + LineRange(c.from, c.to)
 	}
 	return c.kind
 }
 
+// LineRange 는 사내 자료 카드의 줄 범위를 " (12~40줄)" 모양으로 적는다. 범위가 없으면 빈 글이다.
+func LineRange(from, to int) string {
+	switch {
+	case from > 0 && to > 0:
+		return fmt.Sprintf(" (%d~%d줄)", from, to)
+	case from > 0:
+		return fmt.Sprintf(" (%d줄부터)", from)
+	case to > 0:
+		return fmt.Sprintf(" (%d줄까지)", to)
+	}
+	return ""
+}
+
 func (m *model) label(c *card) string {
 	k := kindName[c.kind]
+	if c.kind == "file" {
+		k = "사내" // 목록의 종류 칸(6칸)에 "사내 자료"가 다 들어가지 않는다
+	}
 	if k == "" {
 		k = c.kind
 	}
