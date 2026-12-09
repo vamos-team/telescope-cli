@@ -20,6 +20,15 @@
       <option value="company">회사별</option>
       <option value="kind">종류별</option>
     </select>
+    <select id="arrStyle" title="정리 모양" aria-label="정리 모양">
+      <option value="natural">자연스럽게</option>
+      <option value="grid">줄 맞추기</option>
+    </select>
+    <select id="arrGap" title="카드 사이 간격" aria-label="카드 사이 간격">
+      <option value="tight">좁게</option>
+      <option value="normal" selected>보통</option>
+      <option value="wide">넓게</option>
+    </select>
     <button id="btnArrange" type="button" title="고른 기준으로 카드를 묶어 다시 놓아 봅니다(저장 전에 미리 봅니다)">정리</button>
     <button id="btnFrames" type="button" aria-pressed="false" title="묶음 테두리를 보이거나 숨깁니다">묶음 테두리</button>
     <button id="btnMemo" type="button" title="메모를 새로 씁니다">＋ 메모</button>
@@ -43,7 +52,7 @@
     <div id="empty" hidden>아직 카드가 없습니다. 대화 화면에서 자료를 찾아 올리거나, 위의 ＋ 메모로 시작해 보세요.</div>
   </section>
 </main>
-<footer id="status" aria-live="polite">카드를 끌어 옮기고, 누르면 그 자리에서 펼쳐 봅니다. 빈 곳을 끌면 판이 움직이고, Ctrl(⌘)을 누른 채 휠을 돌리면 크기가 바뀝니다.</footer>
+<footer id="status" aria-live="polite">카드를 끌어 옮기고, 누르면 그 자리에서 펼쳐 봅니다. 카드 오른쪽의 점을 끌어 다른 카드에 놓으면 잇습니다. 빈 곳을 끌면 판이 움직이고, Ctrl(⌘)을 누른 채 휠을 돌리면 크기가 바뀝니다.</footer>
 <script src="/app.js"></script>
 </body>
 </html>

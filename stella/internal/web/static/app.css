@@ -39,7 +39,15 @@ button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--
 #arrangeBar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 13px; background: var(--summary); color: var(--summary-t); }
 #arrangeBar span { flex: 1; }
 .group { position: absolute; border: 1px dashed var(--line-strong); border-radius: 14px; background: rgba(127,127,127,.05); pointer-events: none; }
-.group span { position: absolute; top: 8px; left: 14px; right: 14px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group span { position: absolute; top: 6px; left: 10px; max-width: calc(100% - 20px); font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: auto; cursor: move; padding: 2px 6px; border-radius: 6px; }
+.group span:hover { background: var(--accent-bg); color: var(--accent); }
+.handle { position: absolute; right: -9px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%; background: var(--accent);
+  border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--accent); opacity: 0; cursor: crosshair; transition: opacity .1s; }
+.card:hover > .handle, .card.sel > .handle, .card.open > .handle { opacity: 1; }
+.card.drop { outline: 3px solid var(--accent); outline-offset: 2px; }
+#links line.temp { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+body.linkdrag, body.linkdrag * { cursor: crosshair !important; }
 #notice { padding: 6px 16px; font-size: 13px; background: var(--accent-bg); color: var(--accent); }
 #notice.error { background: rgba(226,75,74,.14); color: var(--danger); }
 main { flex: 1; display: flex; min-height: 0; }

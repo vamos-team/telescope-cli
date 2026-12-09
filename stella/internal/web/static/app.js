@@ -253,7 +253,8 @@
         h("span", { class: "k " + k[1], text: k[0] }),
         h("div", { class: "t" + (memoLike ? " memo" : ""), text: memoLike ? (str(c.text).trim() || "(빈 메모)") : title(c) }),
         snipEl(c),
-        !memoLike && c.memo ? h("div", { class: "m", text: "메모: " + c.memo }) : null);
+        !memoLike && c.memo ? h("div", { class: "m", text: "메모: " + c.memo }) : null,
+        h("span", { class: "handle", title: "끌어서 다른 카드에 놓으면 잇습니다", "aria-hidden": "true" }));
       place(el, c);
       if (state.sel && state.sel.type === "card" && state.sel.id === c.card_id) el.classList.add("sel");
       if (state.linkFrom === c.card_id) el.classList.add("linking");
@@ -322,7 +323,9 @@
     return [(+c.x || 0) + CARD_W / 2, (+c.y || 0) + hgt / 2];
   }
   function drawLinks() {
+    var temp = svg.querySelector("line.temp"); // 끌어서 잇는 중인 점선은 남긴다
     while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (temp) svg.appendChild(temp);
     state.links.forEach(function (l) {
       var a = state.byId[l.source_card_id], b = state.byId[l.target_card_id];
       if (!a || !b) return;
@@ -394,7 +397,7 @@
 
   // 빈 곳을 끌면 판이 움직이고, 누르면 고른 것을 푼다.
   board.addEventListener("pointerdown", function (e) {
-    if (e.target.closest(".card, .pop") || e.target.classList.contains("hit")) return;
+    if (e.target.closest(".card, .pop, .group span") || e.target.classList.contains("hit")) return;
     var sx = e.clientX, sy = e.clientY, ox = state.view.x, oy = state.view.y, moved = false;
     board.setPointerCapture(e.pointerId);
     board.classList.add("panning");
@@ -416,6 +419,7 @@
       if (e.button !== 0) return;
       e.stopPropagation();
       if (e.target.closest(".detail, .x")) return; // 펼친 내용 안에서는 끌거나 고르지 않는다(글 고르기, 단추)
+      if (e.target.closest(".handle")) { linkDrag(e, el, c); return; }
       var sx = e.clientX, sy = e.clientY, ox = +c.x || 0, oy = +c.y || 0, moved = false;
       el.setPointerCapture(e.pointerId);
       state.busy = true;
@@ -450,6 +454,50 @@
       el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up);
       el.addEventListener("pointercancel", cancel); el.addEventListener("lostpointercapture", cancel);
     });
+  }
+
+  // ---- 끌어서 잇기: 카드 오른쪽 점을 끌어 다른 카드에 놓는다 ----
+  function linkDrag(e, el, c) {
+    var from = center(c), line = svgEl("line", { x1: from[0], y1: from[1], x2: from[0], y2: from[1], class: "temp" });
+    svg.appendChild(line);
+    document.body.classList.add("linkdrag");
+    state.busy = true; state.dragging = "link";
+    var target = null;
+    function under(ev) {
+      var t = document.elementFromPoint(ev.clientX, ev.clientY);
+      var card = t && t.closest && t.closest(".card");
+      return card && card.getAttribute("data-id") !== c.card_id ? card : null;
+    }
+    function mv(ev) {
+      var r = board.getBoundingClientRect(), p = toWorld(ev.clientX - r.left, ev.clientY - r.top);
+      line.setAttribute("x2", p[0]); line.setAttribute("y2", p[1]);
+      var t = under(ev);
+      if (t !== target) {
+        if (target) target.classList.remove("drop");
+        target = t;
+        if (target) target.classList.add("drop");
+      }
+    }
+    function end(ev, ok) {
+      window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel); window.removeEventListener("blur", cancel);
+      document.body.classList.remove("linkdrag");
+      line.remove();
+      if (target) target.classList.remove("drop");
+      state.busy = false; state.dragging = null;
+      if (!ok || !target) { if (ok) status("빈 곳에 놓아 잇지 않았습니다."); return; }
+      var to = target.getAttribute("data-id");
+      var dup = state.links.some(function (l) {
+        return (l.source_card_id === c.card_id && l.target_card_id === to) || (l.source_card_id === to && l.target_card_id === c.card_id);
+      });
+      if (dup) { notice("두 카드는 이미 이어져 있습니다."); return; }
+      act({ op: "link", source: c.card_id, target: to }, "두 카드를 이었습니다. 선을 누르면 선 메모를 쓸 수 있습니다.").catch(function () {});
+    }
+    function up(ev) { end(ev, true); }
+    function cancel(ev) { end(ev, false); }
+    e.preventDefault();
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel); window.addEventListener("blur", cancel);
   }
 
   // ---- 오른쪽 칸 ----
@@ -809,8 +857,12 @@
     return el ? el.offsetHeight : 70;
   }
 
-  // layout 은 묶음마다 세로줄(카드가 많으면 두 줄)을 만들고, 한 줄에 PER_ROW 묶음씩 왼쪽부터 놓는다.
-  function layout(gs) {
+  var SPACING = { tight: 20, normal: 50, wide: 100 };
+  function spacing() { return SPACING[$("arrGap").value] || 50; }
+
+  // gridLayout(줄 맞추기)은 묶음마다 세로줄(카드가 많으면 두 줄)을 만들고, 한 줄에 PER_ROW 묶음씩 왼쪽부터 놓는다.
+  function gridLayout(gs, sp) {
+    var GAP = Math.max(12, Math.round(sp * 0.4)), GROUP_GAP = Math.round(sp * 1.2) + 20;
     var pos = {}, x = 0, y = 0, rowH = 0, inRow = 0;
     gs.forEach(function (g) {
       var cols = g.ids.length > 6 ? 2 : 1;
@@ -832,7 +884,131 @@
     return pos;
   }
 
+  // naturalLayout(자연스럽게)은 지금 자리에서 출발해, 모든 카드는 서로 밀고 이어진 카드와 같은 묶음은 당기게 해서
+  // 무리를 짓게 한다. 마지막에 카드끼리, 묶음끼리 겹치지 않게 떼어 놓는다. 같은 페이지면 늘 같은 결과가 나온다.
+  function naturalLayout(gs, sp, orig) {
+    var nodes = [], idx = {};
+    gs.forEach(function (g, gi) {
+      g.ids.forEach(function (id) {
+        var o = orig[id] || { x: 0, y: 0 }, hh = heightOf(id);
+        idx[id] = nodes.length;
+        nodes.push({ id: id, g: gi, w: CARD_W, h: hh, x: (+o.x || 0) + CARD_W / 2, y: (+o.y || 0) + hh / 2 });
+      });
+    });
+    var N = nodes.length;
+    if (!N) return {};
+    var seen = {};
+    nodes.forEach(function (n, i) { // 같은 자리에 겹친 카드는 나선으로 살짝 벌린다
+      var k = Math.round(n.x / 20) + "," + Math.round(n.y / 20);
+      if (seen[k]) { var a = i * 2.399, r = 60 + i * 4; n.x += Math.cos(a) * r; n.y += Math.sin(a) * r; }
+      seen[k] = 1;
+    });
+    var edges = [];
+    state.links.forEach(function (l) {
+      var a = idx[l.source_card_id], b = idx[l.target_card_id];
+      if (a !== undefined && b !== undefined && a !== b) edges.push([a, b]);
+    });
+    var K = CARD_W * 0.55 + sp * 1.4; // 이어진 카드 사이의 알맞은 거리
+    var T = K * 1.5, ITER = N > 120 ? 160 : 300;
+    var fx = new Float64Array(N), fy = new Float64Array(N);
+    for (var it = 0; it < ITER; it++) {
+      fx.fill(0); fy.fill(0);
+      var gc = gs.map(function () { return { x: 0, y: 0, n: 0 }; });
+      nodes.forEach(function (n) { gc[n.g].x += n.x; gc[n.g].y += n.y; gc[n.g].n++; });
+      gc.forEach(function (c) { if (c.n) { c.x /= c.n; c.y /= c.n; } });
+      for (var i = 0; i < N; i++) {
+        var a = nodes[i];
+        for (var j = i + 1; j < N; j++) {
+          var b = nodes[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+          var rep = (K * K) / d * (a.g === b.g ? 0.3 : 1.0); // 같은 묶음끼리는 약하게 민다
+          fx[i] -= dx / d * rep; fy[i] -= dy / d * rep; fx[j] += dx / d * rep; fy[j] += dy / d * rep;
+        }
+      }
+      edges.forEach(function (e) {
+        var a = nodes[e[0]], b = nodes[e[1]], dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        var att = (d * d) / K * 0.6;
+        fx[e[0]] += dx / d * att; fy[e[0]] += dy / d * att; fx[e[1]] -= dx / d * att; fy[e[1]] -= dy / d * att;
+      });
+      var all = { x: 0, y: 0 };
+      nodes.forEach(function (n) { all.x += n.x / N; all.y += n.y / N; });
+      nodes.forEach(function (n, i) { // 같은 묶음의 한가운데로 당기고, 판 전체의 한가운데로도 조금 당긴다(묶음끼리 너무 멀어지지 않게)
+        var c = gc[n.g], dx = c.x - n.x, dy = c.y - n.y, d = Math.sqrt(dx * dx + dy * dy);
+        if (d > 1) { var att = (d * d) / K * 0.9; fx[i] += dx / d * att; fy[i] += dy / d * att; }
+        dx = all.x - n.x; dy = all.y - n.y; d = Math.sqrt(dx * dx + dy * dy);
+        if (d > 1) { var grav = (d * d) / K * 0.2; fx[i] += dx / d * grav; fy[i] += dy / d * grav; }
+      });
+      for (i = 0; i < N; i++) {
+        var f = Math.sqrt(fx[i] * fx[i] + fy[i] * fy[i]);
+        if (f > 0) { var m = Math.min(f, T); nodes[i].x += fx[i] / f * m; nodes[i].y += fy[i] / f * m; }
+      }
+      T = Math.max(2, T * 0.975);
+      if (it % 3 === 0) separate(nodes, sp, 1);
+    }
+    separate(nodes, sp, 400);
+    separateGroups(nodes, gs.length, sp);
+    separate(nodes, sp, 400); // 묶음째 옮긴 뒤 남은 겹침을 한 번 더 푼다
+    var x0 = Infinity, y0 = Infinity;
+    nodes.forEach(function (n) { x0 = Math.min(x0, n.x - n.w / 2); y0 = Math.min(y0, n.y - n.h / 2); });
+    var pos = {};
+    nodes.forEach(function (n) { pos[n.id] = { x: Math.round(n.x - n.w / 2 - x0 + PAD), y: Math.round(n.y - n.h / 2 - y0 + LABEL + PAD) }; });
+    return pos;
+  }
+  // separate 는 겹친 카드를 덜 겹친 쪽으로 반씩 떼어 놓는다(사이에 sp 만큼 띄운다).
+  function separate(nodes, sp, passes) {
+    var gap = Math.max(16, sp * 0.6);
+    for (var p = 0; p < passes; p++) {
+      var moved = false;
+      for (var i = 0; i < nodes.length; i++) {
+        for (var j = i + 1; j < nodes.length; j++) {
+          var a = nodes[i], b = nodes[j], dx = b.x - a.x, dy = b.y - a.y;
+          var ox = (a.w + b.w) / 2 + gap - Math.abs(dx), oy = (a.h + b.h) / 2 + gap - Math.abs(dy);
+          if (ox <= 0 || oy <= 0) continue;
+          moved = true;
+          if (ox < oy) { var sx = (dx >= 0 ? 1 : -1) * ox / 2; a.x -= sx; b.x += sx; }
+          else { var sy = (dy >= 0 ? 1 : -1) * oy / 2; a.y -= sy; b.y += sy; }
+        }
+      }
+      if (!moved) return;
+    }
+  }
+  // separateGroups 는 묶음 테두리끼리 겹치지 않게 묶음째 떼어 놓는다.
+  function separateGroups(nodes, G, sp) {
+    var gap = Math.max(24, sp);
+    for (var p = 0; p < 120; p++) {
+      var box = [];
+      for (var g = 0; g < G; g++) box.push(null);
+      nodes.forEach(function (n) {
+        var b = box[n.g] || (box[n.g] = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+        b.x0 = Math.min(b.x0, n.x - n.w / 2 - PAD); b.y0 = Math.min(b.y0, n.y - n.h / 2 - LABEL - PAD);
+        b.x1 = Math.max(b.x1, n.x + n.w / 2 + PAD); b.y1 = Math.max(b.y1, n.y + n.h / 2 + PAD);
+      });
+      var shift = box.map(function () { return { x: 0, y: 0 }; }), moved = false;
+      for (var i = 0; i < G; i++) {
+        for (var j = i + 1; j < G; j++) {
+          var A = box[i], B = box[j];
+          if (!A || !B) continue;
+          var ox = Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0) + gap, oy = Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0) + gap;
+          if (ox <= 0 || oy <= 0) continue;
+          moved = true;
+          var dx = (B.x0 + B.x1) - (A.x0 + A.x1), dy = (B.y0 + B.y1) - (A.y0 + A.y1);
+          if (ox < oy) { var sx = (dx >= 0 ? 1 : -1) * ox / 2; shift[i].x -= sx; shift[j].x += sx; }
+          else { var sy = (dy >= 0 ? 1 : -1) * oy / 2; shift[i].y -= sy; shift[j].y += sy; }
+        }
+      }
+      if (!moved) return;
+      nodes.forEach(function (n) { n.x += shift[n.g].x; n.y += shift[n.g].y; });
+    }
+  }
+
+  // computeLayout 은 미리보기를 시작할 때 원래 자리로 정한 묶음(gs)으로 놓는다. 그래야 같은 설정이면 늘 같은 모습이 나온다.
+  function computeLayout(mode, orig, gs) {
+    var sp = spacing();
+    var pos = $("arrStyle").value === "grid" ? gridLayout(gs, sp) : naturalLayout(gs, sp, orig);
+    return { groups: gs, pos: pos };
+  }
+
   function drawFrames() {
+    if (state.dragging === "group") return; // 끄는 중인 묶음 이름을 지우지 않게, 끝난 뒤 다시 그린다
     Array.prototype.slice.call(world.querySelectorAll(".group")).forEach(function (el) { el.remove(); });
     var gs = null;
     if (state.preview) gs = state.preview.groups; // 미리보기 중에는 놓을 때 쓴 묶음 그대로 그린다
@@ -848,10 +1024,51 @@
         x1 = Math.max(x1, (+c.x || 0) + CARD_W); y1 = Math.max(y1, (+c.y || 0) + heightOf(id));
       });
       if (!n) return;
-      var el = h("div", { class: "group" }, h("span", { text: g.name + " · " + n + "장" }));
+      var label = h("span", { text: g.name + " · " + n + "장", title: "끌면 이 묶음의 카드가 함께 움직입니다" });
+      var el = h("div", { class: "group" }, label);
+      groupDrag(label, el, g);
       el.style.left = (x0 - PAD) + "px"; el.style.top = (y0 - LABEL - PAD + 4) + "px";
       el.style.width = (x1 - x0 + 2 * PAD) + "px"; el.style.height = (y1 - y0 + LABEL + 2 * PAD - 4) + "px";
       world.insertBefore(el, world.firstChild);
+    });
+  }
+
+  // groupDrag 는 묶음 이름을 끌어 그 묶음의 카드를 함께 옮긴다. 미리보기 중이면 미리보기 안에서만 옮긴다.
+  function groupDrag(label, frame, g) {
+    label.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      var ids = g.ids.filter(function (id) { return state.byId[id]; });
+      var start = ids.map(function (id) { var c = state.byId[id]; return [+c.x || 0, +c.y || 0]; });
+      var fx = parseFloat(frame.style.left), fy = parseFloat(frame.style.top);
+      var sx = e.clientX, sy = e.clientY, moved = false;
+      e.preventDefault();
+      state.busy = true; state.dragging = "group";
+      function mv(ev) {
+        var dx = (ev.clientX - sx) / state.view.z, dy = (ev.clientY - sy) / state.view.z;
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+        moved = true;
+        ids.forEach(function (id, i) {
+          var c = state.byId[id];
+          c.x = Math.round(start[i][0] + dx); c.y = Math.round(start[i][1] + dy);
+          var el = world.querySelector('[data-id="' + id + '"]');
+          if (el) place(el, c);
+        });
+        frame.style.left = (fx + dx) + "px"; frame.style.top = (fy + dy) + "px";
+        drawLinks();
+      }
+      function end() {
+        window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end); window.removeEventListener("blur", end);
+        state.busy = false; state.dragging = null;
+        drawFrames();
+        if (!moved) return;
+        if (state.preview) { state.preview.moved = true; status("묶음을 옮겼습니다. 이대로 저장하면 함께 저장됩니다."); return; }
+        var places = ids.map(function (id) { var c = state.byId[id]; return { card: id, x: c.x, y: c.y }; });
+        act({ op: "arrange", places: places }, "묶음 「" + g.name + "」의 카드 " + places.length + "장을 함께 옮겼습니다.").catch(function () {});
+      }
+      window.addEventListener("pointermove", mv); window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end); window.addEventListener("blur", end);
     });
   }
 
@@ -883,17 +1100,28 @@
       if (state.preview || state.gone) { lockArrange(!!state.preview); return; }
       var orig = {};
       state.cards.forEach(function (c) { orig[c.card_id] = { x: c.x, y: c.y }; });
-      var gs = groups(mode);
-      var pos = layout(gs);
-      state.cards.forEach(function (c) { if (pos[c.card_id]) { c.x = pos[c.card_id].x; c.y = pos[c.card_id].y; } });
-      state.preview = { mode: mode, orig: orig, groups: gs, stamp: state.stamp };
-      draw();
-      fit();
-      $("arrangeText").textContent = MODE_NAME[mode] + " 정리한 모습을 미리 보고 있습니다. 아직 저장하지 않았습니다.";
+      state.preview = { mode: mode, orig: orig, base: groups(mode), groups: [], stamp: state.stamp };
+      relayout();
+      $("arrangeText").textContent = MODE_NAME[mode] + " 정리한 모습을 미리 보고 있습니다. 모양과 간격을 바꾸면 바로 다시 놓고, 묶음 이름을 끌어 옮길 수도 있습니다. 아직 저장하지 않았습니다.";
       $("arrangeBar").hidden = false;
       $("btnArrSave").disabled = false;
       status("마음에 들면 이대로 저장을, 아니면 되돌리기를 눌러 주세요. 미리 보는 동안에는 카드를 고칠 수 없습니다.");
     });
+  }
+  // relayout 은 미리보기 중에 원래 자리에서 다시 놓는다(모양이나 간격을 바꿨을 때).
+  function relayout() {
+    var pv = state.preview;
+    if (!pv) return;
+    if (pv.moved && !confirm("미리보기에서 옮긴 묶음 자리는 사라지고 새로 놓습니다. 계속할까요?")) return;
+    if (state.editing && !confirm("고치던 글이 저장되지 않았습니다. 그대로 다시 놓을까요?")) return;
+    state.editing = false;
+    select(null); // 펼친 카드의 높이로 재지 않게 접는다
+    pv.moved = false;
+    var r = computeLayout(pv.mode, pv.orig, pv.base);
+    state.cards.forEach(function (c) { if (r.pos[c.card_id]) { c.x = r.pos[c.card_id].x; c.y = r.pos[c.card_id].y; } });
+    pv.groups = r.groups;
+    draw();
+    fit();
   }
   function endPreview() {
     state.preview = null;
@@ -959,6 +1187,8 @@
     if (saved && MODE_NAME[saved]) { $("arrangeBy").value = saved; state.frameMode = saved; state.frames = true; $("btnFrames").setAttribute("aria-pressed", "true"); }
   })();
   $("btnArrange").addEventListener("click", startArrange);
+  $("arrStyle").addEventListener("change", relayout);
+  $("arrGap").addEventListener("change", relayout);
   $("btnArrSave").addEventListener("click", saveArrange);
   $("btnArrUndo").addEventListener("click", function () { undoArrange(); });
   $("btnFrames").addEventListener("click", function () {
