@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -866,6 +867,14 @@ func runChat(o chatOpts) error {
 			}
 			return "✓ " + who + " 님, 로그인되었습니다. 로그인 정보는 이 컴퓨터에만 저장됩니다.", nil
 		},
+		LoginIssue: func(err error) (bool, bool) {
+			var e *api.Error
+			if errors.As(err, &e) {
+				return e.Code == "A001", false // 사번 또는 비밀번호가 틀렸을 때만 다시 묻는다
+			}
+			var ue *url.Error
+			return false, errors.As(err, &ue)
+		},
 		SetFolder: setFolder,
 		NewPage: func(name string, local bool, from string) (string, error) {
 			c, err := config.Load()
@@ -1177,16 +1186,42 @@ func home() chat.Home {
 	if cfg.KeepUntil > 0 {
 		h.Keep = time.Unix(cfg.KeepUntil, 0).Format("1월 2일") + "까지 로그인 유지"
 	}
-	if cfg.CanvasID == "" {
-		return h
-	}
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
 	user := canvas.ForUser(c, localPages(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
+	// 연결은 페이지 종류와 상관없이 telescope 에 실제로 물어 확인한 뒤에만 "연결됨"이라고 한다.
+	// 페이지 도구를 거치지 않고 바로 묻는다. 페이지 도구는 내 컴퓨터 페이지가 있으면 서버 오류를 삼키고,
+	// 오류를 풀어 쓰면서 서버가 준 코드를 버려 로그인 문제와 연결 문제를 가를 수 없기 때문이다.
+	var mine json.RawMessage
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/canvases", url.Values{"filter": {"mine"}}, nil, &mine); err != nil {
+		h.Err = homeErr(err)
+	} else {
+		h.Online = true
+	}
+	if cfg.CanvasID == "" {
+		return h
+	}
+	local := canvas.IsLocal(cfg.CanvasID)
+	unread := &chat.CanvasInfo{ID: cfg.CanvasID, Name: cfg.CanvasName, With: -1}
+	if !local && !h.Online {
+		// telescope 에 닿지 않았으면 페이지도 읽을 수 없다. 같은 기다림을 두 번 하지 않는다.
+		h.Canvas = unread
+		return h
+	}
 	data, err := user.Read(ctx, cfg.CanvasID)
 	if err != nil {
+		// 페이지를 읽지 못했으면 카드 수를 모른다. "카드가 없다"로 보이지 않게 오류를 넘긴다.
+		// 연결이 이미 문제라면 그 말을 그대로 둔다.
+		if h.Err == "" {
+			if local {
+				h.Err = "내 컴퓨터 페이지를 읽지 못했습니다 · /page 로 다시 고릅니다"
+			} else {
+				h.Err = pageErr(err)
+			}
+		}
+		h.Canvas = unread
 		return h
 	}
 	info := &chat.CanvasInfo{ID: cfg.CanvasID, Name: cfg.CanvasName, Kinds: map[string]int{}, With: -1}
@@ -1217,6 +1252,41 @@ func home() chat.Home {
 	}
 	h.Canvas = info
 	return h
+}
+
+// homeErr 는 첫 화면에서 telescope 에 물었으나 답을 받지 못했을 때 보일 한 줄이다. " · " 뒤는 할 수 있는 일이다.
+// 서버가 답은 했으나 거절한 것은 연결 문제로 말하지 않는다.
+func homeErr(err error) string {
+	if errors.Is(err, api.ErrNotLoggedIn) || errors.Is(err, auth.ErrExpired) {
+		return "로그인을 확인하지 못했습니다 · /login 으로 다시 로그인합니다"
+	}
+	var e *api.Error
+	if !errors.As(err, &e) {
+		return "telescope 에 연결하지 못했습니다 · /status 로 확인합니다"
+	}
+	switch {
+	case e.Status == 401 || e.Code == "A002" || e.Code == "A003" || e.Code == "A011":
+		return "로그인을 확인하지 못했습니다 · /login 으로 다시 로그인합니다"
+	case e.Code == "A007" || e.Code == "A008" || e.Code == "A009":
+		return "telescope 계정을 지금 쓸 수 없습니다 · /status 로 확인합니다"
+	case e.Status >= 500:
+		return "telescope 가 지금 답하지 못합니다 · /status 로 확인합니다"
+	}
+	return "telescope 에서 페이지를 읽지 못했습니다 · /page 로 다시 고릅니다"
+}
+
+// pageErr 는 telescope 에는 닿았으나 작업 중인 페이지를 읽지 못했을 때 보일 한 줄이다.
+// 페이지 도구는 서버의 오류 코드를 풀어 쓴 글로 돌려주므로, 연결이 끊긴 것만 따로 가른다.
+func pageErr(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "telescope 에 연결하지 못했습니다 · /status 로 확인합니다"
+	}
+	var e *api.Error
+	if errors.As(err, &e) {
+		return homeErr(err)
+	}
+	return "telescope 에서 페이지를 읽지 못했습니다 · /page 로 다시 고릅니다"
 }
 
 // openView 는 지금 작업 중인 페이지를 터미널 화면으로 연다. 설정을 다시 읽어, 대화 중에 바뀐 페이지를 따른다.
@@ -1349,7 +1419,7 @@ func capture(fn func() error) string {
 		if text != "" {
 			text += "\n"
 		}
-		text += auth.Explain(ferr)
+		text += "! " + auth.Explain(ferr) // 대화 화면이 오류 모양으로 보인다
 	}
 	return text
 }

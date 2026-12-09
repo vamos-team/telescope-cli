@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -166,6 +167,27 @@ func TestStaticHeaders(t *testing.T) {
 	}
 	if resp, _ := http.Get(base(s) + "/../server.go"); resp.StatusCode != 404 {
 		t.Errorf("없는 파일: %d", resp.StatusCode)
+	}
+}
+
+// 화면 스크립트가 $("id") 로 찾는 요소가 모두 화면 틀에 있는지 본다(머리줄과 띠를 옮겨도 빠진 것이 없게).
+func TestStaticIDs(t *testing.T) {
+	js, err := static.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := static.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := regexp.MustCompile(`\$\("([A-Za-z0-9_-]+)"\)`).FindAllStringSubmatch(string(js), -1)
+	if len(ids) == 0 {
+		t.Fatal("스크립트에서 찾는 요소가 없습니다")
+	}
+	for _, m := range ids {
+		if !strings.Contains(string(page), `id="`+m[1]+`"`) {
+			t.Errorf("index.html 에 id=%q 가 없습니다", m[1])
+		}
 	}
 }
 

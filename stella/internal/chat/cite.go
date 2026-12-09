@@ -70,9 +70,9 @@ func (c Cite) raw() string {
 	return "문서 " + c.Doc
 }
 
-// evidenceLines 는 답 아래에 붙는 근거 목록이다.
+// evidenceLines 는 답 아래에 붙는 근거 목록이다. 답과 같은 2칸 세로선에 맞추고, 번호는 그 안으로 2칸 더 들인다.
 func evidenceLines(st style, cites []Cite, found []Evidence) []string {
-	out := []string{st.dim + "근거" + st.reset}
+	out := []string{"  " + st.dim + "근거" + st.reset}
 	for i, c := range cites {
 		text, ok := c.raw(), true
 		if i < len(found) && found[i].Text != "" {
@@ -80,15 +80,15 @@ func evidenceLines(st style, cites []Cite, found []Evidence) []string {
 		}
 		no := fmt.Sprintf("[%d]", i+1)
 		if !ok {
-			out = append(out, "  "+st.warn+no+" "+text+st.reset)
+			out = append(out, "    "+st.warn+no+" "+text+st.reset)
 			continue
 		}
 		// 계정 이름과 값은 " · " 뒤에 온다. 그 부분을 또렷하게 보인다.
 		head, tail, cut := strings.Cut(text, " · ")
 		if cut {
-			out = append(out, "  "+st.accent+no+st.reset+" "+st.dim+head+" · "+st.reset+tail)
+			out = append(out, "    "+st.accent+no+st.reset+" "+st.dim+head+" · "+st.reset+tail)
 		} else {
-			out = append(out, "  "+st.accent+no+st.reset+" "+text)
+			out = append(out, "    "+st.accent+no+st.reset+" "+text)
 		}
 	}
 	return out

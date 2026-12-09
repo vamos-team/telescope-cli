@@ -23,6 +23,72 @@ type lineEditor struct {
 	// frame 이 있으면 입력 줄을 위아래 선으로 감싸고, 아래 선 밑에 frame 이 돌려준 한 줄을 보인다.
 	frame func(w int) string
 	hint  string // 고르는 목록 아래에 보일 안내. 비면 페이지 목록의 안내를 쓴다
+
+	// 아래는 입력 칸이 열려 있는 동안 다른 고루틴(Ctrl-C 를 받는 쪽)이 건드린다. lmu 로 지킨다.
+	lmu       sync.Mutex
+	onInt     func() bool // 친 글이 있으면 지우고 true. 입력 칸이 닫혀 있으면 nil
+	repaint   func()      // 입력 칸을 다시 그린다. 입력 칸이 닫혀 있으면 nil
+	notice    string      // 아래 선 밑에 잠시 보일 안내. 비면 frame 을 보인다
+	noticeSeq int
+}
+
+// interrupt 는 입력 칸에서 Ctrl-C 를 받았을 때 부른다. 친 글이 있으면 지우고 cleared 를,
+// 없으면 notice 를 아래 줄에 보인다. 입력 칸이 열려 있지 않으면 open 이 false 다. seq 는 clearNotice 에 넘긴다.
+// shown 은 누르기 전에 안내가 아직 화면에 있었는가다. 글쇠를 누르거나 시간이 지나 안내가 걷혔으면 false 다.
+func (e *lineEditor) interrupt(notice string) (cleared, open, shown bool, seq int) {
+	e.lmu.Lock()
+	defer e.lmu.Unlock()
+	if e.onInt == nil {
+		return false, false, false, 0
+	}
+	shown = e.notice != ""
+	if e.onInt() {
+		e.notice = "" // 글을 지운 것으로 끝낸다. 남은 안내가 다음 Ctrl-C 를 끝내기로 만들지 않게 한다
+		return true, true, false, e.noticeSeq
+	}
+	e.noticeSeq++
+	e.notice = notice
+	if e.repaint != nil {
+		e.repaint()
+	}
+	return false, true, shown, e.noticeSeq
+}
+
+// clearNotice 는 interrupt 가 띄운 안내를 지운다. 그 뒤에 다시 띄운 안내는 건드리지 않는다.
+func (e *lineEditor) clearNotice(seq int) {
+	e.lmu.Lock()
+	defer e.lmu.Unlock()
+	if e.notice == "" || seq != e.noticeSeq {
+		return
+	}
+	e.notice = ""
+	if e.repaint != nil {
+		e.repaint()
+	}
+}
+
+// confirm 은 [y/N] 물음에 답을 받는다. 터미널이면 Enter 없이 한 글자로 정한다.
+func (e *lineEditor) confirm(live bool, question string) bool {
+	yes := func(a string) bool {
+		a = strings.ToLower(strings.TrimSpace(a))
+		return a == "y" || a == "yes" || a == "ㅛ" || a == "네" || a == "예"
+	}
+	fmt.Fprint(e.out, question)
+	if !live || !e.raw() {
+		line, _ := e.in.ReadString('\n')
+		return yes(line)
+	}
+	r, _, err := e.in.ReadRune()
+	if err == nil && r == 0x1b {
+		_ = e.escape() // 방향키 같은 글쇠는 "아니요"로 본다
+	}
+	e.restore()
+	ans := "n"
+	if err == nil && yes(string(r)) {
+		ans = "y"
+	}
+	fmt.Fprintln(e.out, ans)
+	return ans == "y"
 }
 
 // command 는 / 로 시작하는 명령 하나다. args 는 뒤에 붙일 수 있는 값의 보기다.
@@ -215,6 +281,12 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		}
 		if found, picking := current(); len(found) > 0 {
 			below = append(below, e.menu(found, picking, msel, w)...)
+		} else if e.notice != "" && !closing {
+			if e.color {
+				below = append(below, "  \033[2m"+e.notice+"\033[0m")
+			} else {
+				below = append(below, "  "+e.notice)
+			}
 		} else if e.frame != nil && !closing {
 			below = append(below, e.frame(w))
 		}
@@ -241,12 +313,32 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		fmt.Fprint(e.out, "\n")
 	}
 	set := func(s string) { buf = []rune(s); pos = len(buf) }
+	// 입력 칸이 열린 동안 Ctrl-C 를 받는 쪽이 친 글을 지우거나 안내를 띄울 수 있게 한다.
+	e.lmu.Lock()
+	e.onInt = func() bool {
+		if len(buf) == 0 {
+			return false
+		}
+		buf, pos, hist = nil, 0, len(e.history)
+		draw()
+		return true
+	}
+	e.repaint = draw
 	draw()
-	for {
-		r, _, err := e.in.ReadRune()
+	e.lmu.Unlock()
+	defer func() {
+		e.lmu.Lock()
+		e.onInt, e.repaint, e.notice = nil, nil, ""
+		e.lmu.Unlock()
+	}()
+	// handle 은 글쇠 하나를 처리한다. 입력이 끝났으면 done 이 true 다. lmu 를 쥔 채로 부른다.
+	handle := func(r rune, seq string, err error) (line string, done bool, rerr error) {
 		if err != nil {
 			finish()
-			return string(buf), err
+			return string(buf), true, err
+		}
+		if e.notice != "" { // 다른 글쇠를 누르면 Ctrl-C 안내를 거둔다
+			e.notice = ""
 		}
 		found, picking := current()
 		switch r {
@@ -267,7 +359,7 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			if line != "" && (len(e.history) == 0 || e.history[len(e.history)-1] != line) {
 				e.history = append(e.history, line)
 			}
-			return line, nil
+			return line, true, nil
 		case 0x7f, 0x08: // 지우기
 			if pos > 0 {
 				buf = append(buf[:pos-1], buf[pos:]...)
@@ -276,7 +368,7 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		case 0x04: // Ctrl-D
 			if len(buf) == 0 {
 				finish()
-				return "", io.EOF
+				return "", true, io.EOF
 			}
 			if pos < len(buf) {
 				buf = append(buf[:pos], buf[pos+1:]...)
@@ -300,7 +392,6 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			buf = append(buf[:i], buf[pos:]...)
 			pos = i
 		case 0x1b: // 화살표 등
-			seq := e.escape()
 			switch seq {
 			case "[D":
 				if pos > 0 {
@@ -346,12 +437,26 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			}
 		default:
 			if r == utf8.RuneError || r < 0x20 {
-				continue
+				return "", false, nil
 			}
 			buf = append(buf[:pos], append([]rune{r}, buf[pos:]...)...)
 			pos++
 		}
 		draw()
+		return "", false, nil
+	}
+	for {
+		r, _, err := e.in.ReadRune()
+		seq := ""
+		if err == nil && r == 0x1b {
+			seq = e.escape() // 이어지는 글자는 잠그기 전에 읽는다. 기다리는 동안 Ctrl-C 를 막지 않게 한다
+		}
+		e.lmu.Lock()
+		line, done, rerr := handle(r, seq, err)
+		e.lmu.Unlock()
+		if done {
+			return line, rerr
+		}
 	}
 }
 
@@ -386,19 +491,12 @@ func (e *lineEditor) pick(title string, pages []Page, current string) int {
 		return -1
 	}
 	defer e.restore()
-	paint := func(code, t string) string {
-		if !e.color {
-			return t
-		}
-		return code + t + "\033[0m"
-	}
 	sel := 0
 	for i, p := range pages {
 		if p.ID == current {
 			sel = i
 		}
 	}
-	const window = 10 // 한 번에 보이는 줄 수
 	w := cols()
 	drawn := 0
 	draw := func() {
@@ -407,49 +505,30 @@ func (e *lineEditor) pick(title string, pages []Page, current string) int {
 			fmt.Fprintf(&b, "\033[%dA", drawn)
 		}
 		b.WriteString("\r\033[J")
-		lines := []string{paint("\033[2m", "  "+title)}
-		top := 0
-		if sel >= window {
-			top = sel - window + 1
-		}
-		for i := top; i < len(pages) && i < top+window; i++ {
-			p := pages[i]
-			mark := "  "
-			if p.ID == current {
-				mark = "* "
-			}
-			text := fitWidth(mark+p.Name, w-6)
-			if room := w - 6 - width(text) - 2; room > 10 && p.Info != "" {
-				text += "  " + fitWidth(p.Info, room)
-			}
-			if i == sel {
-				lines = append(lines, paint("\033[1;38;5;111m", "  ▸ "+text))
-			} else {
-				lines = append(lines, "    "+text)
-			}
-		}
-		if len(pages) > window {
-			lines = append(lines, paint("\033[2m", fmt.Sprintf("    %d개 가운데 %d번째", len(pages), sel+1)))
-		}
-		hint := "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 페이지)"
-		if e.hint != "" {
-			hint = e.hint
-		}
-		lines = append(lines, paint("\033[2m", "    "+hint))
+		lines := e.pickLines(title, pages, current, sel, w)
 		b.WriteString(strings.Join(lines, "\r\n") + "\r\n")
 		drawn = len(lines)
 		fmt.Fprint(e.out, b.String())
+	}
+	// erase 는 그린 목록을 지운다. 고른 뒤에는 부른 쪽이 결과를 한 줄로 남긴다.
+	erase := func() {
+		if drawn > 0 {
+			fmt.Fprintf(e.out, "\033[%dA\r\033[J", drawn)
+		}
 	}
 	draw()
 	for {
 		r, _, err := e.in.ReadRune()
 		if err != nil {
+			erase()
 			return -1
 		}
 		switch r {
 		case '\r', '\n':
+			erase()
 			return sel
 		case 'q', 'Q', 'ㅂ', 0x04:
+			erase()
 			return -1
 		case 'k':
 			sel = max(0, sel-1)
@@ -465,4 +544,48 @@ func (e *lineEditor) pick(title string, pages []Page, current string) int {
 		}
 		draw()
 	}
+}
+
+// pickWindow 는 고르는 목록에서 한 번에 보이는 줄 수다.
+const pickWindow = 10
+
+// pickLines 는 고르는 목록을 화면에 그릴 줄들로 만든다. w 는 터미널의 가로 칸 수다.
+// 제목과 안내가 터미널 폭을 넘어 두 줄이 되면 지우고 다시 그릴 때 올라가는 줄 수가 모자라 윗줄이 남는다.
+// 그래서 모든 줄을 한 줄에 들게 잘라, 그린 줄 수와 화면의 줄 수를 맞춘다.
+func (e *lineEditor) pickLines(title string, pages []Page, current string, sel, w int) []string {
+	paint := func(code, t string) string {
+		if !e.color {
+			return t
+		}
+		return code + t + "\033[0m"
+	}
+	lines := []string{paint("\033[2m", "  "+fitWidth(title, w-3))}
+	top := 0
+	if sel >= pickWindow {
+		top = sel - pickWindow + 1
+	}
+	for i := top; i < len(pages) && i < top+pickWindow; i++ {
+		p := pages[i]
+		mark := "  "
+		if p.ID == current {
+			mark = "* "
+		}
+		text := fitWidth(mark+p.Name, w-6)
+		if room := w - 6 - width(text) - 2; room > 10 && p.Info != "" {
+			text += "  " + fitWidth(p.Info, room)
+		}
+		if i == sel {
+			lines = append(lines, paint("\033[1;38;5;111m", "  ▸ "+text))
+		} else {
+			lines = append(lines, "    "+text)
+		}
+	}
+	if len(pages) > pickWindow {
+		lines = append(lines, paint("\033[2m", fmt.Sprintf("    %d개 가운데 %d번째", len(pages), sel+1)))
+	}
+	hint := "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 페이지)"
+	if e.hint != "" {
+		hint = e.hint
+	}
+	return append(lines, paint("\033[2m", "    "+fitWidth(hint, w-5)))
 }

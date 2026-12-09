@@ -167,6 +167,12 @@ func Run(opt Options) (ask string, err error) {
 	apply := make(chan func(), 64)
 	m.run = func(job func() func()) { go func() { apply <- job() }() }
 	m.later = func(d time.Duration, f func()) { time.AfterFunc(d, func() { apply <- f }) }
+	m.after = m.later
+	// 회전 표시는 색을 쓰고 움직임을 끄지 않았을 때만 돌린다.
+	m.anim = opt.Color && os.Getenv("STELLA_NO_ANIM") == "" && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	tick := time.NewTicker(120 * time.Millisecond)
+	defer tick.Stop()
+	lastSec := -1
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
 	defer signal.Stop(winch)
@@ -195,18 +201,29 @@ func Run(opt Options) (ask string, err error) {
 		case <-winch:
 			w, h = size(opt.In)
 			m.dirty = true
+		case <-tick.C:
+			// 기다리는 동안 회전 표시를 돌리고, 움직임이 꺼져 있으면 걸린 시간만 초마다 고친다.
+			if m.waiting() {
+				if m.anim {
+					m.spin++
+					m.dirty = true
+				} else if sec := int(time.Since(m.busySince).Seconds()); m.busy > 0 && sec != lastSec {
+					lastSec = sec
+					m.dirty = true
+				}
+			}
 		}
 		if m.open {
 			m.open = false
 			switch {
 			case opt.Open == nil:
-				m.status = "브라우저를 열 수 없습니다."
+				m.setStatus(stErr, "브라우저를 열 수 없습니다.")
 			case opt.Open() != nil:
-				m.status = "브라우저를 열지 못했습니다."
+				m.setStatus(stErr, "브라우저를 열지 못했습니다.")
 			case m.local:
-				m.status = "브라우저에서 열었습니다. 이 컴퓨터 안에서만 열리고, stella 를 끄면 닫힙니다."
+				m.setStatus(stOK, "브라우저에서 열었습니다. 이 컴퓨터 안에서만 열리고, stella 를 끄면 닫힙니다.")
 			default:
-				m.status = "브라우저에서 열었습니다."
+				m.setStatus(stOK, "브라우저에서 열었습니다.")
 			}
 			m.dirty = true
 		}

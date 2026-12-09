@@ -259,7 +259,7 @@ func TestAskAboutCard(t *testing.T) {
 	m, _ := open(t)
 	keys(m, "down", "a")
 	typeText(m, "왜 늘었나요")
-	if !strings.Contains(screen(m, 100, 12), "이 카드로 질문: 왜 늘었나요") {
+	if s := screen(m, 100, 12); !strings.Contains(s, "에 묻기: 왜 늘었나요") || !strings.Contains(s, "Enter 대화에서 답 받기(이 화면은 닫힙니다)") {
 		t.Error("입력 줄이 보이지 않는다")
 	}
 	keys(m, "enter")

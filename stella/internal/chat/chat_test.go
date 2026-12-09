@@ -50,7 +50,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "대화를 새로 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "새 대화 · 페이지는 그대로입니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
@@ -182,13 +182,13 @@ func TestLogoutAsksFirst(t *testing.T) {
 func TestFooterShowsCanvasName(t *testing.T) {
 	s := &Session{Canvas: func() (string, string) { return "177", "통신 3사 2025년 유출 사고 영향 분석 (SKT 중심)" }}
 	for _, w := range []int{120, 80, 40} {
-		f := s.footer(newStyle(false), w)
+		f := s.footer(newStyle(false), w, "")
 		if width(f) > w || !strings.Contains(f, "✦ 통신 3사") || strings.Contains(f, "177") || !strings.HasSuffix(f, "/ 명령") {
 			t.Errorf("너비 %d (%d칸): %q", w, width(f), f)
 		}
 	}
 	s.Canvas = func() (string, string) { return "", "" }
-	if f := s.footer(newStyle(false), 80); !strings.Contains(f, "페이지 없음") {
+	if f := s.footer(newStyle(false), 80, ""); !strings.Contains(f, "페이지 없음") {
 		t.Errorf("페이지가 없을 때: %q", f)
 	}
 	e := &lineEditor{}
@@ -296,7 +296,7 @@ func TestLoginFolderAndNewPageInsideChat(t *testing.T) {
 		"로그인이 필요합니다", "1  로그인하기", "2  사내 자료 폴더 정하기", "먼저 로그인이 필요합니다. /login 을 입력해 주세요.",
 		"✓ 사내 자료 폴더를 정했습니다: /자료/폴더", "사번 [0001]: ", "비밀번호: ", "✓ 가나 님, 로그인되었습니다.", "가나 님",
 		"✓ 새 페이지를 만들었습니다: 3분기 검토", "새 페이지 이름: ", "✓ 새 페이지를 만들었습니다: 이름으로 만든 페이지",
-		"답: 첫 질문", "대화를 새로 시작합니다", "답: 둘째 질문",
+		"답: 첫 질문", "새 대화 · 페이지는 그대로입니다", "답: 둘째 질문",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("화면에 %q 가 없음", want)
