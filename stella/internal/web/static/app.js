@@ -16,11 +16,11 @@
     memo: ["메모", "memo"], table: ["공시 표", "table"], doc: ["문서", "doc"], file: ["사내 자료", "file"],
     summary: ["웹 AI 정리", "summary"], dash: ["지표", "other"], compare: ["비교", "other"], chart: ["시각화", "other"]
   };
-  var CARD_W = 240;
+  var CARD_W = 260;
   var GONE = "stella 가 꺼져 이 화면을 더 쓸 수 없습니다. stella 에서 페이지 화면을 다시 열어 주세요.";
 
   var $ = function (id) { return document.getElementById(id); };
-  var board = $("board"), world = $("world"), svg = $("links"), panel = $("panel");
+  var board = $("board"), world = $("world"), svg = $("links"), panel = null; // 펼친 카드나 작은 창의 내용 칸(그때그때 바뀝니다)
 
   var state = {
     page: null, stamp: "", cards: [], links: [], byId: {},
@@ -29,6 +29,7 @@
     view: { x: 40, y: 40, z: 1 },
     content: {},        // 카드 번호 → 읽은 내용
     titles: {},         // 카드 번호 → 제목(표와 문서)
+    snips: {},          // 카드 번호 → 접힌 카드에 보일 내용 맛보기
     company: {},        // 카드 번호 → 회사(표와 문서, 제목과 함께 읽음)
     preview: null,      // 정리 미리보기 {mode, orig}. 저장 전에는 파일을 바꾸지 않는다
     frames: false,      // 묶음 테두리를 보인다
@@ -144,7 +145,6 @@
       header();
       draw();
       if (first || !state.fitted) { fit(); state.fitted = true; }
-      if (!state.editing) showPanel();
       fetchTitles();
     });
   }
@@ -197,7 +197,8 @@
   var titleQueue = [], titleRunning = 0;
   function fetchTitles() {
     state.cards.forEach(function (c) {
-      if ((c.kind === "table" || c.kind === "doc") && !state.titles[c.card_id] && titleQueue.indexOf(c.card_id) < 0) titleQueue.push(c.card_id);
+      var need = c.kind === "file" ? !state.snips[c.card_id] : (c.kind === "table" || c.kind === "doc") && (!state.snips[c.card_id] || !state.titles[c.card_id]);
+      if (need && titleQueue.indexOf(c.card_id) < 0) titleQueue.push(c.card_id);
     });
     pump();
   }
@@ -210,9 +211,22 @@
           var t = j.table ? tableTitle(j.table) : j.doc ? docTitle(j.doc) : "";
           var co = j.table ? j.table.company : j.doc ? j.doc.company : "";
           if (co) state.company[id] = co;
-          if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] .t'); if (el) el.textContent = t; }
+          if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] > .t'); if (el) el.textContent = t; }
+          var c = state.byId[id];
+          if (c) {
+            state.snips[id] = makeSnip(c, j);
+            var card = world.querySelector('[data-id="' + id + '"]');
+            var old = card && card.querySelector(".s");
+            if (card && old) card.replaceChild(snipEl(c), old);
+          }
         };
-      }(id)).catch(function () {}).then(function () { titleRunning--; pump(); drawLinks(); drawFrames(); });
+      }(id)).catch(function (id) {
+        return function (e) {
+          state.snips[id] = [{ hint: "내용을 읽지 못했습니다: " + e.message }];
+          var card = world.querySelector('[data-id="' + id + '"]'), old = card && card.querySelector(".s");
+          if (card && old && state.byId[id]) card.replaceChild(snipEl(state.byId[id]), old);
+        };
+      }(id)).then(function () { titleRunning--; pump(); drawLinks(); drawFrames(); });
     }
   }
   function content(id) {
@@ -228,26 +242,82 @@
 
   // ---- 판 그리기 ----
   function draw() {
+    // 글을 쓰는 중이면 펼친 내용을 떼어 두었다가 새 카드에 다시 붙인다(쓰던 글을 잃지 않게)
+    var keep = state.editing ? world.querySelector(".card.open > .detail") : null;
+    if (keep) keep.remove();
     Array.prototype.slice.call(world.querySelectorAll(".card")).forEach(function (el) { el.remove(); });
     state.cards.forEach(function (c) {
       var k = KIND[c.kind] || [c.kind, "other"];
+      var memoLike = c.kind === "memo" || c.kind === "summary";
       var el = h("div", { class: "card", "data-id": c.card_id, role: "button", tabindex: "-1" },
         h("span", { class: "k " + k[1], text: k[0] }),
-        h("div", { class: "t", text: title(c) }),
-        c.kind !== "memo" && c.memo ? h("div", { class: "m", text: c.memo }) : null);
+        h("div", { class: "t" + (memoLike ? " memo" : ""), text: memoLike ? (str(c.text).trim() || "(빈 메모)") : title(c) }),
+        snipEl(c),
+        !memoLike && c.memo ? h("div", { class: "m", text: "메모: " + c.memo }) : null);
       place(el, c);
       if (state.sel && state.sel.type === "card" && state.sel.id === c.card_id) el.classList.add("sel");
       if (state.linkFrom === c.card_id) el.classList.add("linking");
       dragCard(el, c);
       world.appendChild(el);
     });
+    var openEl = keep && state.sel && state.sel.type === "card" && world.querySelector('[data-id="' + state.sel.id + '"]');
+    if (openEl) {
+      openEl.classList.add("open");
+      openEl.insertBefore(closeBtn(), openEl.firstChild);
+      openEl.appendChild(keep);
+      panel = keep;
+    } else if (state.sel && !(state.editing && state.sel.type !== "card")) {
+      showPanel(); // 다시 그리면 펼쳐 둔 카드도 다시 펼친다(선·새 메모 창은 판 위에 그대로 남는다)
+    }
     drawLinks();
     drawFrames();
     apply();
   }
+
+  // ---- 접힌 카드에 보일 맛보기 ----
+  function makeSnip(c, j) {
+    var out = [];
+    if (j.table) {
+      var t = j.table, names = t.cols || [];
+      var col = (c.cols && c.cols.length ? Number(c.cols[0]) : 0);
+      var pick = {};
+      (c.rows || []).forEach(function (r) { pick[Number(r)] = true; });
+      var any = Object.keys(pick).length > 0;
+      (t.rows || []).forEach(function (r, i) {
+        var no = r.r === undefined || r.r === null ? i : Number(r.r);
+        if ((any && !pick[no]) || out.length >= 4) return;
+        out.push({ v: [str(r.label), fmt((r.values || [])[col])] });
+      });
+      var cap = [names[col] ? str(names[col]) : "", t.unit ? "단위 " + t.unit : ""].filter(Boolean).join(" · ");
+      if (cap) out.unshift({ hint: cap });
+    } else if (j.doc) {
+      var d = j.doc, kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
+      out.push({ hint: [kinds[d.kind] || d.kind, d.date].filter(Boolean).join(" · ") });
+      if (d.summary) out.push({ sum: d.summary });
+    } else if (j.lines) {
+      out.push({ pre: j.lines.slice(0, 4).map(function (l) { return String(l.n).padStart(3) + " " + str(l.text).replace(/\t/g, "  "); }).join("\n") });
+      if (!j.lines.length && j.note) out.push({ hint: j.note });
+    }
+    return out;
+  }
+  function snipEl(c) {
+    var xs = state.snips[c.card_id];
+    if (!xs) {
+      if (c.kind === "table" || c.kind === "doc" || c.kind === "file") return h("div", { class: "s", text: "불러오는 중입니다…" });
+      return h("div", { class: "s" });
+    }
+    return h("div", { class: "s" }, xs.map(function (x) {
+      if (x.v) return h("div", { class: "v" }, h("span", { text: x.v[0] }), h("span", { text: x.v[1] }));
+      if (x.sum) return h("div", { class: "sum", text: x.sum });
+      if (x.pre) return h("pre", { text: x.pre });
+      return h("div", { text: x.hint });
+    }));
+  }
+
   function place(el, c) { el.style.left = (+c.x || 0) + "px"; el.style.top = (+c.y || 0) + "px"; }
   function center(c) {
     var el = world.querySelector('[data-id="' + c.card_id + '"]');
+    if (el && el.classList.contains("open")) return [(+c.x || 0) + CARD_W / 2, (+c.y || 0) + 24]; // 펼친 카드는 머리에 잇는다
     var hgt = el ? el.offsetHeight : 60;
     return [(+c.x || 0) + CARD_W / 2, (+c.y || 0) + hgt / 2];
   }
@@ -271,7 +341,19 @@
   }
 
   // ---- 보기 위치와 크기 ----
-  function apply() { world.style.transform = "translate(" + state.view.x + "px," + state.view.y + "px) scale(" + state.view.z + ")"; }
+  function apply() {
+    world.style.transform = "translate(" + state.view.x + "px," + state.view.y + "px) scale(" + state.view.z + ")";
+    // 펼친 카드와 작은 창은 판을 얼마나 줄였든 늘 제 크기로 보입니다
+    Array.prototype.forEach.call(world.querySelectorAll(".card.open, .pop"), function (el) { el.style.transform = "scale(" + (1 / state.view.z) + ")"; });
+  }
+  function ensureVisible(el) {
+    var r = el.getBoundingClientRect(), b = board.getBoundingClientRect(), m = 20, dx = 0, dy = 0;
+    if (r.right > b.right - m) dx = b.right - m - r.right;
+    if (r.left + dx < b.left + m) dx = b.left + m - r.left;
+    if (r.bottom > b.bottom - m) dy = b.bottom - m - r.bottom;
+    if (r.top + dy < b.top + m) dy = b.top + m - r.top;
+    if (dx || dy) { state.view.x += dx; state.view.y += dy; apply(); }
+  }
   function fit() {
     if (!state.cards.length) { state.view = { x: 40, y: 40, z: 1 }; apply(); return; }
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -283,7 +365,7 @@
     });
     var W = board.clientWidth - 60, H = board.clientHeight - 60;
     // 카드가 넓게 흩어져 있으면 글이 읽히는 크기까지만 줄이고 왼쪽 위부터 보입니다.
-    var z = Math.max(0.35, Math.min(1.2, Math.min(W / (x1 - x0), H / (y1 - y0))));
+    var z = Math.max(0.5, Math.min(1.2, Math.min(W / (x1 - x0), H / (y1 - y0))));
     state.view = { z: z, x: 30 - x0 * z + Math.max(0, (W - (x1 - x0) * z) / 2), y: 30 - y0 * z + Math.max(0, (H - (y1 - y0) * z) / 2) };
     apply();
   }
@@ -299,6 +381,11 @@
   board.addEventListener("scroll", function () { board.scrollTop = 0; board.scrollLeft = 0; });
 
   board.addEventListener("wheel", function (e) {
+    var inner = e.target.closest && e.target.closest(".detail, .pop");
+    if (inner && !e.ctrlKey && !e.metaKey) { // 펼친 내용은 그 안(표가 넓으면 그 표)에서 스크롤합니다
+      var tw = e.target.closest(".tw");
+      if ((e.deltaY && inner.scrollHeight > inner.clientHeight) || (e.deltaX && tw && tw.scrollWidth > tw.clientWidth)) return;
+    }
     e.preventDefault();
     var r = board.getBoundingClientRect();
     if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.0025), e.clientX - r.left, e.clientY - r.top);
@@ -307,7 +394,7 @@
 
   // 빈 곳을 끌면 판이 움직이고, 누르면 고른 것을 푼다.
   board.addEventListener("pointerdown", function (e) {
-    if (e.target.closest(".card") || e.target.classList.contains("hit")) return;
+    if (e.target.closest(".card, .pop") || e.target.classList.contains("hit")) return;
     var sx = e.clientX, sy = e.clientY, ox = state.view.x, oy = state.view.y, moved = false;
     board.setPointerCapture(e.pointerId);
     board.classList.add("panning");
@@ -328,6 +415,7 @@
     el.addEventListener("pointerdown", function (e) {
       if (e.button !== 0) return;
       e.stopPropagation();
+      if (e.target.closest(".detail, .x")) return; // 펼친 내용 안에서는 끌거나 고르지 않는다(글 고르기, 단추)
       var sx = e.clientX, sy = e.clientY, ox = +c.x || 0, oy = +c.y || 0, moved = false;
       el.setPointerCapture(e.pointerId);
       state.busy = true;
@@ -356,7 +444,8 @@
           act({ op: "link", source: from, target: c.card_id }, "두 카드를 이었습니다.").then(function () { select({ type: "card", id: c.card_id }); }).catch(function () {});
           return;
         }
-        select({ type: "card", id: c.card_id });
+        var open = state.sel && state.sel.type === "card" && state.sel.id === c.card_id;
+        select(open ? null : { type: "card", id: c.card_id }); // 펼친 카드를 다시 누르면 접는다
       }
       el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up);
       el.addEventListener("pointercancel", cancel); el.addEventListener("lostpointercapture", cancel);
@@ -376,23 +465,42 @@
     showPanel();
   }
 
+  // 펼친 것을 모두 접는다.
+  function closeAll() {
+    Array.prototype.slice.call(world.querySelectorAll(".detail, .pop, .card > .x")).forEach(function (el) { el.remove(); });
+    Array.prototype.forEach.call(world.querySelectorAll(".card.open"), function (el) { el.classList.remove("open"); el.style.transform = ""; });
+    panel = null;
+  }
+  function closeBtn() {
+    return h("button", { type: "button", class: "x", title: "접기", "aria-label": "접기", text: "✕", onclick: function (e) { e.stopPropagation(); select(null); } });
+  }
+  // pop 은 판 위의 작은 창을 (x, y) 판 좌표에 띄운다.
+  function pop(x, y) {
+    var el = h("div", { class: "pop box" });
+    el.style.left = x + "px"; el.style.top = y + "px";
+    el.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+    world.appendChild(el);
+    return el;
+  }
+  function finishOpen(el) {
+    apply();
+    drawLinks();
+    requestAnimationFrame(function () { ensureVisible(el); });
+  }
+
   function showPanel() {
-    panel.textContent = "";
+    closeAll();
     var sel = state.sel;
-    if (!sel) {
-      panel.appendChild(h("div", null,
-        h("h2", { text: "카드를 눌러 내용을 봅니다" }),
-        h("p", { class: "hint", text: "표 카드는 고른 행을 칠해 보이고, 사내 자료 카드는 정한 줄을 줄 번호와 함께 보입니다. 여기서 고친 것은 이 컴퓨터의 페이지 파일에만 저장되고, 대화 화면의 에이전트가 페이지 바뀐 것을 읽을 때 함께 봅니다." }),
-        h("p", { class: "hint", text: "선을 누르면 선 메모를 쓰거나 연결을 끊을 수 있습니다." })));
-      return;
-    }
+    if (!sel) return;
     if (sel.type === "new") return newMemoPanel();
     if (sel.type === "link") return linkPanel(sel.id);
     var c = state.byId[sel.id];
-    if (!c) return;
-    var k = KIND[c.kind] || [c.kind, "other"];
-    panel.appendChild(h("span", { class: "card-k k " + k[1], text: k[0] }));
-    panel.appendChild(h("h2", { text: title(c) }));
+    var cardEl = c && world.querySelector('[data-id="' + c.card_id + '"]');
+    if (!cardEl) return;
+    cardEl.classList.add("open");
+    cardEl.insertBefore(closeBtn(), cardEl.firstChild);
+    panel = h("div", { class: "detail box" });
+    cardEl.appendChild(panel);
     var body = h("div");
     panel.appendChild(body);
     if (c.kind === "memo") {
@@ -429,6 +537,7 @@
         if (!confirm("「" + title(c) + "」 카드를 지울까요? 이 카드에 이어진 선도 함께 지워집니다.")) return;
         act({ op: "remove", card: c.card_id }, "카드를 지웠습니다.").then(function () { select(null); }).catch(function () {});
       } })));
+    finishOpen(cardEl);
   }
 
   function editor(box, value, label, save, allowEmpty) {
@@ -466,30 +575,38 @@
     var l = state.links.filter(function (x) { return x.link_id === id; })[0];
     if (!l) return;
     var a = state.byId[l.source_card_id], b = state.byId[l.target_card_id];
+    var pa = a ? center(a) : [0, 0], pb = b ? center(b) : pa;
+    var box = pop((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2);
+    panel = box;
+    panel.appendChild(h("button", { type: "button", class: "x", title: "닫기", "aria-label": "닫기", text: "✕", onclick: function () { select(null); } }));
     panel.appendChild(h("h2", { text: "연결" }));
     panel.appendChild(h("ul", null,
       a ? h("li", null, h("a", { text: title(a), onclick: function () { select({ type: "card", id: a.card_id }); } })) : null,
       b ? h("li", null, h("a", { text: title(b), onclick: function () { select({ type: "card", id: b.card_id }); } })) : null));
     panel.appendChild(h("h3", { text: "선 메모" }));
-    var box = h("div");
-    panel.appendChild(box);
+    var memoBox = h("div");
+    panel.appendChild(memoBox);
     var touchesSummary = (a && a.kind === "summary") || (b && b.kind === "summary");
-    editor(box, l.memo, "선 메모", function (t) { return act({ op: "text", target: l.link_id, text: t }, t ? "선 메모를 저장했습니다." : "선 메모를 지웠습니다."); }, true);
+    editor(memoBox, l.memo, "선 메모", function (t) { return act({ op: "text", target: l.link_id, text: t }, t ? "선 메모를 저장했습니다." : "선 메모를 지웠습니다."); }, true);
     if (touchesSummary) panel.appendChild(h("p", { class: "hint", text: "웹 AI 정리 카드에 닿은 선입니다." }));
     panel.appendChild(h("div", { class: "row" }, h("button", { type: "button", class: "danger", text: "연결 끊기", onclick: function () {
       if (!confirm("이 연결을 끊을까요?")) return;
       act({ op: "unlink", link: l.link_id }, "연결을 끊었습니다.").then(function () { select(null); }).catch(function () {});
     } })));
+    finishOpen(box);
   }
 
   function newMemoPanel() {
+    var at = toWorld(board.clientWidth / 2 - 210, board.clientHeight / 3);
+    var box = pop(at[0], at[1]);
+    panel = box;
     panel.appendChild(h("h2", { text: "새 메모" }));
     var ta = h("textarea", { "aria-label": "새 메모 글", placeholder: "생각, 확인할 것, 결론을 적습니다" });
     panel.appendChild(ta);
     panel.appendChild(h("div", { class: "row" },
       h("button", { type: "button", class: "primary", text: "판에 올리기", onclick: function () {
         if (!ta.value.trim()) { notice("메모에 쓸 글을 넣어 주세요.", true); return; }
-        var p = toWorld(board.clientWidth / 2 - CARD_W / 2 * state.view.z, board.clientHeight / 2 - 40);
+        var p = at;
         act({ op: "memo", text: ta.value, x: Math.round(p[0]), y: Math.round(p[1]) }, "메모를 올렸습니다.").then(function (j) {
           state.editing = false;
           select(j.card ? { type: "card", id: j.card } : null);
@@ -497,6 +614,7 @@
       } }),
       h("button", { type: "button", text: "그만두기", onclick: function () { state.editing = false; select(null); } })));
     ta.addEventListener("input", function () { state.editing = !!ta.value.trim(); });
+    finishOpen(box);
     ta.focus();
   }
 
@@ -524,7 +642,7 @@
     var only = Object.keys(pick).length > 0; // 고른 행이 없으면 표 전체를 보입니다
     var meta = [t.basis, t.unit ? "단위 " + t.unit : ""].filter(Boolean).join(" · ");
     if (meta) body.appendChild(h("p", { class: "hint", text: meta }));
-    var wrap = h("div");
+    var wrap = h("div", { class: "tw" });
     var toggle = h("button", { type: "button", text: "표 전체 보기" });
     function render() {
       wrap.textContent = "";
@@ -540,7 +658,11 @@
       if (t.truncated) wrap.appendChild(h("p", { class: "hint", text: "표가 길어 앞부분만 읽었습니다." }));
       toggle.textContent = only ? "표 전체 보기" : "고른 행만 보기";
     }
-    toggle.addEventListener("click", function () { only = !only; render(); });
+    toggle.addEventListener("click", function () {
+      only = !only; render();
+      var open = body.closest(".card.open, .pop");
+      if (open) requestAnimationFrame(function () { ensureVisible(open); }); // 길어진 표가 화면 밖으로 나가지 않게
+    });
     render();
     body.appendChild(wrap);
     body.appendChild(h("div", { class: "row" }, toggle));
@@ -750,6 +872,7 @@
     if (state.preview || state.arranging || !state.cards.length) return;
     if (state.editing && !confirm("고치던 글이 저장되지 않았습니다. 그대로 정리할까요?")) return;
     state.editing = false;
+    select(null); // 펼친 카드의 높이로 재지 않게 접고 시작한다
     var mode = $("arrangeBy").value;
     state.arranging = true;
     lockArrange(true);
@@ -847,7 +970,7 @@
   $("btnIn").addEventListener("click", function () { zoom(1.2); });
   $("btnOut").addEventListener("click", function () { zoom(1 / 1.2); });
   $("btnReload").addEventListener("click", function () {
-    state.content = {}; state.titles = {};
+    state.content = {}; state.titles = {}; state.snips = {};
     load(false).then(function () { notice("페이지를 다시 읽었습니다."); }).catch(function (e) { notice(e.message, true); });
   });
   document.addEventListener("keydown", function (e) {
@@ -858,7 +981,7 @@
 
   // ---- 다른 곳(대화 화면, /view)에서 고친 것을 따라 읽는다 ----
   function poll() {
-    if (document.hidden || state.busy || state.gone || state.inflight || state.preview) return;
+    if (document.hidden || state.busy || state.gone || state.inflight || state.preview || state.editing) return; // 쓰던 글이 있으면 다 쓴 뒤에 다시 읽는다
     var acted = state.acting;
     api("GET", "/api/stamp").then(function (j) {
       if (acted !== state.acting) return; // 확인하는 사이에 이 화면이 고쳤다. 그 결과는 이미 다시 읽었다
@@ -871,7 +994,8 @@
 
   if (!key) {
     $("name").textContent = "이 화면을 열 수 없습니다";
-    panel.appendChild(h("p", { text: "stella 에서 페이지 화면을 다시 열어 주세요(대화 화면의 /view 에서 o, 또는 stella page open)." }));
+    $("empty").textContent = "stella 에서 페이지 화면을 다시 열어 주세요(대화 화면의 /view 에서 o, 또는 stella page open).";
+    $("empty").hidden = false;
     return;
   }
   load(true).catch(function (e) {
