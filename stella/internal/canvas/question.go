@@ -101,7 +101,7 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 	case len(targets) > 0:
 		// 시작 카드들의 왼쪽 칸. 차 있으면 그 열을 아래로, 그다음 한 열 더 왼쪽을 찾는다.
 		// 그래도 없으면 place 가 페이지의 빈자리를 고른다
-		if p, ok := leftOf(d, minX, minY); ok {
+		if p, ok := nearSpot(d, minX, minY, -cellW); ok {
 			e["x"], e["y"] = p.x, p.y
 		}
 	}
@@ -165,8 +165,9 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 	return out, nil
 }
 
-// leftOf 는 (x, y) 에서 시작하는 묶음의 왼쪽에서 다른 카드와 겹치지 않는 칸을 찾는다.
-func leftOf(d *detail, x, y float64) (point, bool) {
+// nearSpot 은 (x, y) 의 옆 열(step 이 음수면 왼쪽, 양수면 오른쪽)에서 다른 카드와 겹치지 않는 칸을 찾는다.
+// 그 열을 아래로 내려가며 찾고, 없으면 한 열 더 바깥을 찾는다.
+func nearSpot(d *detail, x, y, step float64) (point, bool) {
 	taken := func(p point) bool {
 		for _, c := range d.Cards {
 			if math.Abs(num(c, "x")-p.x) < cellW && math.Abs(num(c, "y")-p.y) < cellH {
@@ -177,7 +178,7 @@ func leftOf(d *detail, x, y float64) (point, bool) {
 	}
 	for col := 1; col <= 3; col++ {
 		for row := 0; row < 8; row++ {
-			if p := (point{x - float64(col)*cellW, y + float64(row)*cellH}); !taken(p) {
+			if p := (point{x + float64(col)*step, y + float64(row)*cellH}); !taken(p) {
 				return p, true
 			}
 		}

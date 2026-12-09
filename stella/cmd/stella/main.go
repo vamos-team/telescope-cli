@@ -22,6 +22,7 @@ import (
 
 	"runtime"
 	"stella/internal/agent"
+	"stella/internal/analyst"
 	"stella/internal/api"
 	"stella/internal/auth"
 	"stella/internal/canvas"
@@ -136,6 +137,7 @@ func tools(cfg *config.Config) []tool.Tool {
 	var out []tool.Tool
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, localPages(cfg), current, setCurrent)...)
+	out = append(out, analyst.Tools(c)...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
 	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, Page: func(ctx context.Context) (*report.Page, error) {
 		if cfg.CanvasID == "" {

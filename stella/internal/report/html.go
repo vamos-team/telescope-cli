@@ -37,6 +37,32 @@ type Block struct {
 	Figure *Figure
 	Table  *Table
 	Quote  *Quote
+	// Analyst 는 예측모델의 애널리스트 의견을 참고 상자로 보인다. 근거 번호를 붙이지 않는다
+	Analyst *Analyst
+}
+
+// Analyst 는 애널리스트 의견 참고 상자다.
+type Analyst struct {
+	Sub             string
+	Signals         []AnalystSignal
+	Price           string
+	Agenda, Types   []string
+	AITitle, AIBody string
+	Caption, Note   string
+	Missing         string
+}
+
+// AnalystSignal 은 투자의견이나 목표가 방향 하나다.
+type AnalystSignal struct {
+	Name, Pick string
+	Probs      []AnalystProb
+}
+
+// AnalystProb 은 라벨 하나의 확률 막대다.
+type AnalystProb struct {
+	Name, Pct string
+	Width     float64 // 0~100
+	On        bool    // 고른 라벨
 }
 
 // Para 는 문단 하나이거나 목록 하나다. 글은 이스케이프를 마친 것이다.
@@ -196,6 +222,21 @@ strong { font-weight:700; color:#16202b; }
 ul { margin:0 0 14px; padding-left:22px; } li { margin:2px 0; }
 .note { margin:16px 0; padding:12px 16px; border:1px solid var(--line); background:#fafbfc; font-size:14.5px; color:#3d4852; }
 .note p:last-child, .note ul:last-child { margin-bottom:0; }
+.analyst { margin:20px 0; padding:14px 18px; border:1px dashed #b9c2cc; background:#fbfaf6; }
+.analyst h3 { margin:0 0 2px; font-size:15px; }
+.analyst .ref { display:inline-block; margin-right:8px; padding:1px 7px; border-radius:9px; background:#efe7d2; color:#6b5418; font-size:12px; font-weight:600; }
+.analyst .sig { display:flex; gap:14px; align-items:flex-start; margin:10px 0 4px; }
+.analyst .sk { width:150px; font-size:14px; }
+.analyst .bars { flex:1; }
+.analyst .bar { display:flex; align-items:center; gap:8px; font-size:12.5px; color:#5b6670; margin:2px 0; }
+.analyst .bar .bn { width:34px; }
+.analyst .bar .bt { flex:1; height:8px; background:#eceff2; border-radius:4px; overflow:hidden; }
+.analyst .bar .bt i { display:block; height:100%; background:#a9b4bf; }
+.analyst .bar.on { color:#1f2933; font-weight:600; }
+.analyst .bar.on .bt i { background:#7a6327; }
+.analyst .bar .bp { width:40px; text-align:right; font-variant-numeric:tabular-nums; }
+.analyst .kv { font-size:13.5px; margin:4px 0; color:#3d4852; }
+.analyst details { margin:8px 0; font-size:13.5px; color:#4a5560; }
 figure { margin:22px 0 26px; padding:18px 20px 14px; border:1px solid var(--line); border-radius:6px; break-inside:avoid; }
 figure h3 { margin:0; font-size:15.5px; }
 .sub { color:var(--sub); font-size:12.5px; margin:2px 0 8px; }
@@ -290,6 +331,18 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 {{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
 {{if .Note}}<div class="src">{{.Note}}</div>{{end}}
 </figure>
+{{end}}{{else if .Analyst}}{{with .Analyst}}
+<aside class="analyst">
+<h3><span class="ref">참고</span>모델 기반 애널리스트 의견</h3>
+<div class="sub">{{.Sub}}</div>
+{{range .Signals}}<div class="sig"><div class="sk">{{.Name}} <b>{{.Pick}}</b></div><div class="bars">{{range .Probs}}<div class="bar{{if .On}} on{{end}}"><span class="bn">{{.Name}}</span><span class="bt"><i style="width:{{printf "%.1f" .Width}}%"></i></span><span class="bp">{{.Pct}}</span></div>{{end}}</div></div>{{end}}
+{{if .Price}}<div class="kv">현재 주가 {{.Price}}</div>{{end}}
+{{if .Agenda}}<div class="kv">쟁점 {{range $i, $a := .Agenda}}{{if $i}} · {{end}}{{$a}}{{end}}</div>{{end}}
+{{if .Types}}<div class="kv">주로 본 근거 {{range $i, $a := .Types}}{{if $i}} · {{end}}{{$a}}{{end}}</div>{{end}}
+{{if or .AITitle .AIBody}}<details><summary>웹 AI가 풀어 쓴 글 (근거로 쓰지 않습니다)</summary>{{if .AITitle}}<p><b>{{.AITitle}}</b></p>{{end}}{{if .AIBody}}<p>{{.AIBody}}</p>{{end}}</details>{{end}}
+{{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
+<div class="src">{{.Note}}{{if .Missing}} 입력에 없던 것: {{.Missing}}.{{end}}</div>
+</aside>
 {{end}}{{else if .Note}}<div class="note">{{template "paras" .Paras}}</div>
 {{else}}{{template "paras" .Paras}}{{end}}
 {{end}}

@@ -213,6 +213,8 @@ func (s *svc) applyOwn(id string, events []event) {
 			snap.Cards[cid] = snapCard{Kind: "dash", X: x, Y: y, Label: str(e, "panel"), Props: ownProps}
 		case "add_memo":
 			snap.Cards[cid] = snapCard{Kind: "memo", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
+		case "add_analyst_view":
+			snap.Cards[cid] = snapCard{Kind: "analyst_view", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
 		case "add_file":
 			snap.Cards[cid] = snapCard{Kind: "file", X: x, Y: y, Label: str(e, "path"), Props: ownProps}
 		case "create_compare":
@@ -287,7 +289,7 @@ const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
 	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드",
-	"summary": "웹 AI 정리 카드", "analyst_view": "웹 애널리스트 의견 카드"}
+	"summary": "웹 AI 정리 카드", "analyst_view": "애널리스트 의견 카드(모델 기반 참고 의견)"}
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]

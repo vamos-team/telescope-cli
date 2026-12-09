@@ -42,6 +42,13 @@ type fake struct {
 	ignore     bool // 이벤트를 반영하지 않은 것처럼 답한다(대상이 이미 없음)
 	noActs     bool // 활동 기록 요청을 실패시킨다
 	created    map[string]any
+	// 애널리스트 의견
+	analystStarts []map[string]any // 받은 시작 요청
+	jobStatus     []string         // 작업 조회마다 앞에서부터 하나씩 돌려준다(마지막 값은 계속)
+	analystResult map[string]any   // 실행 21 의 result
+	analystFail   string           // 시작 요청을 이 코드로 거절
+	analystCanvas int              // 실행 21 이 만들어진 페이지(0 이면 7)
+	jobFail       string           // 작업 조회를 이 코드로 거절
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +57,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer tok" {
 		f.t.Errorf("인증 헤더가 없습니다: %s", r.URL.Path)
 	}
-	if !strings.HasPrefix(r.URL.Path, "/api/v1/canvases") && !strings.HasPrefix(r.URL.Path, "/api/v1/documents/") {
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/canvases") && !strings.HasPrefix(r.URL.Path, "/api/v1/documents/") &&
+		!strings.HasPrefix(r.URL.Path, "/api/v1/analyst-views") && !strings.HasPrefix(r.URL.Path, "/api/v1/jobs/") {
 		f.t.Errorf("공개 페이지 API 밖의 경로를 불렀습니다: %s", r.URL.Path)
 	}
 	write := func(status int, data any, code string) {
@@ -119,6 +127,38 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.lastSeq++
 		write(200, map[string]any{"lastSeq": f.lastSeq, "firstChangedLayer": "L2_workspace", "textVersions": map[string]any{}}, "")
+	case r.Method == "POST" && r.URL.Path == "/api/v1/analyst-views":
+		var body map[string]any
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		f.analystStarts = append(f.analystStarts, body)
+		if f.analystFail != "" {
+			write(400, nil, f.analystFail)
+			return
+		}
+		write(202, map[string]any{"jobId": 31, "analystViewId": 21}, "")
+	case r.Method == "GET" && r.URL.Path == "/api/v1/jobs/31" && f.jobFail != "":
+		write(500, nil, f.jobFail)
+	case r.Method == "GET" && r.URL.Path == "/api/v1/jobs/31":
+		st := "RUNNING"
+		if len(f.jobStatus) > 0 {
+			st = f.jobStatus[0]
+			if len(f.jobStatus) > 1 {
+				f.jobStatus = f.jobStatus[1:]
+			}
+		}
+		msg := any(nil)
+		if st == "FAILED" {
+			msg = "모델 서버가 응답하지 않습니다"
+		}
+		write(200, map[string]any{"id": 31, "jobType": "ANALYST_VIEW", "status": st, "errorMessage": msg}, "")
+	case r.Method == "GET" && r.URL.Path == "/api/v1/analyst-views/21":
+		cv := 7
+		if f.analystCanvas != 0 {
+			cv = f.analystCanvas
+		}
+		write(200, map[string]any{"id": 21, "canvasId": cv, "jobId": 31, "status": "SUCCEEDED", "asOfDate": "2026-03-31", "company": "SKT",
+			"createdSource": "stela", "result": f.analystResult}, "")
 	case r.Method == "GET" && r.URL.Path == "/api/v1/documents/news:89e27b93c07f603a": // 적재된 기사
 		write(200, map[string]any{"id": "news:89e27b93c07f603a", "kind": "news", "title": "기사"}, "")
 	default:
@@ -201,7 +241,7 @@ func TestToolShapes(t *testing.T) {
 	e := setup(t)
 	want := []string{"list_canvases", "create_canvas", "open_canvas", "add_table_card", "add_document_card", "add_dashboard_card",
 		"add_memo", "add_question_memo", "add_internal_file_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo", "mark_card",
-		"send_canvas_events", "canvas_changes", "find_people", "list_canvas_members", "share_canvas"}
+		"send_canvas_events", "canvas_changes", "get_analyst_view", "start_analyst_view", "find_people", "list_canvas_members", "share_canvas"}
 	if len(e.tools) != len(want) {
 		t.Fatalf("도구 수 %d, 기대 %d", len(e.tools), len(want))
 	}

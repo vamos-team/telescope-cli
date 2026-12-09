@@ -30,7 +30,7 @@ func newUUID() (string, error) {
 type event = map[string]any
 
 // 카드를 새로 만드는 이벤트. 좌표(x, y)를 함께 보낸다.
-var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true, "add_file": true}
+var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true, "add_file": true, "add_analyst_view": true}
 
 type eventsResponse struct {
 	LastSeq           int64   `json:"lastSeq"`
@@ -132,7 +132,8 @@ func (r *eventsResponse) nothing(events []event) bool {
 		return false
 	}
 	for _, e := range events {
-		if t, _ := e["type"].(string); t == "move_card" {
+		// 서버가 바뀐 층을 알려 주지 않는 이벤트(자리 옮기기, 애널리스트 의견 카드)는 반영된 것으로 본다
+		if t, _ := e["type"].(string); t == "move_card" || t == "add_analyst_view" {
 			return false
 		}
 	}
@@ -625,9 +626,13 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 		if t == "set_marks" {
 			return nil, errors.New("강조는 mark_card 로 남겨 주세요")
 		}
-		if t == "add_summary" || t == "update_summary" || t == "add_analyst_view" || t == "update_analyst_view" {
-			// 웹 AI 카드(AI 정리, 애널리스트 의견)는 telescope 웹 화면이 만든다. 이 도구가 그 자리를 쓰지 않는다.
-			return nil, errors.New("웹 AI 카드(AI 정리, 애널리스트 의견)는 telescope 웹 화면에서만 만듭니다. 정리한 내용은 메모로 올려 주세요")
+		if t == "add_summary" || t == "update_summary" {
+			// AI 정리 카드는 telescope 웹 화면이 만든다. 이 도구가 그 자리를 쓰지 않는다.
+			return nil, errors.New("AI 정리 카드는 telescope 웹 화면에서만 만듭니다. 정리한 내용은 메모로 올려 주세요")
+		}
+		if t == "add_analyst_view" || t == "update_analyst_view" {
+			// 애널리스트 의견 카드는 서버에서 만든 실행 결과를 가리켜야 하므로 start_analyst_view 로만 올린다.
+			return nil, errors.New("애널리스트 의견 카드는 직접 올리지 않습니다. 사용자가 만들어 달라고 하면 start_analyst_view 로 서버에서 만들어 올려 주세요")
 		}
 		// 만든 사람은 telescope 서버처럼 정해 둔 값만 쓴다(내 컴퓨터 페이지는 질문 메모만 사용자 이름을 적는다)
 		delete(e, "createdBy")
@@ -706,7 +711,7 @@ func (s *svc) addFile(ctx context.Context, raw json.RawMessage) (any, error) {
 // webAINote 는 웹 AI 카드에 붙여 에이전트에게 알리는 말이다. telescope 웹 화면의 AI 가 만든 글이라 근거로 쓰지 않는다.
 var webAINote = map[string]string{
 	"summary":      "telescope 웹 화면의 stella 가 만든 AI 정리 카드입니다. 근거로 인용하지 말고, 이어진 근거 카드를 직접 읽어 확인하세요.",
-	"analyst_view": "telescope 웹 화면의 애널리스트 Agent(예측 모델과 AI)가 만든 투자의견 카드입니다. 글은 의견의 제목뿐입니다. 근거로 인용하지 말고, 이어진 카드를 직접 읽어 확인하세요.",
+	"analyst_view": "telescope 의 애널리스트 Agent(예측모델 Jupeter 와 웹 AI)가 만든 투자의견 카드입니다. 글은 의견의 제목뿐이고, 투자의견과 목표가 방향의 확률은 get_analyst_view 로 읽습니다. 참고 의견일 뿐이니 근거로 인용하지 말고, 이어진 카드를 직접 읽어 확인하세요.",
 }
 
 // IsWebAI 는 telescope 웹 화면의 AI 가 만든 카드 종류인지 본다.

@@ -86,6 +86,10 @@ func Activity(tool string, in map[string]any) string {
 		return "페이지에 차트를 올립니다"
 	case "add_memo":
 		return "페이지에 메모를 남깁니다"
+	case "get_analyst_view", "get_analyst_insight":
+		return "예측모델의 애널리스트 의견을 읽습니다"
+	case "start_analyst_view":
+		return "telescope 에서 애널리스트 의견을 만듭니다(1~2분)"
 	case "add_question_memo":
 		return "질문의 주제를 메모로 남기고 시작 카드와 잇습니다"
 	case "create_compare_card":

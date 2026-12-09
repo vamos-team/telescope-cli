@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"stella/internal/analyst"
 	"stella/internal/api"
 	"stella/internal/tool"
 )
@@ -72,13 +73,14 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 		Name: "write_report",
 		Description: "보고서를 파일 하나로 만들어 사용자의 브라우저에 띄웁니다. 사용자가 \"보고서로 만들어 줘\", \"문서로 뽑아 줘\"라고 했을 때만 씁니다. 페이지에는 아무것도 올리지 않습니다. " +
 			"글은 직접 적고, 그림과 표와 원문 인용은 종류와 번호만 고릅니다. 그 안의 숫자와 글은 이 도구가 telescope에서 받아 채우므로 직접 적지 않습니다. " +
-			"sections 의 blocks 에 본문을 차례로 넣습니다. 블록의 type 은 다섯입니다. " +
+			"sections 의 blocks 에 본문을 차례로 넣습니다. 블록의 type 은 여섯입니다. " +
 			"text: 문단입니다. 빈 줄로 문단을 나누고 \"- \"로 시작하는 줄은 목록이 됩니다. 표나 # 같은 기호는 쓰지 않습니다. 주장을 받치는 수치(금액, 비율, 증감을 단위와 함께)와 문단의 주장이 되는 문구는 **낱말** 로 감싸면 굵게 나옵니다. 연도나 쪽 번호 같은 숫자는 굵게 하지 않고, 문장 전체를 굵게 하지 않습니다. 가장 중요한 결론 구절은 ==구절== 로 감싸면 칠해집니다(문단에 하나 정도만). " +
 			"note: 확인하지 못한 것이나 주의할 점을 상자로 보입니다. " +
 			"chart: 재무 그림입니다. kind 는 " + strings.Join(names, ", ") + " 가운데 하나입니다. company 는 SKT, KT, LGU+ 만 되고(peer_opm 은 비웁니다), period 는 y(연간, 최근 5년) 또는 q(분기, 최근 8분기)입니다. 분기 그림은 perf_combo, margin_lines, growth_rev_op 만 됩니다. " +
 			"table: 표입니다. tableId 에 get_filing_table 이나 get_document_table 로 읽어 본 표 번호를 넣습니다. 긴 표는 rows 에 보일 행의 순서 번호(0부터)를, 넓은 표는 cols 에 보일 값 열의 순서 번호(0부터)를 넣어 줄입니다. " +
 			"주장의 근거가 되는 계정은 marks 에 {row, col} 로 넣으면 그 행과 칸이 칠해집니다(col 을 비우면 행만). row 와 col 은 원래 표의 순서 번호입니다. 공시 표의 금액은 억원으로 바꿔 보이며 unit 으로 bil(십억원), tril(조원), raw(원문 단위 그대로)를 고를 수 있습니다. " +
 			"quote: 문서 원문의 대목입니다. documentId 와 unitId 에 get_document_unit 이나 search_documents 로 읽어 본 값을 넣고, highlights 에 근거가 되는 구절을 원문 글자 그대로 넣으면 그 주변 글과 함께 구절이 칠해집니다. 원문에 없는 구절이면 보고서를 만들지 않습니다. " +
+			"analyst: telescope 예측모델(Jupeter)의 애널리스트 의견을 \"참고\" 상자로 넣습니다. analystViewId 에 get_analyst_view 의 run_id 를 넣거나, company 와 year 로 연간 의견을 고릅니다. 투자의견과 목표가 방향의 확률, 쟁점, 웹 AI 가 풀어 쓴 글, 모델의 한계가 함께 들어갑니다. 근거 번호가 붙지 않고 [[이름]] 으로 가리킬 수 없으며, 글에서는 참고 의견이라고만 적습니다. " +
 			"chart, table, quote 는 차례대로 \"근거 1, 근거 2\" 번호가 붙습니다. 블록에 id 로 짧은 이름을 붙이고 글에서 [[이름]] 이라고 적으면 그 근거로 가는 고리가 됩니다. 숫자나 사실을 적은 문장에는 그 근거의 고리를 붙입니다. " +
 			"그림, 표, 인용에는 caption 으로 읽는 법이나 눈여겨볼 점을 한두 문장 붙입니다. 그림 목록에 없는 내용(가입자 추이 등)은 표로 넣습니다. " +
 			"작업 중인 페이지가 있으면 그 페이지의 카드와 메모가 보고서 끝에 \"참고한 페이지\"로 붙고, 보고서에 실은 카드에 표시가 붙습니다. 페이지의 표와 문서를 근거로 삼았으면 같은 번호로 table, quote 를 넣습니다. " +
@@ -94,7 +96,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 					"title": tool.Prop("string", "장 제목입니다."),
 					"blocks": map[string]any{"type": "array", "description": "장의 본문입니다. 글, 그림, 표, 인용을 차례로 넣습니다.",
 						"items": map[string]any{"type": "object", "required": []string{"type"}, "properties": map[string]any{
-							"type":    map[string]any{"type": "string", "enum": []string{"text", "note", "chart", "table", "quote"}, "description": "블록의 종류입니다."},
+							"type":    map[string]any{"type": "string", "enum": []string{"text", "note", "chart", "table", "quote", "analyst"}, "description": "블록의 종류입니다."},
 							"id":      tool.Prop("string", "chart, table, quote 에 붙이는 짧은 이름입니다. 글에서 [[이름]] 으로 가리킵니다."),
 							"text":    tool.Prop("string", "text, note 의 글입니다."),
 							"kind":    tool.Prop("string", "chart 의 그림 종류입니다."),
@@ -111,10 +113,12 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 									"row": tool.Prop("integer", "행의 순서 번호입니다(0부터)."),
 									"col": tool.Prop("integer", "값 열의 순서 번호입니다(0부터). 비우면 행 전체만 칠합니다."),
 								}}},
-							"documentId": tool.Prop("integer", "quote 의 문서 번호입니다."),
-							"unitId":     tool.Prop("string", "quote 의 단위 번호입니다(예: p11, s20)."),
-							"highlights": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "quote 에서 칠할 구절입니다. 원문 글자 그대로 넣습니다."},
-							"caption":    tool.Prop("string", "chart, table, quote 아래에 붙는 설명입니다."),
+							"documentId":    tool.Prop("integer", "quote 의 문서 번호입니다."),
+							"unitId":        tool.Prop("string", "quote 의 단위 번호입니다(예: p11, s20)."),
+							"highlights":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "quote 에서 칠할 구절입니다. 원문 글자 그대로 넣습니다."},
+							"caption":       tool.Prop("string", "chart, table, quote, analyst 아래에 붙는 설명입니다."),
+							"analystViewId": tool.Prop("integer", "analyst 에서 읽을 애널리스트 의견 실행 번호입니다(get_analyst_view 의 run_id). 비우면 company 와 year 로 연간 의견을 읽습니다."),
+							"year":          tool.Prop("integer", "analyst 에서 연간 의견을 읽을 연도입니다(get_analyst_insight 와 같음)."),
 						}}},
 				}},
 			},
@@ -149,6 +153,8 @@ type blockIn struct {
 	UnitID     string   `json:"unitId"`
 	Highlights []string `json:"highlights"`
 	Caption    string   `json:"caption"`
+	AnalystID  int64    `json:"analystViewId"`
+	Year       int      `json:"year"`
 }
 
 func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
@@ -275,8 +281,19 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 				usedDocs[b.DocumentID.String()] = q.Title
 				name(b, at)
 				sec.Blocks = append(sec.Blocks, Block{Quote: q})
+			case "analyst":
+				a, err := w.analyst(ctx, b)
+				if err != nil {
+					problems = append(problems, at+"(애널리스트 의견): "+err.Error())
+					continue
+				}
+				if strings.TrimSpace(b.ID) != "" {
+					problems = append(problems, at+": analyst 는 근거가 아니라 id 를 붙여 [[이름]] 으로 가리킬 수 없습니다. id 를 빼 주세요")
+					continue
+				}
+				sec.Blocks = append(sec.Blocks, Block{Analyst: a})
 			default:
-				problems = append(problems, at+": type 은 text, note, chart, table, quote 가운데 하나여야 합니다")
+				problems = append(problems, at+": type 은 text, note, chart, table, quote, analyst 가운데 하나여야 합니다")
 			}
 		}
 		doc.Sections = append(doc.Sections, sec)
@@ -965,3 +982,74 @@ func (d *docNo) UnmarshalJSON(b []byte) error {
 }
 
 func (d docNo) String() string { return string(d) }
+
+// analyst 는 애널리스트 의견 참고 상자를 만든다. 숫자는 telescope 결과 그대로다.
+func (w *writer) analyst(ctx context.Context, b blockIn) (*Analyst, error) {
+	var v *analyst.View
+	var err error
+	switch {
+	case b.AnalystID > 0:
+		v, err = analyst.Get(ctx, w.c, b.AnalystID)
+	case b.Year > 0:
+		company := analyst.Company(b.Company)
+		if company == "" {
+			return nil, errors.New("company 는 SKT, KT, LGU+ 가운데 하나여야 합니다")
+		}
+		v, err = analyst.Insight(ctx, w.c, company, b.Year)
+	default:
+		return nil, errors.New("analystViewId 를 넣거나 company 와 year 를 넣어 주세요")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !v.Ready() {
+		if v.Error != "" {
+			return nil, errors.New("아직 결과가 없습니다(" + v.Status + "): " + v.Error)
+		}
+		return nil, errors.New("아직 결과가 없습니다(" + v.Status + ")")
+	}
+	a := &Analyst{Caption: strings.TrimSpace(b.Caption), Note: v.Disclaimer() + " " + analyst.Note, AITitle: v.Title, AIBody: v.Body,
+		Missing: strings.Join(v.Missing, ", ")}
+	sub := []string{v.Company}
+	if v.Annual {
+		sub = append(sub, fmt.Sprintf("%d년 연간", v.Year))
+	}
+	if v.AsOf != "" {
+		sub = append(sub, "기준 시점 "+v.AsOf)
+	}
+	model := v.Model
+	if model == "" {
+		model = "Jupeter"
+	}
+	a.Sub = strings.Join(append(sub, "telescope 예측모델 "+model), " · ")
+	for _, x := range []struct {
+		name string
+		s    *analyst.Signal
+	}{{"투자의견", v.Opinion}, {"목표가 방향", v.Direction}} {
+		if x.s == nil {
+			continue
+		}
+		sg := AnalystSignal{Name: x.name, Pick: x.s.Name}
+		for _, p := range x.s.Probs {
+			ap := AnalystProb{Name: p.Name, Pct: "-", On: p.Label == x.s.Label}
+			if p.P >= 0 {
+				ap.Pct, ap.Width = fmt.Sprintf("%.0f%%", p.P*100), p.P*100
+			}
+			sg.Probs = append(sg.Probs, ap)
+		}
+		a.Signals = append(a.Signals, sg)
+	}
+	if p := v.Price; p != nil {
+		a.Price = commas(p.Value, 0) + p.Unit
+		if p.Date != "" {
+			a.Price += " (" + p.Date + " 종가)"
+		}
+	}
+	for _, k := range v.Agenda {
+		a.Agenda = append(a.Agenda, k.Word)
+	}
+	for _, t := range v.EvidenceTypes {
+		a.Types = append(a.Types, t.Name)
+	}
+	return a, nil
+}

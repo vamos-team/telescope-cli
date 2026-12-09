@@ -23,7 +23,7 @@ type CanvasInfo struct {
 var kinds = []struct{ key, name, color string }{
 	{"memo", "메모", "\033[38;5;183m"}, {"table", "표", "\033[38;5;116m"}, {"doc", "문서", "\033[38;5;216m"},
 	{"compare", "비교", ""}, {"chart", "시각화", ""}, {"dash", "지표", ""}, {"file", "사내 자료", "\033[38;5;151m"},
-	{"summary", "웹 AI 정리", ""}, {"analyst_view", "웹 애널리스트 의견", ""},
+	{"summary", "웹 AI 정리", ""}, {"analyst_view", "애널리스트 의견(모델)", ""},
 }
 
 // 별은 옅은 노랑이다.

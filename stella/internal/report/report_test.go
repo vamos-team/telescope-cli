@@ -93,6 +93,18 @@ func server(t *testing.T) (*api.Client, *[]map[string]any) {
 		case r.URL.Path == "/api/v1/documents/7/units/p11":
 			pg := 11
 			send(map[string]any{"unitId": "p11", "page": pg, "text": "[VLM 판독, 확인 필요] 사이버 침해 사고 재무 영향\n[원문 표 ir:x#vp11-1] 표 자리\n[VLM 판독, 확인 필요] 연결 매출 17.8조 → 17.0조 <하향>\n" + strings.Repeat("가", 900) + "\n고객 감사 패키지 5,000억 원"})
+		case r.URL.Path == "/api/v1/analyst-views/21":
+			send(map[string]any{"id": 21, "status": "SUCCEEDED", "asOfDate": "2026-03-31", "company": "SKT", "result": map[string]any{
+				"company":         "SKT",
+				"opinion":         map[string]any{"label": "BUY", "probs": map[string]any{"BUY": 0.82, "HOLD": 0.17, "SELL": 0.01}},
+				"targetDirection": map[string]any{"label": "KEEP", "probs": map[string]any{"UP": 0.21, "KEEP": 0.74, "DOWN": 0.05}},
+				"currentPrice":    map[string]any{"value": 52300, "unit": "원", "date": "2026-03-31"},
+				"agenda":          []any{map[string]any{"keyword": "감가상각비"}},
+				"summary":         map[string]any{"title": "B2B 성장 <주목>", "body": "비용이 관건입니다 [doc:41]."},
+				"meta":            map[string]any{"missingInputs": []any{"직전 리포트"}, "model": map[string]any{"name": "skala3-telescope/Jupeter-v1.1"}},
+			}})
+		case r.URL.Path == "/api/v1/analyst-insights":
+			send(map[string]any{"company": r.URL.Query().Get("company"), "year": 2025, "status": "NONE", "asOfDate": "2025-12-31"})
 		case r.URL.Path == "/api/v1/documents/7":
 			send(map[string]any{"id": 7, "company": "가나통신", "title": "2025년 2분기 실적발표"})
 		case r.URL.EscapedPath() == "/api/v1/filings/document-tables/ir:x%23t9":
@@ -282,6 +294,45 @@ func TestReportFromLocalPage(t *testing.T) {
 		`<span class="kind">사내 자료</span>재무/계획.xlsx (2~4줄)`, "마케팅비 7,830억"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("보고서에 %q 가 없음", want)
+		}
+	}
+}
+
+func TestReportAnalystBox(t *testing.T) {
+	c, _ := server(t)
+	dir := t.TempDir()
+	o := Options{Dir: dir, Open: func(string) error { return nil }}
+	out, err := run(t, o, c, map[string]any{"title": "의견", "sections": []map[string]any{{"title": "참고", "blocks": []map[string]any{
+		{"type": "text", "text": "모델 기반 참고 의견입니다."},
+		{"type": "analyst", "analystViewId": 21, "caption": "참고로만 봅니다."},
+		{"type": "table", "tableId": "tbl-1"},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(out["path"].(string))
+	html := string(b)
+	for _, want := range []string{"모델 기반 애널리스트 의견", "투자의견 <b>매수</b>", "82%", "목표가 방향 <b>유지</b>", "52,300원 (2026-03-31 종가)",
+		"감가상각비", "웹 AI가 풀어 쓴 글", "B2B 성장 &lt;주목&gt;", "실제 애널리스트 리포트가 아닙니다", "고른 자료 기준 모델 추정이며 투자 권유가 아닙니다", "입력에 없던 것: 직전 리포트", "Jupeter-v1.1", "근거 1"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("보고서에 %q 가 없습니다", want)
+		}
+	}
+	if strings.Contains(html, "[doc:41]") || strings.Contains(html, "근거 2") {
+		t.Error("애널리스트 상자에 근거 표시나 근거 번호가 붙었습니다")
+	}
+
+	for _, tc := range []struct {
+		block map[string]any
+		want  string
+	}{
+		{map[string]any{"type": "analyst", "company": "KT", "year": 2025}, "아직 결과가 없습니다(NONE)"},
+		{map[string]any{"type": "analyst", "analystViewId": 21, "id": "의견"}, "id 를 빼 주세요"},
+		{map[string]any{"type": "analyst"}, "analystViewId"},
+	} {
+		_, err := run(t, o, c, map[string]any{"title": "x", "sections": []map[string]any{{"title": "x", "blocks": []map[string]any{tc.block}}}})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v", tc.block, err)
 		}
 	}
 }

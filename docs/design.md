@@ -29,8 +29,8 @@
 
 | 묶음 | 도구 |
 |---|---|
-| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `search_live_news`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard` |
-| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `add_question_memo`, `add_internal_file_card`(내 컴퓨터 페이지만), `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `mark_card`(내 컴퓨터 페이지만), `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas` |
+| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `search_live_news`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard`, `get_analyst_insight` |
+| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `add_question_memo`, `add_internal_file_card`(내 컴퓨터 페이지만), `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `mark_card`(내 컴퓨터 페이지만), `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas`, `get_analyst_view`, `start_analyst_view` |
 | 보고서 | `write_report` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
@@ -46,7 +46,7 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 - 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
 - 내 컴퓨터 페이지의 브라우저 화면 말고는 자체 웹 화면을 두지 않습니다. 내 컴퓨터 페이지는 사내 자료를 담기 위한 것만 두고, telescope 페이지와 맞추거나 함께 쓰는 기능은 만들지 않습니다. 보고서 파일은 내보낸 결과물일 뿐이고, stella가 다시 읽어 작업하지 않습니다
 - telescope의 DB나 내부 경로에 직접 붙기
-- telescope 웹 화면의 AI(AI 정리 `/api/v1/summaries`, 카드 구성 `/api/v1/card-plans`, 검토 `/api/v1/analyses`, 애널리스트 Agent `/api/v1/analyst-views`, 연간 인사이트 `/api/v1/analyst-insights`) 경로 부르기. 웹 AI가 만든 카드(AI 정리 `summary`, 애널리스트 의견 `analyst_view`)는 페이지에 적힌 글만 "웹 AI"로 보이고, 근거와 보고서 메모로 쓰지 않으며, stella가 만들거나 고치지 않습니다. 그 카드의 근거 선을 바꾸면 웹 화면에 "근거 바뀜"이 보일 수 있다고 알립니다. 서버는 이 도구를 보낸 곳 `stela`로 웹(`web`)과 가릅니다
+- telescope 웹 화면의 AI(AI 정리 `/api/v1/summaries`, 카드 구성 `/api/v1/card-plans`, 검토 `/api/v1/analyses`) 경로 부르기. AI 정리 카드(`summary`)는 페이지에 적힌 글만 "웹 AI"로 보이고, 근거와 보고서 메모로 쓰지 않으며, stella가 만들거나 고치지 않습니다. 애널리스트 의견(`/api/v1/analyst-views`, `/api/v1/analyst-insights`)은 예측모델(Jupeter)의 신호라 예외로 읽고, 사용자가 부탁하면 만들어 카드(`analyst_view`)로 올리며, "모델 기반 참고 의견"으로만 말하고 보고서에는 근거 번호 없는 참고 상자로 넣습니다. 그 신호를 웹 AI가 풀어 쓴 글은 근거로 쓰지 않습니다. 웹 AI 카드의 근거 선을 바꾸면 웹 화면에 "근거 바뀜"이 보일 수 있다고 알립니다. 서버는 이 도구를 보낸 곳 `stela`로 웹(`web`)과 가릅니다
 
 ## telescope에 기대는 것
 

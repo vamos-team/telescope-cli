@@ -371,7 +371,7 @@ func (m *model) get(key, tool string, args map[string]any) {
 
 // ---- 이름 ----
 
-var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료", "summary": "웹 AI 정리", "analyst_view": "웹 애널리스트 의견"}
+var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료", "summary": "웹 AI 정리", "analyst_view": "애널리스트 의견(모델)"}
 
 func year(s string) string {
 	if len(s) >= 4 {
