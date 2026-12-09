@@ -117,7 +117,7 @@ func (s *Session) home(st style, h Home, w int) string {
 	if c := h.Canvas; c != nil {
 		title := c.ID + "  " + c.Name
 		if localID(c.ID) {
-			title = "내 컴퓨터  " + c.Name
+			title = c.Name + " (내 컴퓨터)"
 		}
 		name := st.bold + fitWidth(title, inner) + st.reset
 		var parts []string

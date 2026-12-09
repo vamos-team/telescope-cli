@@ -172,7 +172,7 @@ func (s *Session) footer(st style, w int) string {
 		name = id + "번 페이지" // 이름을 아직 받지 못했을 때만 번호를 보인다
 	}
 	if localID(id) {
-		name = "내 컴퓨터 · " + name
+		name += " (내 컴퓨터)"
 	}
 	left := "✦ " + fitWidth(name, max(8, w-6-width(hint)))
 	gap := max(2, w-3-width(left)-width(hint))
@@ -521,7 +521,7 @@ func localID(id string) bool {
 // pageLabel 은 페이지를 한 줄로 이른다. telescope 페이지는 번호와 이름, 내 컴퓨터 페이지는 있는 곳과 이름이다.
 func pageLabel(id, name string) string {
 	if localID(id) {
-		return "내 컴퓨터 · " + name
+		return name + " (내 컴퓨터)"
 	}
 	return id + "번 " + name
 }

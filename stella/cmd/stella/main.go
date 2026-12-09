@@ -587,11 +587,11 @@ func runStatusline() {
 	canvas := "페이지 없음"
 	if cfg.CanvasID != "" {
 		canvas = cfg.CanvasID + "번"
-		if isLocalID(cfg.CanvasID) {
-			canvas = "내 컴퓨터 ·"
-		}
 		if cfg.CanvasName != "" {
 			canvas += " " + cfg.CanvasName
+		}
+		if isLocalID(cfg.CanvasID) {
+			canvas = cfg.CanvasName + " " + localMark
 		}
 	}
 	who := cfg.UserName
@@ -689,8 +689,7 @@ func runPage(args []string) error {
 			if fmt.Sprint(m["canvas_id"]) == cfg.CanvasID {
 				mark = "*"
 			}
-			// "내 컴퓨터"와 "telescope"는 화면에서 같은 너비(9칸)라 따로 맞추지 않는다.
-			fmt.Printf("%s %9v  %v  %v  (%v카드 %v장, %v)\n", mark, m["canvas_id"], m["where"], m["name"], quarterOf(m), m["card_count"], roleName(fmt.Sprint(m["my_role"])))
+			fmt.Printf("%s %9v  %v  (%v카드 %v장, %v)\n", mark, m["canvas_id"], markName(m), quarterOf(m), m["card_count"], roleName(fmt.Sprint(m["my_role"])))
 		}
 		if cfg.CanvasID == "" {
 			fmt.Println("\n작업할 페이지를 정하려면: stella page <이름이나 번호>")
@@ -934,8 +933,8 @@ func runChat(o chatOpts) error {
 			}
 			var out []chat.Page
 			for _, m := range list {
-				out = append(out, chat.Page{ID: fmt.Sprint(m["canvas_id"]), Name: fmt.Sprint(m["name"]),
-					Info: fmt.Sprintf("%v · %v카드 %v장 · %v", m["where"], quarterOf(m), m["card_count"], roleName(fmt.Sprint(m["my_role"])))})
+				out = append(out, chat.Page{ID: fmt.Sprint(m["canvas_id"]), Name: markName(m),
+					Info: fmt.Sprintf("%v카드 %v장 · %v", quarterOf(m), m["card_count"], roleName(fmt.Sprint(m["my_role"])))})
 			}
 			return out, c.CanvasID, nil
 		},
@@ -1339,4 +1338,16 @@ func quarterOf(m map[string]any) string {
 		return q + ", "
 	}
 	return ""
+}
+
+// localMark 는 내 컴퓨터 페이지의 이름 뒤에 붙여 telescope 페이지와 갈라 보이게 한다.
+const localMark = "(내 컴퓨터)"
+
+// markName 은 페이지 목록의 이름이다. 내 컴퓨터 페이지에는 이름 뒤에 (내 컴퓨터)를 붙인다.
+func markName(m map[string]any) string {
+	name := fmt.Sprint(m["name"])
+	if isLocalID(fmt.Sprint(m["canvas_id"])) {
+		return name + " " + localMark
+	}
+	return name
 }

@@ -180,7 +180,7 @@ func (m *model) apply(data map[string]any, keep string) {
 		m.name = str(cv, "canvas_id") + "번 " + str(cv, "name")
 		if str(cv, "where") == "내 컴퓨터" {
 			m.local = true
-			m.name = "내 컴퓨터 · " + str(cv, "name")
+			m.name = str(cv, "name") + " (내 컴퓨터)"
 		}
 	}
 	m.cards, m.order, m.links = map[string]*card{}, nil, nil
