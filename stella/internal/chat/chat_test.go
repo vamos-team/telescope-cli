@@ -216,7 +216,7 @@ func TestCitesBecomeNumbers(t *testing.T) {
 	md := "영업이익은 ==1조 732억 원==입니다 [20260101000001:D320000#r12c0]. 전년은 1조 8,234억 원입니다 [20260101000001:D320000#r12c1][doc:20#p11].\n" +
 		"| 계정 | 값 |\n|---|---|\n| 영업이익 [20260101000001:D320000#r12c0] | 10,732 |\n다시 [doc:20#p11], 문서 전체 [doc:7]. 그냥 [참고] 는 그대로."
 	text, cites := number(md)
-	want := []Cite{{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 1}, {Doc: 20, Unit: "p11"}, {Doc: 7}}
+	want := []Cite{{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 1}, {Doc: "20", Unit: "p11"}, {Doc: "7"}}
 	if len(cites) != len(want) {
 		t.Fatalf("근거 = %+v", cites)
 	}
@@ -350,5 +350,12 @@ func TestSubdirsSkipsHiddenAndCountsFiles(t *testing.T) {
 	names, files := subdirs(dir)
 	if strings.Join(names, ",") != "가,나" || files != 2 {
 		t.Errorf("폴더 %v, 파일 %d", names, files)
+	}
+}
+
+func TestNumberNewsCite(t *testing.T) {
+	out, list := number("요금 인하 기사가 났습니다 [news:89e27b93c07f603a]. 매출은 [doc:20#p11]")
+	if out != "요금 인하 기사가 났습니다[1]. 매출은[2]" || len(list) != 2 || list[0].Doc != "news:89e27b93c07f603a" || list[1].Doc != "20" || list[1].Unit != "p11" {
+		t.Errorf("%q %+v", out, list)
 	}
 }

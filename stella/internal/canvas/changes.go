@@ -286,7 +286,8 @@ func (s *svc) applyOwn(id string, events []event) {
 const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
-	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드"}
+	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드",
+	"summary": "웹 AI 정리 카드"}
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]

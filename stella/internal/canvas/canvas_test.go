@@ -614,3 +614,33 @@ func TestCanvasChangesIgnoresFieldsTheServerAdds(t *testing.T) {
 		t.Errorf("행이 바뀐 것을 알리지 않았습니다: %v", out)
 	}
 }
+
+// 웹 stella 의 AI 정리 카드(kind summary)는 알아보게 표시하고, 그 카드에 닿은 선의 메모와 정리 이벤트는 보내기 전에 막는다(#630).
+func TestWebSummaryCards(t *testing.T) {
+	e := setup(t)
+	e.current = "7"
+	e.f.cards = []map[string]any{{"id": cardA, "kind": "summary", "x": 0, "y": 0, "text": "정리 제목\n본문"}, {"id": cardB, "kind": "table", "x": 500, "y": 0}}
+	e.f.links = []map[string]any{{"id": linkL, "source": cardA, "target": cardB, "memo": nil, "memoVersion": 0}}
+	out := e.run(t, "open_canvas", `{}`)
+	if c := out["cards"].([]any)[0].(map[string]any); c["note"] == nil || c["kind"] != "summary" {
+		t.Errorf("정리 카드 = %v", c)
+	}
+	n := len(e.f.posts)
+	if _, err := e.call("link_cards", `{"source_card_id":"`+cardB+`","target_card_id":"`+cardA+`","memo":"근거"}`); err == nil || !strings.Contains(err.Error(), "AI 정리") {
+		t.Errorf("정리 카드 선 메모: %v", err)
+	}
+	if _, err := e.call("update_memo", `{"target_id":"`+linkL+`","text":"근거"}`); err == nil {
+		t.Error("정리 카드에 닿은 선의 메모를 막지 않았습니다")
+	}
+	for _, typ := range []string{"add_summary", "update_summary"} {
+		if _, err := e.call("send_canvas_events", `{"events":[{"type":"`+typ+`","cardId":"`+cardA+`"}]}`); err == nil {
+			t.Errorf("%s 를 막지 않았습니다", typ)
+		}
+	}
+	if len(e.f.posts) != n {
+		t.Errorf("막아야 할 요청을 보냈습니다: %d건", len(e.f.posts)-n)
+	}
+	// 메모 없이 잇기와 선 메모 지우기는 된다.
+	e.run(t, "link_cards", `{"source_card_id":"`+cardB+`","target_card_id":"`+cardA+`"}`)
+	e.run(t, "update_memo", `{"target_id":"`+linkL+`","text":""}`)
+}

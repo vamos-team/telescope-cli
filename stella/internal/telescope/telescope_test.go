@@ -354,7 +354,7 @@ func TestDocumentUnits(t *testing.T) {
 
 func TestGetDashboard(t *testing.T) {
 	f, tools := newFake(t)
-	f.data("/api/v1/dashboard", map[string]any{
+	f.data("/api/v1/financials/metrics", map[string]any{
 		"values": []map[string]any{
 			{"metric": "rev", "company": "가나통신", "basis": "consolidated", "period": "2025", "value": 1000000000000, "unit": "KRW",
 				"conceptId": "c1", "tableId": "20260101000001:D000002"},
@@ -380,12 +380,16 @@ func TestGetDashboard(t *testing.T) {
 	if res["missingTotal"].(float64) != 1 || res["dataVersionId"].(float64) != 9 {
 		t.Errorf("missing/dataset = %v", res)
 	}
-	// 인자를 비우면 쿼리를 붙이지 않는다
+	// 터미널 도구용 경로는 회사와 지표를 꼭 받으므로, 비우면 세 회사와 값이 오는 모든 지표로 채운다.
+	f.data("/api/v1/financials/metrics/keys", []any{
+		map[string]any{"id": "rev", "kind": "flow"}, map[string]any{"id": "op", "kind": "flow"}, map[string]any{"id": "x", "kind": "none"},
+	})
 	if _, err := call(t, tools, "get_dashboard", ``); err != nil {
 		t.Fatal(err)
 	}
-	if f.seen[1].URL.RawQuery != "" {
-		t.Errorf("빈 인자에 쿼리가 붙음: %s", f.seen[1].URL.RawQuery)
+	q = f.seen[len(f.seen)-1].URL.Query()
+	if q.Get("companies") != "SKT,KT,LGU+" || q.Get("metrics") != "rev,op" || q.Has("from") {
+		t.Errorf("빈 인자의 쿼리: %s", f.seen[len(f.seen)-1].URL.RawQuery)
 	}
 }
 
@@ -394,7 +398,7 @@ func TestErrors(t *testing.T) {
 	f.routes["/api/v1/filings/search"] = func(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "F002", "재무 자료를 조회할 수 없습니다. 잠시 후 다시 시도해 주세요.", nil)
 	}
-	f.routes["/api/v1/dashboard"] = func(w http.ResponseWriter, r *http.Request) {
+	f.routes["/api/v1/financials/metrics"] = func(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "C001", "입력값이 올바르지 않습니다.", nil)
 	}
 	f.routes["/api/v1/documents"] = func(w http.ResponseWriter, r *http.Request) {
@@ -625,7 +629,7 @@ func TestDescribe(t *testing.T) {
 	got := Describe(context.Background(), c, []Ref{
 		{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 23, Col: 1}, {Table: "20260101000001:D320000", Row: 0, Col: 1},
 		{Table: "20260101000001:D320000", Row: 5, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 9}, {Table: "20269999999999:D1", Row: 0, Col: 0},
-		{Doc: 20, Unit: "p11"}, {Doc: 96, Unit: "s20"}, {Doc: 20}, {Doc: 20, Unit: "p99"}, {Doc: 5},
+		{Doc: "20", Unit: "p11"}, {Doc: "96", Unit: "s20"}, {Doc: "20"}, {Doc: "20", Unit: "p99"}, {Doc: "5"},
 	})
 	want := []Proof{
 		{"가나통신 손익계산서(연결) · 영업이익 · 당기(2025-12) 10,732억원", true}, {"가나통신 손익계산서(연결) · 기본주당이익 · 전기(2024-12) 5,780원", true},
@@ -649,5 +653,77 @@ func TestDescribe(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("표를 %d번 읽음", n)
+	}
+}
+
+// 뉴스 기사는 문서 번호가 "news:16자리" 글이다(#611). 목록에 섞여도 깨지지 않고, 열 때는 주소에 인코딩해 넣는다.
+func TestNewsDocuments(t *testing.T) {
+	f, tools := newFake(t)
+	const nid = "news:89e27b93c07f603a"
+	f.data("/api/v1/documents", []any{
+		map[string]any{"doc": map[string]any{"id": 20, "kind": "ir", "company": "SKT", "title": "실적발표"}},
+		map[string]any{"doc": map[string]any{"id": nid, "kind": "news", "company": "SKT", "title": "기사", "publisher": "가나일보", "date": "2026-12-01", "url": "https://example.com/a", "img": "https://example.com/i.png"}, "why": "제목"},
+	})
+	f.data("/api/v1/documents/"+nid, map[string]any{"id": nid, "kind": "news", "company": "SKT", "title": "기사", "publisher": "가나일보", "date": "2026-12-01", "summary": "요약", "url": "https://example.com/a"})
+	res, err := call(t, tools, "list_documents", `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := res["documents"].([]any)
+	if docs[0].(map[string]any)["documentId"] != float64(20) || docs[1].(map[string]any)["documentId"] != nid {
+		t.Errorf("문서 번호 = %v", docs)
+	}
+	got, err := call(t, tools, "get_document", `{"documentId":"`+nid+`"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["documentId"] != nid || got["summary"] != "요약" || got["publisher"] != "가나일보" || got["note"] == nil || got["uploaded"] != nil {
+		t.Errorf("뉴스 열기 = %v", got)
+	}
+	if p := f.paths[len(f.paths)-1]; p != "/api/v1/documents/news%3A89e27b93c07f603a" && p != "/api/v1/documents/"+nid {
+		t.Errorf("주소 = %s", p)
+	}
+	// 본문 단위가 없으므로 서버를 부르지 않고 알린다.
+	n := len(f.paths)
+	units, _ := call(t, tools, "list_document_units", `{"documentId":"`+nid+`"}`)
+	find, _ := call(t, tools, "find_in_document", `{"documentId":"`+nid+`","q":"요금"}`)
+	if _, err := call(t, tools, "get_document_unit", `{"documentId":"`+nid+`","unitId":"p1"}`); err == nil {
+		t.Error("뉴스의 본문 단위를 막지 않았습니다")
+	}
+	if len(f.paths) != n || units["note"] == nil || find["note"] == nil {
+		t.Errorf("뉴스 단위 = %v %v (요청 %d)", units, find, len(f.paths)-n)
+	}
+	for _, bad := range []string{`"news:xyz"`, `"0"`, `"abc"`, `-3`} {
+		if _, err := call(t, tools, "get_document", `{"documentId":`+bad+`}`); err == nil {
+			t.Errorf("잘못된 번호를 받았습니다: %s", bad)
+		}
+	}
+	if _, err := call(t, tools, "get_document", `{"documentId":"20"}`); err != nil && !strings.Contains(err.Error(), "C002") {
+		t.Errorf("숫자 글 번호: %v", err)
+	}
+	// 근거 표기도 뉴스를 읽는다.
+	p := Describe(context.Background(), api.New(f.url, func() (string, error) { return "test-token", nil }), []Ref{{Doc: nid}})
+	if !p[0].OK || p[0].Text != "뉴스 · 가나일보 기사 (2026-12-01)" {
+		t.Errorf("뉴스 근거 = %+v", p[0])
+	}
+}
+
+// 종류를 정하지 않으면 telescope 가 뉴스도 찾는데, 뉴스 검색어 한도(10낱말·200자)를 넘으면 목록 전체가 실패한다. 이때는 뉴스를 빼고 찾는다.
+func TestListDocumentsLongQuery(t *testing.T) {
+	f, tools := newFake(t)
+	f.data("/api/v1/documents", []any{})
+	long := "SK텔레콤 2025년 1분기 실적 발표 무선 가입자 해지율 유심 해킹 보상 비용"
+	res, err := call(t, tools, "list_documents", `{"q":"`+long+`"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := f.seen[0].URL.Query().Get("kind"); k != "dart,ir,prelim" || !strings.Contains(res["note"].(string), "뉴스는 빼고") {
+		t.Errorf("kind=%q note=%v", k, res["note"])
+	}
+	if _, err := call(t, tools, "list_documents", `{"kind":"news","q":"`+long+`"}`); err == nil {
+		t.Error("뉴스만 찾을 때 긴 검색어를 막지 않았습니다")
+	}
+	if _, err := call(t, tools, "list_documents", `{"q":"1분기 실적"}`); err != nil || f.seen[len(f.seen)-1].URL.Query().Has("kind") {
+		t.Errorf("짧은 검색어: %v", err)
 	}
 }

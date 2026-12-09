@@ -169,6 +169,9 @@ func explain(err error) error {
 		msg = "페이지나 대상을 찾을 수 없습니다"
 	case "A002", "A003":
 		msg = "로그인이 만료되었습니다. stella login 을 다시 실행해 주세요"
+	case "A007", "A008", "A009":
+		// 계정 상태 문제는 다시 해도 풀리지 않는다(#590 뒤로 모든 보호 API가 이 코드를 낸다).
+		msg = "telescope 계정을 지금 쓸 수 없습니다: " + strings.TrimRight(e.Message, ".") + ". 다시 시도하지 말고 사용자에게 이 내용을 알려 주세요"
 	}
 	if msg == "" {
 		switch {
@@ -268,6 +271,9 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	}
 	if e, ok := c["edits"].(map[string]any); ok && len(e) > 0 {
 		v["edited_cells"] = len(e)
+	}
+	if str(c, "kind") == "summary" {
+		v["note"] = summaryNote
 	}
 	if t := str(c, "text"); t != "" {
 		v["text"] = cut(t, n)
@@ -564,7 +570,8 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		{
 			Name: "open_canvas",
 			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
-				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료), 좌표, 메모 글을 돌려주고, " +
+				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, summary 웹 AI 정리), 좌표, 메모 글을 돌려주고, " +
+				"summary 카드는 telescope 웹 화면의 stella 가 만든 AI 정리입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
 				"연결마다 link_id 와 양 끝 카드를 돌려줍니다. 긴 메모는 앞부분만 보여 줍니다. " +
 				"다른 도구에 넣을 card_id 와 link_id 는 여기서 얻습니다. 이때 읽은 상태가 canvas_changes 의 비교 기준이 됩니다.",
 			Schema: tool.Object(withCanvas(map[string]any{})),

@@ -409,6 +409,15 @@ func (s *svc) linkCards(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	events := []event{{"type": "add_link", "linkId": lid, "source": in.Source, "target": in.Target}}
+	if strings.TrimSpace(in.Memo) != "" && !IsLocal(id) {
+		d, err := s.get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if touchesSummary(d, in.Source, in.Target) {
+			return nil, errSummaryMemo
+		}
+	}
 	if strings.TrimSpace(in.Memo) != "" {
 		// 새 연결의 메모 판은 0 이다. 다르면 K003 처리에서 맞춘다.
 		events = append(events, event{"type": "set_link_memo", "linkId": lid, "text": in.Memo, "baseVersion": 0})
@@ -540,6 +549,9 @@ func (s *svc) updateMemo(ctx context.Context, raw json.RawMessage) (any, error) 
 	}
 	for _, l := range d.Links {
 		if e == nil && strings.EqualFold(l.ID, in.TargetID) {
+			if strings.TrimSpace(in.Text) != "" && !IsLocal(id) && touchesSummary(d, l.Source, l.Target) {
+				return nil, errSummaryMemo
+			}
 			kind = "선 메모"
 			e = event{"type": "set_link_memo", "linkId": in.TargetID, "text": in.Text, "baseVersion": l.MemoVersion}
 		}
@@ -583,6 +595,10 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 		if t == "add_file" {
 			// 경로와 줄 범위를 확인하는 전용 도구로만 올린다.
 			return nil, errors.New("사내 자료 카드는 add_internal_file_card 로 올려 주세요")
+		}
+		if t == "add_summary" || t == "update_summary" {
+			// AI 정리 카드는 telescope 웹 화면의 stella 가 만든다. 이 도구가 그 자리를 쓰지 않는다.
+			return nil, errors.New("AI 정리 카드는 telescope 웹 화면의 AI 정리로만 만듭니다. 정리한 내용은 메모로 올려 주세요")
 		}
 		field := ""
 		if addTypes[t] {
@@ -654,4 +670,21 @@ func (s *svc) addFile(ctx context.Context, raw json.RawMessage) (any, error) {
 		e["to"] = min(in.To, lines)
 	}
 	return s.addCard(ctx, in.posIn, e)
+}
+
+// summaryNote 는 웹 AI 정리 카드에 붙여 에이전트에게 알리는 말이다.
+const summaryNote = "telescope 웹 화면의 stella 가 만든 AI 정리 카드입니다. 근거로 인용하지 말고, 이어진 근거 카드를 직접 읽어 확인하세요."
+
+// errSummaryMemo 는 telescope 가 AI 정리 카드에 닿은 선에 메모를 받지 않아서(#630) 미리 알리는 말이다.
+var errSummaryMemo = errors.New("AI 정리 카드에 닿은 선에는 메모를 달 수 없습니다. 선만 잇거나, 상대 카드의 카드 메모로 적어 주세요")
+
+// touchesSummary 는 두 카드 가운데 웹 AI 정리 카드가 있는지 본다.
+func touchesSummary(d *detail, a, b string) bool {
+	for _, c := range d.Cards {
+		id := str(c, "id")
+		if str(c, "kind") == "summary" && (strings.EqualFold(id, a) || strings.EqualFold(id, b)) {
+			return true
+		}
+	}
+	return false
 }

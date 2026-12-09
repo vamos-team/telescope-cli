@@ -181,7 +181,7 @@ func docLines(d map[string]any, w int) []string {
 	if e := str(d, "error"); e != "" {
 		return []string{e}
 	}
-	kinds := map[string]string{"dart": "공시 원문", "ir": "IR 자료", "prelim": "잠정실적"}
+	kinds := map[string]string{"dart": "공시 원문", "ir": "IR 자료", "prelim": "잠정실적", "news": "뉴스"}
 	k := kinds[str(d, "kind")]
 	if k == "" {
 		k = str(d, "kind")
@@ -198,6 +198,10 @@ func docLines(d map[string]any, w int) []string {
 	add("출처  ", str(d, "publisher"))
 	add("원문  ", str(d, "url"))
 	if s := str(d, "summary"); s != "" {
+		out = append(out, "")
+		out = append(out, wrap(s, w)...)
+	}
+	if s := str(d, "note"); s != "" {
 		out = append(out, "")
 		out = append(out, wrap(s, w)...)
 	}
@@ -260,6 +264,9 @@ func foundLines(f map[string]any, w int, color bool) []string {
 	out := []string{"", "찾은 낱말: " + strings.Join(ws, ", ")}
 	hits := list(f["hits"])
 	if len(hits) == 0 {
+		if n := str(f, "note"); n != "" { // 뉴스처럼 본문이 없는 문서
+			return append(out, wrap(n, w)...)
+		}
 		return append(out, wrap("이 문서의 본문에는 그 낱말이 나오지 않습니다. 표 안의 글자는 찾지 않았습니다.", w)...)
 	}
 	for _, h := range hits {
@@ -318,6 +325,9 @@ func (m *model) detailLines(w int) []string {
 	switch c.kind {
 	case "memo":
 		out = append(out, wrap(c.text, w)...)
+	case "summary":
+		out = append(out, wrap(c.text, w)...)
+		out = append(out, "", m.paint(dim, "telescope 웹 화면의 stella 가 만든 AI 정리입니다. 주장과 근거는 웹 화면에서 볼 수 있습니다."))
 	case "table":
 		if m.whole && len(c.rows) > 0 {
 			// 표 전체를 보이고, 카드에 고른 행을 칠한다. 근거가 표의 어디에 있는지 보인다.

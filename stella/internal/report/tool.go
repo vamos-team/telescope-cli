@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,10 +144,10 @@ type blockIn struct {
 		Row int  `json:"row"`
 		Col *int `json:"col"`
 	} `json:"marks"`
-	DocumentID json.Number `json:"documentId"`
-	UnitID     string      `json:"unitId"`
-	Highlights []string    `json:"highlights"`
-	Caption    string      `json:"caption"`
+	DocumentID docNo    `json:"documentId"`
+	UnitID     string   `json:"unitId"`
+	Highlights []string `json:"highlights"`
+	Caption    string   `json:"caption"`
 }
 
 func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
@@ -320,6 +321,8 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 				doc.Cards = append(doc.Cards, PageCard{Kind: "사내 자료", Name: c.Path})
 			case c.Kind == "compare":
 				rest["비교"]++
+			case c.Kind == "summary":
+				rest["웹 AI 정리"]++ // 웹 stella 가 쓴 글이라 메모로 싣지 않는다
 			case strings.TrimSpace(c.Text) != "":
 				text := strings.TrimSpace(c.Text)
 				if r := []rune(text); len(r) > 600 {
@@ -329,7 +332,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 			}
 		}
 		var parts []string
-		for _, k := range []string{"표", "문서", "그림", "비교"} {
+		for _, k := range []string{"표", "문서", "그림", "비교", "웹 AI 정리"} {
 			if rest[k] > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d장", k, rest[k]))
 			}
@@ -400,6 +403,10 @@ func explain(err error) error {
 			return errors.New("telescope가 이 요청을 받지 않았습니다. 종류, 회사, 기간을 확인해 주세요")
 		case "C002":
 			return errors.New("telescope에서 찾지 못했습니다. 번호를 확인해 주세요")
+		case "A002", "A003":
+			return errors.New("로그인이 만료되었습니다. 사용자에게 stella login 을 실행해 달라고 알려 주세요")
+		case "A007", "A008", "A009":
+			return errors.New("telescope 계정을 지금 쓸 수 없습니다: " + strings.TrimRight(e.Message, ".") + ". 다시 시도하지 말고 사용자에게 알려 주세요")
 		}
 	}
 	if errors.Is(err, api.ErrNotLoggedIn) {
@@ -807,7 +814,10 @@ var reTableTag = regexp.MustCompile(`\[(?:원문|공시) 표 [^\]\n]+\] ?`)
 const quoteAround = 140 // 칠한 구절 앞뒤로 보이는 글자 수
 
 func (w *writer) quote(ctx context.Context, b blockIn) (*Quote, error) {
-	docID, err := b.DocumentID.Int64()
+	if strings.HasPrefix(b.DocumentID.String(), "news:") {
+		return nil, errors.New("뉴스 기사는 telescope에 원문 대목이 없어 인용할 수 없습니다. 기사 내용은 글에서 출처와 함께 짧게 다뤄 주세요")
+	}
+	docID, err := strconv.ParseInt(b.DocumentID.String(), 10, 64)
 	if err != nil || docID <= 0 {
 		return nil, errors.New("documentId 를 숫자로 넣어 주세요")
 	}
@@ -937,3 +947,20 @@ func cell(v *float64) string {
 	}
 	return commas(*v, 2)
 }
+
+// docNo 는 문서 번호를 숫자와 글 모두로 받는다(뉴스는 "news:..." 글이다).
+type docNo string
+
+func (d *docNo) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = string(b)
+	}
+	if s == "null" {
+		s = ""
+	}
+	*d = docNo(strings.TrimSpace(s))
+	return nil
+}
+
+func (d docNo) String() string { return string(d) }

@@ -348,7 +348,7 @@ func (m *model) get(key, tool string, args map[string]any) {
 
 // ---- 이름 ----
 
-var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료"}
+var kindName = map[string]string{"memo": "메모", "table": "표", "doc": "문서", "compare": "비교", "chart": "시각화", "dash": "지표", "file": "사내 자료", "summary": "웹 AI 정리"}
 
 func year(s string) string {
 	if len(s) >= 4 {
@@ -396,12 +396,15 @@ func docTitle(d map[string]any, id string) string {
 	if str(d, "kind") == "ir" { // IR 자료는 제목에 회사 이름이 이미 있다
 		return str(d, "title")
 	}
+	if str(d, "kind") == "news" {
+		return strings.TrimSpace("뉴스 · " + str(d, "publisher") + " " + str(d, "title"))
+	}
 	return strings.TrimSpace(str(d, "company") + " " + str(d, "title"))
 }
 
 func (m *model) title(c *card) string {
 	switch c.kind {
-	case "memo":
+	case "memo", "summary":
 		for _, l := range strings.Split(c.text, "\n") {
 			if l = strings.TrimSpace(l); l != "" {
 				return l
@@ -437,8 +440,11 @@ func LineRange(from, to int) string {
 
 func (m *model) label(c *card) string {
 	k := kindName[c.kind]
-	if c.kind == "file" {
-		k = "사내" // 목록의 종류 칸(6칸)에 "사내 자료"가 다 들어가지 않는다
+	switch c.kind { // 목록의 종류 칸(6칸)에 다 들어가지 않는 이름은 줄인다
+	case "file":
+		k = "사내"
+	case "summary":
+		k = "AI정리"
 	}
 	if k == "" {
 		k = c.kind

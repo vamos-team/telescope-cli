@@ -26,6 +26,7 @@ type keepServer struct {
 	valid   map[string]bool
 	calls   []string
 	refresh int
+	removed bool // 계정 이용 중지(A009)
 }
 
 func (k *keepServer) issue() string {
@@ -49,6 +50,11 @@ func (k *keepServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(k.issue()))
 	case "/api/v1/auth/refresh":
 		k.refresh++
+		if k.removed {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"data":null,"error":{"code":"A009","message":"이용이 중지된 계정입니다. 같은 사번으로 다시 가입 신청할 수 있습니다."}}`))
+			return
+		}
 		if !k.valid[body["refreshToken"]] {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"data":null,"error":{"code":"A011","message":"로그인이 만료되었습니다."}}`))
@@ -324,5 +330,19 @@ func TestClientRetriesOnceWithNewToken(t *testing.T) {
 	seen = nil
 	if err := c.Do(context.Background(), "GET", "/api/v1/x", nil, nil, nil); !api.IsCode(err, "A003") || len(seen) != 2 {
 		t.Errorf("한 번만 다시 보내야 한다: %v %v", err, seen)
+	}
+}
+
+// 이용이 중지된 계정은 재발급이 A009 로 거절된다. 서버가 유지 값을 지웠으므로 stella 도 지우고, 이유를 그대로 알린다.
+func TestRenewRemovedAccount(t *testing.T) {
+	store, k, cfg := login(t)
+	k.removed = true
+	now = func() time.Time { return time.Unix(1_003_600, 0) }
+	_, err := TokenSource(cfg)()
+	if err == nil || !strings.Contains(Explain(err), "이용이 중지된 계정") {
+		t.Fatalf("오류 = %v", err)
+	}
+	if _, ok := store["refresh_token"]; ok || cfg.KeepUntil != 0 {
+		t.Errorf("유지 값이 남았습니다: %v %+v", store, cfg)
 	}
 }
