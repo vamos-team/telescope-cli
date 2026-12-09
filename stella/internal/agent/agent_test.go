@@ -116,8 +116,8 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if got := flag(t, args, "--tools"); got != "Read,Grep,Glob" || !slices.Contains(args, "--restricted") {
 		t.Fatalf("args = %v", args)
 	}
-	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" {
-		t.Fatalf("disallowedTools = %s", got)
+	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read(./**/.*),Read(./**/.*/**)" {
+		t.Fatalf("disallowedTools = %s", got) // 폴더 안의 숨김 파일(.env 등)도 막는다
 	}
 	if got := flag(t, args, "--append-system-prompt"); !strings.HasPrefix(got, SystemPrompt(dir)) || !strings.Contains(got, "[지금 작업 중인 페이지]") {
 		t.Fatal("시스템 지침이 다르다")
@@ -169,6 +169,9 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 	}
 	if got := flag(t, args, "--tools"); got != "" || !slices.Contains(args, "--restricted") || cmd.Dir != "" {
 		t.Fatalf("폴더가 없으면 내장 도구가 없어야 한다: %v", args)
+	}
+	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" {
+		t.Fatalf("disallowedTools = %s", got)
 	}
 	if _, _, err := Command(Options{}); err == nil {
 		t.Fatal("Self 가 비면 오류여야 한다")

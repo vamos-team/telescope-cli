@@ -375,6 +375,7 @@ func readFile(dir, rel string, limit, offset int) (any, error) {
 	if offset > len(runes) {
 		offset = len(runes)
 		res.Offset = offset
+		note = strings.TrimSpace(note + fmt.Sprintf(" offset 이 파일 끝을 넘었습니다. 이 파일은 전체 %d자입니다.", len(runes)))
 	}
 	end := offset + limit
 	if end < len(runes) {

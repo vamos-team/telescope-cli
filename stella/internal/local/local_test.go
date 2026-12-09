@@ -169,7 +169,7 @@ func TestReadTextAndPaging(t *testing.T) {
 	if err := call(t, rd, `{"path":"메모.txt","max_chars":3,"offset":4}`, &res); err != nil || res.Content != "위약금" {
 		t.Errorf("이어 읽기: %v %+v", err, res)
 	}
-	if err := call(t, rd, `{"path":"메모.txt","offset":9999}`, &res); err != nil || res.Content != "" {
+	if err := call(t, rd, `{"path":"메모.txt","offset":9999}`, &res); err != nil || res.Content != "" || !strings.Contains(res.Note, "끝을 넘었습니다") {
 		t.Errorf("끝 너머: %v %+v", err, res)
 	}
 	if err := call(t, rd, `{"path":"계약/스캔.pdf"}`, nil); err == nil || !strings.Contains(err.Error(), "읽지 못하는 형식") {

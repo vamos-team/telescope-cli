@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -85,6 +86,11 @@ type Options struct {
 // 주지 않는 도구: 쓰기, 실행, 웹.
 var denied = []string{"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"}
 
+// hiddenDenied 는 사내 자료 폴더 안의 숨김 파일과 숨김 폴더(.env, .git 등)를 막는 규칙이다.
+// stella 의 사내 자료 도구는 숨김 경로를 읽지 않는데, 내장 Read, Grep, Glob 은 --restricted 만으로는 읽는다.
+// Read 규칙은 Grep, Glob 에도 걸린다. 경로는 작업 폴더(사내 자료 폴더) 기준이다.
+var hiddenDenied = []string{"Read(./**/.*)", "Read(./**/.*/**)"}
+
 // resolveDir 는 사내 자료 폴더를 실제 절대 경로로 바꾼다. 폴더가 아니면 오류다.
 func resolveDir(dir string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
@@ -109,6 +115,8 @@ func resolveDir(dir string) (string, error) {
 //   - --restricted: 파일 도구를 작업 폴더(--add-dir 포함) 안으로 가두고 사용자·프로젝트 설정의 허용 규칙과 훅을 무시한다.
 //   - --tools: 내장 도구를 Read, Grep, Glob 만 남긴다. 폴더가 없으면 내장 도구를 모두 뺀다.
 //   - 작업 폴더를 사내 자료 폴더로 둔다. stella 를 실행한 폴더가 함께 열리지 않게 한다.
+//
+// 폴더 안의 숨김 경로는 hiddenDenied 로 막는다.
 //
 // Read, Grep, Glob 은 --allowedTools 에 넣지 않는다. 이름만 넣으면 어느 경로든 묻지 않고 읽게 된다.
 // 작업 폴더 안의 읽기는 허용 규칙 없이도 된다.
@@ -146,8 +154,10 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 	}
 
 	builtin := "" // 내장 도구 없음
+	deny := denied
 	if dir != "" {
 		builtin = "Read,Grep,Glob"
+		deny = append(slices.Clone(denied), hiddenDenied...)
 	}
 	var args []string
 	// 여러 값을 받는 플래그가 질문을 삼키지 않게 질문을 맨 앞에 둔다.
@@ -163,7 +173,7 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		"--tools", builtin,
 		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(opt.Canvas, strings.TrimSpace(opt.Prompt) != "" && !opt.Dialog),
 		"--allowedTools", "mcp__stella",
-		"--disallowedTools", strings.Join(denied, ","),
+		"--disallowedTools", strings.Join(deny, ","),
 	)
 	if strings.TrimSpace(opt.Prompt) == "" {
 		// 대화 화면 아래에 지금 어느 페이지에서 작업 중인지 늘 보이게 한다. 페이지를 바꾸면 따라 바뀐다
