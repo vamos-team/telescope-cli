@@ -29,6 +29,11 @@
     view: { x: 40, y: 40, z: 1 },
     content: {},        // 카드 번호 → 읽은 내용
     titles: {},         // 카드 번호 → 제목(표와 문서)
+    company: {},        // 카드 번호 → 회사(표와 문서, 제목과 함께 읽음)
+    preview: null,      // 정리 미리보기 {mode, orig}. 저장 전에는 파일을 바꾸지 않는다
+    frames: false,      // 묶음 테두리를 보인다
+    frameMode: "",      // 테두리를 그리는 기준(마지막으로 정리해 저장한 기준)
+    arranging: false,   // 정리하려고 제목을 기다리는 중
     busy: false, editing: false, fitted: false,
     acting: 0, inflight: 0,          // 이 화면이 보낸 조작 횟수(내가 고친 것을 다른 곳에서 고친 것으로 알리지 않게)
     gone: false
@@ -89,6 +94,10 @@
     });
   }
   function act(body, done) {
+    if (state.preview) { // 미리보기 위에 고친 것을 얹지 않는다
+      notice("정리한 모습을 미리 보는 중입니다. 이대로 저장하거나 되돌린 뒤에 고쳐 주세요.", true);
+      return Promise.reject(new Error("미리보기 중"));
+    }
     state.acting++;
     state.inflight++;
     status("반영하는 중입니다…");
@@ -115,6 +124,10 @@
   // ---- 페이지 읽기 ----
   function load(first) {
     return api("GET", "/api/page").then(function (j) {
+      if (state.preview) { // 미리보기 중에 다시 읽으면(다시 읽기 단추) 미리보기는 그만둔다. 저장하지 않은 자리는 버린다
+        endPreview();
+        notice("페이지를 다시 읽어 정리 미리보기를 그만뒀습니다. 저장하지 않은 자리는 버렸습니다.");
+      }
       state.page = j.page || {};
       state.stamp = j.stamp || "";
       state.cards = (state.page.cards || []).slice();
@@ -195,9 +208,11 @@
       content(id).then(function (id) {
         return function (j) {
           var t = j.table ? tableTitle(j.table) : j.doc ? docTitle(j.doc) : "";
+          var co = j.table ? j.table.company : j.doc ? j.doc.company : "";
+          if (co) state.company[id] = co;
           if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] .t'); if (el) el.textContent = t; }
         };
-      }(id)).catch(function () {}).then(function () { titleRunning--; pump(); drawLinks(); });
+      }(id)).catch(function () {}).then(function () { titleRunning--; pump(); drawLinks(); drawFrames(); });
     }
   }
   function content(id) {
@@ -227,6 +242,7 @@
       world.appendChild(el);
     });
     drawLinks();
+    drawFrames();
     apply();
   }
   function place(el, c) { el.style.left = (+c.x || 0) + "px"; el.style.top = (+c.y || 0) + "px"; }
@@ -317,6 +333,7 @@
       state.busy = true;
       function mv(ev) {
         var dx = (ev.clientX - sx) / state.view.z, dy = (ev.clientY - sy) / state.view.z;
+        if (state.preview) return; // 미리보기 중에는 옮기지 않는다(저장이나 되돌리기를 먼저)
         if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
         if (!moved) return;
         c.x = Math.round(ox + dx); c.y = Math.round(oy + dy);
@@ -551,7 +568,280 @@
     if (f.note) body.appendChild(h("p", { class: "hint", text: f.note }));
   }
 
+
+  // ---- 정리: 기준에 따라 카드를 묶어 다시 놓는다 ----
+  var GROUP_KEY = "stella-group", PAD = 18, LABEL = 30, GAP = 14, GROUP_GAP = 40, PER_ROW = 5;
+  var KIND_ORDER = ["memo", "table", "doc", "file", "compare", "chart", "dash", "summary"];
+
+  // 통신 3사의 여러 이름만 하나로 합칩니다. SK브로드밴드, KT스카이라이프 같은 다른 회사는 그대로 둡니다.
+  var ALIAS = {
+    "SKT": "SKT", "SK텔레콤": "SKT", "에스케이텔레콤": "SKT", "SKTELECOM": "SKT", "SK텔레콤(주)": "SKT", "(주)SK텔레콤": "SKT",
+    "KT": "KT", "케이티": "KT", "(주)케이티": "KT", "주식회사케이티": "KT",
+    "LGU+": "LGU+", "LG유플러스": "LGU+", "엘지유플러스": "LGU+", "(주)LG유플러스": "LGU+", "LGUPLUS": "LGU+"
+  };
+  function normCompany(raw) {
+    var s = str(raw).replace(/\s/g, "");
+    if (!s) return "";
+    return ALIAS[s.toUpperCase()] || ALIAS[s] || str(raw).trim();
+  }
+  function companyOf(c) {
+    if (c.kind === "file") return "사내 자료";
+    return normCompany(state.company[c.card_id]);
+  }
+  function neighbours(id) {
+    var out = [];
+    state.links.forEach(function (l) {
+      if (l.source_card_id === id && state.byId[l.target_card_id]) out.push(l.target_card_id);
+      else if (l.target_card_id === id && state.byId[l.source_card_id]) out.push(l.source_card_id);
+    });
+    return out;
+  }
+  function byPlace(a, b) { return ((+a.y || 0) - (+b.y || 0)) || ((+a.x || 0) - (+b.x || 0)); }
+  function short(t, n) { t = str(t); return t.length > n ? t.slice(0, n) + "…" : t; }
+
+  // groups 는 [{name, ids}] 를 돌려준다. 순서는 늘 같게 정한다(같은 페이지면 같은 결과).
+  function groups(mode) {
+    var cards = state.cards.slice().sort(byPlace);
+    var out = [], idx = {};
+    function put(key, name, id) {
+      if (!(key in idx)) { idx[key] = out.length; out.push({ name: name, ids: [] }); }
+      out[idx[key]].ids.push(id);
+    }
+    if (mode === "kind") {
+      cards.sort(function (a, b) {
+        var ka = KIND_ORDER.indexOf(a.kind), kb = KIND_ORDER.indexOf(b.kind);
+        return ((ka < 0 ? 99 : ka) - (kb < 0 ? 99 : kb)) || byPlace(a, b);
+      });
+      cards.forEach(function (c) { put(c.kind, (KIND[c.kind] || [c.kind])[0], c.card_id); });
+      return out;
+    }
+    if (mode === "company") {
+      var co = {};
+      var MANY = "여러 회사";
+      cards.forEach(function (c) { if (c.kind !== "memo") co[c.card_id] = companyOf(c); });
+      cards.forEach(function (c) { // 비교 카드는 묶은 표의 회사가 하나면 그 회사, 여럿이면 여러 회사
+        if (c.kind !== "compare" && c.kind !== "chart") return;
+        var set = {};
+        (c.sources || []).forEach(function (id) { var k = co[id]; if (k) set[k] = 1; });
+        var ks = Object.keys(set);
+        co[c.card_id] = ks.length === 1 ? ks[0] : ks.length > 1 ? MANY : "";
+      });
+      function evidence(id) { // 메모끼리 이어진 것은 빼고 본다(앞에서 정한 메모 묶음이 다른 메모로 번지지 않게)
+        return neighbours(id).filter(function (o) { return state.byId[o].kind !== "memo"; });
+      }
+      cards.forEach(function (c) { // 사내 자료와 이어진 메모는 사내 자료 묶음으로, 아니면 이어진 카드에 가장 많이 나온 회사로(여럿이 같으면 여러 회사)
+        if (c.kind !== "memo") return;
+        if (evidence(c.card_id).some(function (o) { return co[o] === "사내 자료"; })) { co[c.card_id] = "사내 자료"; return; }
+        var count = {}, n = 0;
+        evidence(c.card_id).forEach(function (o) { var k = co[o]; if (k && k !== "사내 자료") { count[k] = (count[k] || 0) + 1; n = Math.max(n, count[k]); } });
+        var top = Object.keys(count).filter(function (k) { return count[k] === n; });
+        co[c.card_id] = top.length === 1 ? top[0] : top.length > 1 ? MANY : "메모";
+      });
+      var fixed = ["SKT", "KT", "LGU+"];
+      function rank(k) {
+        var i = fixed.indexOf(k);
+        if (i >= 0) return "0" + i;
+        if (k === MANY) return "1\uffff"; // 다른 회사들 뒤
+        if (k === "사내 자료") return "2";
+        if (k === "메모") return "3";
+        if (!k) return "4";
+        return "1" + k;
+      }
+      cards.sort(function (a, b) {
+        var ra = rank(co[a.card_id]), rb = rank(co[b.card_id]);
+        return ra < rb ? -1 : ra > rb ? 1 : (a.kind === "memo" ? -1 : 0) - (b.kind === "memo" ? -1 : 0) || byPlace(a, b);
+      });
+      cards.forEach(function (c) { var k = co[c.card_id]; put("c:" + k, k || "회사를 알 수 없음", c.card_id); });
+      return out;
+    }
+    // 연결 기준: 메모를 머리로, 이어진 근거 카드를 그 아래에 모은다.
+    var memos = cards.filter(function (c) { return c.kind === "memo"; });
+    var owner = {};
+    cards.forEach(function (c) {
+      if (c.kind === "memo") return;
+      var best = null, n = 0;
+      memos.forEach(function (m) {
+        var k = 0;
+        state.links.forEach(function (l) {
+          if ((l.source_card_id === m.card_id && l.target_card_id === c.card_id) || (l.target_card_id === m.card_id && l.source_card_id === c.card_id)) k++;
+        });
+        if (k > n) { n = k; best = m.card_id; } // 같으면 먼저 놓인(위쪽) 메모
+      });
+      if (best) owner[c.card_id] = best;
+    });
+    var lonely = [];
+    memos.forEach(function (m) {
+      var ev = cards.filter(function (c) { return owner[c.card_id] === m.card_id; }).map(function (c) { return c.card_id; });
+      if (!ev.length) { lonely.push(m.card_id); return; }
+      out.push({ name: "메모 · " + short(firstLine(m.text), 30), ids: [m.card_id].concat(ev) });
+    });
+    if (lonely.length) out.push({ name: "이어진 근거가 없는 메모", ids: lonely });
+    var rest = cards.filter(function (c) { return c.kind !== "memo" && !owner[c.card_id]; });
+    rest.sort(function (a, b) { return (KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)) || byPlace(a, b); });
+    rest.forEach(function (c) { put("k:" + c.kind, "이어지지 않은 " + (KIND[c.kind] || [c.kind])[0], c.card_id); });
+    return out;
+  }
+
+  function heightOf(id) {
+    var el = world.querySelector('[data-id="' + id + '"]');
+    return el ? el.offsetHeight : 70;
+  }
+
+  // layout 은 묶음마다 세로줄(카드가 많으면 두 줄)을 만들고, 한 줄에 PER_ROW 묶음씩 왼쪽부터 놓는다.
+  function layout(gs) {
+    var pos = {}, x = 0, y = 0, rowH = 0, inRow = 0;
+    gs.forEach(function (g) {
+      var cols = g.ids.length > 6 ? 2 : 1;
+      var colY = [], i;
+      for (i = 0; i < cols; i++) colY.push(0);
+      g.ids.forEach(function (id, k) {
+        var col = 0;
+        if (cols > 1 && k > 0) col = colY[0] <= colY[1] ? 0 : 1; // 첫 카드(묶음의 머리)는 늘 왼쪽 위
+        pos[id] = { x: x + PAD + col * (CARD_W + GAP), y: y + LABEL + PAD + colY[col] };
+        colY[col] += heightOf(id) + GAP;
+        if (k === 0 && cols > 1) colY[1] = colY[0]; // 머리 카드 옆은 비워 둔다
+      });
+      var w = cols * CARD_W + (cols - 1) * GAP + 2 * PAD;
+      var hgt = LABEL + PAD + Math.max.apply(null, colY) - GAP + PAD;
+      rowH = Math.max(rowH, hgt);
+      x += w + GROUP_GAP;
+      if (++inRow >= PER_ROW) { x = 0; y += rowH + GROUP_GAP; rowH = 0; inRow = 0; }
+    });
+    return pos;
+  }
+
+  function drawFrames() {
+    Array.prototype.slice.call(world.querySelectorAll(".group")).forEach(function (el) { el.remove(); });
+    var gs = null;
+    if (state.preview) gs = state.preview.groups; // 미리보기 중에는 놓을 때 쓴 묶음 그대로 그린다
+    else if (state.frames && state.frameMode) gs = groups(state.frameMode);
+    if (!gs || !state.cards.length) return;
+    gs.forEach(function (g) {
+      var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
+      g.ids.forEach(function (id) {
+        var c = state.byId[id];
+        if (!c) return;
+        n++;
+        x0 = Math.min(x0, +c.x || 0); y0 = Math.min(y0, +c.y || 0);
+        x1 = Math.max(x1, (+c.x || 0) + CARD_W); y1 = Math.max(y1, (+c.y || 0) + heightOf(id));
+      });
+      if (!n) return;
+      var el = h("div", { class: "group" }, h("span", { text: g.name + " · " + n + "장" }));
+      el.style.left = (x0 - PAD) + "px"; el.style.top = (y0 - LABEL - PAD + 4) + "px";
+      el.style.width = (x1 - x0 + 2 * PAD) + "px"; el.style.height = (y1 - y0 + LABEL + 2 * PAD - 4) + "px";
+      world.insertBefore(el, world.firstChild);
+    });
+  }
+
+  function waitTitles(ms) {
+    return new Promise(function (resolve) {
+      var t0 = 0;
+      (function tick() {
+        if ((!titleQueue.length && !titleRunning) || t0 >= ms) return resolve();
+        t0 += 150; setTimeout(tick, 150);
+      })();
+    });
+  }
+
+  var MODE_NAME = { link: "연결 기준으로", company: "회사별로", kind: "종류별로" };
+  function lockArrange(on) { $("btnArrange").disabled = on; $("arrangeBy").disabled = on; }
+
+  function startArrange() {
+    if (state.preview || state.arranging || !state.cards.length) return;
+    if (state.editing && !confirm("고치던 글이 저장되지 않았습니다. 그대로 정리할까요?")) return;
+    state.editing = false;
+    var mode = $("arrangeBy").value;
+    state.arranging = true;
+    lockArrange(true);
+    status("카드 제목을 다 불러온 뒤 정리합니다…");
+    // 제목이 들어오면 카드 높이가 바뀌므로, 어느 기준이든 제목을 기다린 뒤 높이를 잰다
+    waitTitles(10000).then(function () {
+      state.arranging = false;
+      if (state.preview || state.gone) { lockArrange(!!state.preview); return; }
+      var orig = {};
+      state.cards.forEach(function (c) { orig[c.card_id] = { x: c.x, y: c.y }; });
+      var gs = groups(mode);
+      var pos = layout(gs);
+      state.cards.forEach(function (c) { if (pos[c.card_id]) { c.x = pos[c.card_id].x; c.y = pos[c.card_id].y; } });
+      state.preview = { mode: mode, orig: orig, groups: gs, stamp: state.stamp };
+      draw();
+      fit();
+      $("arrangeText").textContent = MODE_NAME[mode] + " 정리한 모습을 미리 보고 있습니다. 아직 저장하지 않았습니다.";
+      $("arrangeBar").hidden = false;
+      $("btnArrSave").disabled = false;
+      status("마음에 들면 이대로 저장을, 아니면 되돌리기를 눌러 주세요. 미리 보는 동안에는 카드를 고칠 수 없습니다.");
+    });
+  }
+  function endPreview() {
+    state.preview = null;
+    $("arrangeBar").hidden = true;
+    lockArrange(false);
+  }
+  function undoArrange(msg) {
+    if (!state.preview) return;
+    var orig = state.preview.orig;
+    state.cards.forEach(function (c) { if (orig[c.card_id]) { c.x = orig[c.card_id].x; c.y = orig[c.card_id].y; } });
+    endPreview();
+    draw(); fit();
+    status(msg || "정리하기 전 자리로 되돌렸습니다.");
+  }
+  var CHUNK = 250; // 서버가 한 번에 받는 수(300)보다 적게 나눠 보낸다
+  function saveArrange() {
+    if (!state.preview) return;
+    var pv = state.preview, places = [];
+    state.cards.forEach(function (c) {
+      var o = pv.orig[c.card_id];
+      if (o && (o.x !== c.x || o.y !== c.y)) places.push({ card: c.card_id, x: Math.round(c.x), y: Math.round(c.y) });
+    });
+    if (!places.length) { endPreview(); drawFrames(); status("이미 정리된 자리라 바꿀 것이 없습니다."); return; }
+    $("btnArrSave").disabled = true;
+    // 미리 보는 사이에 다른 곳(대화 화면의 에이전트 등)에서 페이지를 고쳤으면 덮어쓰지 않는다
+    api("GET", "/api/stamp").then(function (j) {
+      if (j.stamp && j.stamp !== pv.stamp) {
+        endPreview();
+        notice("미리 보는 사이에 다른 곳에서 페이지를 고쳐 저장하지 않았습니다. 바뀐 페이지를 다시 읽었으니 한 번 더 정리해 주세요.", true);
+        return load(false);
+      }
+      var chunks = [];
+      for (var i = 0; i < places.length; i += CHUNK) chunks.push(places.slice(i, i + CHUNK));
+      state.acting++; state.inflight++;
+      status("자리를 저장하는 중입니다…");
+      var chain = Promise.resolve();
+      chunks.forEach(function (ch) { chain = chain.then(function () { return api("POST", "/api/do", { op: "arrange", places: ch }); }); });
+      return chain.finally(function () { state.inflight--; }).then(function () {
+        endPreview();
+        state.frameMode = pv.mode;
+        setFrames(true);
+        return load(false).then(function () {
+          status("카드 " + places.length + "장의 자리를 저장했습니다. 에이전트는 페이지 바뀐 것을 읽을 때 새 자리를 봅니다.");
+        });
+      }, function (e) {
+        endPreview();
+        notice(e.message + " 저장하지 못한 자리가 있을 수 있어 페이지를 다시 읽었습니다.", true);
+        return load(false);
+      });
+    }).catch(function (e) { notice(e.message, true); $("btnArrSave").disabled = false; });
+  }
+  function setFrames(on) {
+    if (on && !state.frameMode) state.frameMode = $("arrangeBy").value; // 아직 정리하지 않았으면 지금 고른 기준으로 묶어 보인다
+    state.frames = on;
+    $("btnFrames").setAttribute("aria-pressed", on ? "true" : "false");
+    sessionStorage.setItem(GROUP_KEY, on ? state.frameMode : "");
+    drawFrames();
+  }
+
   // ---- 위쪽 단추 ----
+  (function () {
+    var saved = sessionStorage.getItem(GROUP_KEY);
+    if (saved && MODE_NAME[saved]) { $("arrangeBy").value = saved; state.frameMode = saved; state.frames = true; $("btnFrames").setAttribute("aria-pressed", "true"); }
+  })();
+  $("btnArrange").addEventListener("click", startArrange);
+  $("btnArrSave").addEventListener("click", saveArrange);
+  $("btnArrUndo").addEventListener("click", function () { undoArrange(); });
+  $("btnFrames").addEventListener("click", function () {
+    if (!state.frames) state.frameMode = state.frameMode || $("arrangeBy").value;
+    setFrames(!state.frames);
+  });
   $("btnMemo").addEventListener("click", function () { select({ type: "new" }); });
   $("btnFit").addEventListener("click", fit);
   $("btnIn").addEventListener("click", function () { zoom(1.2); });
@@ -568,7 +858,7 @@
 
   // ---- 다른 곳(대화 화면, /view)에서 고친 것을 따라 읽는다 ----
   function poll() {
-    if (document.hidden || state.busy || state.gone || state.inflight) return;
+    if (document.hidden || state.busy || state.gone || state.inflight || state.preview) return;
     var acted = state.acting;
     api("GET", "/api/stamp").then(function (j) {
       if (acted !== state.acting) return; // 확인하는 사이에 이 화면이 고쳤다. 그 결과는 이미 다시 읽었다

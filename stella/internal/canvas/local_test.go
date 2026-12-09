@@ -296,3 +296,41 @@ func TestUserEditsLocalPage(t *testing.T) {
 		t.Fatalf("서버로 보냈습니다: %v", e.f.posts)
 	}
 }
+
+// 정리 단추로 여러 장을 한꺼번에 옮기면 canvas_changes 에는 한 줄로 나오고, 몇 장만 옮기면 하나씩 나온다.
+func TestArrangeCollapsesMoves(t *testing.T) {
+	e := setup(t)
+	id := e.run(t, "create_canvas", `{"name":"정리 시험","where":"local"}`)["canvas_id"].(string)
+	var ids []string
+	for i := 0; i < 5; i++ {
+		ids = append(ids, e.run(t, "add_memo", `{"text":"메모`+string(rune('가'+i))+`"}`)["card_id"].(string))
+	}
+	e.run(t, "open_canvas", `{}`)
+	u := ForUser(nil, e.local)
+	var ps []Place
+	for i, c := range ids {
+		ps = append(ps, Place{Card: c, X: float64(1000 + i*10), Y: 7})
+	}
+	if err := u.Arrange(t.Context(), id, ps); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.SetText(t.Context(), id, ids[0], "고친 메모"); err != nil {
+		t.Fatal(err)
+	}
+	e.reload()
+	ch := toStrings(e.run(t, "canvas_changes", `{}`)["changes"])
+	all := strings.Join(ch, "\n")
+	if len(ch) != 2 || !strings.Contains(all, "카드 5장의 자리가 바뀌었습니다") || !strings.Contains(all, "메모 카드") || !strings.Contains(all, "고친 메모") || strings.Contains(all, "카드 이동:") {
+		t.Fatalf("달라진 것: %v", ch)
+	}
+	if err := u.Arrange(t.Context(), id, ps[:2]); err != nil { // 같은 자리 → 바뀐 것이 없다
+		t.Logf("같은 자리: %v", err)
+	}
+	if err := u.Move(t.Context(), id, ids[1], 5, 5); err != nil {
+		t.Fatal(err)
+	}
+	e.reload()
+	if ch := toStrings(e.run(t, "canvas_changes", `{}`)["changes"]); len(ch) != 1 || !strings.HasPrefix(ch[0], "카드 이동:") {
+		t.Fatalf("한 장 옮김: %v", ch)
+	}
+}

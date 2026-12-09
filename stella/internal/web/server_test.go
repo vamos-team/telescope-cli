@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"stella/internal/canvas"
 )
 
 type fakePage struct {
@@ -22,6 +25,10 @@ func (f *fakePage) Read(ctx context.Context, id string) (map[string]any, error) 
 func (f *fakePage) Stamp(id string) string { return f.stamp }
 func (f *fakePage) Move(ctx context.Context, id, card string, x, y float64) error {
 	f.did = append(f.did, "move "+card)
+	return nil
+}
+func (f *fakePage) Arrange(ctx context.Context, id string, ps []canvas.Place) error {
+	f.did = append(f.did, fmt.Sprintf("arrange %d", len(ps)))
 	return nil
 }
 func (f *fakePage) AddMemo(ctx context.Context, id, text string, x, y *float64) (string, error) {
@@ -195,12 +202,13 @@ func TestDo(t *testing.T) {
 		`{"op":"link","source":"c-file","target":"c-table"}`,
 		`{"op":"unlink","link":"l-1"}`,
 		`{"op":"remove","card":"c-file"}`,
+		`{"op":"arrange","places":[{"card":"c-file","x":1,"y":2},{"card":"c-table","x":3,"y":4}]}`,
 	} {
 		if code, m := call(t, s, "POST", "/api/do", b, h); code != 200 || m["stamp"] != "s1" {
 			t.Errorf("%s: %d %v", b, code, m)
 		}
 	}
-	want := "move c-file,memo 확인할 것,text c-table 메모,link c-file c-table,unlink l-1,remove c-file"
+	want := "move c-file,memo 확인할 것,text c-table 메모,link c-file c-table,unlink l-1,remove c-file,arrange 2"
 	if got := strings.Join(f.did, ","); got != want {
 		t.Errorf("\n got %s\nwant %s", got, want)
 	}

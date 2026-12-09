@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"stella/internal/canvas"
 )
 
 //go:embed static
@@ -35,6 +37,7 @@ type Page interface {
 	Read(ctx context.Context, id string) (map[string]any, error)
 	Stamp(id string) string
 	Move(ctx context.Context, id, cardID string, x, y float64) error
+	Arrange(ctx context.Context, id string, places []canvas.Place) error
 	AddMemo(ctx context.Context, id, text string, x, y *float64) (string, error)
 	SetText(ctx context.Context, id, target, text string) error
 	Link(ctx context.Context, id, source, target string) (string, error)
@@ -327,14 +330,15 @@ func num(v any) int {
 }
 
 type doIn struct {
-	Op     string   `json:"op"`
-	Card   string   `json:"card"`
-	Target string   `json:"target"`
-	Source string   `json:"source"`
-	Link   string   `json:"link"`
-	Text   string   `json:"text"`
-	X      *float64 `json:"x"`
-	Y      *float64 `json:"y"`
+	Op     string         `json:"op"`
+	Card   string         `json:"card"`
+	Target string         `json:"target"`
+	Source string         `json:"source"`
+	Link   string         `json:"link"`
+	Text   string         `json:"text"`
+	X      *float64       `json:"x"`
+	Y      *float64       `json:"y"`
+	Places []canvas.Place `json:"places"`
 }
 
 // do 는 화면에서 한 조작을 페이지에 반영한다.
@@ -358,6 +362,8 @@ func (s *Server) do(ctx context.Context, r *http.Request) (map[string]any, error
 			return nil, errors.New("옮길 자리가 없습니다")
 		}
 		err = p.Move(ctx, id, in.Card, *in.X, *in.Y)
+	case "arrange":
+		err = p.Arrange(ctx, id, in.Places)
 	case "memo":
 		var cid string
 		cid, err = p.AddMemo(ctx, id, in.Text, in.X, in.Y)

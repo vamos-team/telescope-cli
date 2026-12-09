@@ -3,6 +3,7 @@ package canvas
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -55,7 +56,7 @@ func (u *User) send(ctx context.Context, id string, events []event) error {
 	if err != nil {
 		return explain(err)
 	}
-	if resp.nothing(events) {
+	if resp.nothing(events) || (IsLocal(id) && resp.FirstChangedLayer == nil) { // 내 컴퓨터 페이지는 실제로 바뀌었는지 정확히 안다
 		return errors.New("바뀐 것이 없습니다. 이미 지워진 카드일 수 있습니다")
 	}
 	return nil
@@ -96,6 +97,30 @@ func (u *User) Move(ctx context.Context, id, cardID string, x, y float64) error 
 		return err
 	}
 	return u.send(ctx, id, []event{{"type": "move_card", "cardId": cardID, "x": x, "y": y}})
+}
+
+// Place 는 여러 카드의 자리를 한 번에 바꾼다(정리 단추). 이미 지워진 카드는 건너뛴다.
+type Place struct {
+	Card string  `json:"card"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+}
+
+func (u *User) Arrange(ctx context.Context, id string, places []Place) error {
+	if len(places) == 0 {
+		return errors.New("옮길 카드가 없습니다")
+	}
+	if len(places) > maxArrange {
+		return fmt.Errorf("한 번에 %d장까지만 옮길 수 있습니다", maxArrange)
+	}
+	events := make([]event, 0, len(places))
+	for _, p := range places {
+		if err := needUUID("card", p.Card); err != nil {
+			return err
+		}
+		events = append(events, event{"type": "move_card", "cardId": p.Card, "x": p.X, "y": p.Y})
+	}
+	return u.send(ctx, id, events)
 }
 
 // AddMemo 는 메모 카드를 올리고 그 번호를 돌려준다. 자리를 주지 않으면 빈 곳에 놓는다.

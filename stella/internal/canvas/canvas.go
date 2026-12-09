@@ -18,12 +18,15 @@ import (
 )
 
 const (
-	base       = "/api/v1/canvases"
-	maxCards   = 200  // 한 번에 돌려주는 카드·연결 수
-	maxText    = 500  // 메모 글 한 건의 최대 글자 수
-	maxEvents  = 500  // 서버가 한 묶음에 받는 이벤트 수
-	maxChanges = 100  // 달라진 것 목록의 최대 줄 수
-	maxMemoIn  = 4000 // 메모로 보낼 수 있는 글자 수(stella 쪽 제한)
+	base         = "/api/v1/canvases"
+	maxCards     = 200  // 한 번에 돌려주는 카드·연결 수
+	maxText      = 500  // 메모 글 한 건의 최대 글자 수
+	maxEvents    = 500  // 서버가 한 묶음에 받는 이벤트 수
+	maxChanges   = 100  // 달라진 것 목록의 최대 줄 수
+	maxMemoIn    = 4000 // 메모로 보낼 수 있는 글자 수(stella 쪽 제한)
+	manyMoves    = 4    // 이만큼 넘게 자리만 바뀌면 canvas_changes 에서 한 줄로 줄인다
+	maxArrange   = 300  // 한 번에 다시 놓을 수 있는 카드 수(화면은 이보다 많으면 나눠 보낸다)
+	maxMovedList = 20   // 자리가 바뀐 카드를 한 줄로 줄일 때 이름을 보이는 수
 )
 
 // 서버 응답의 사람. 이름·부서는 없을 수 있다.

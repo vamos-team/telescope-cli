@@ -34,6 +34,12 @@ header#top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; 
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
 .badge.local { background: var(--file); color: var(--file-t); }
 .tools { display: flex; gap: 6px; }
+select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; padding: 4px 6px; }
+button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+#arrangeBar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 13px; background: var(--summary); color: var(--summary-t); }
+#arrangeBar span { flex: 1; }
+.group { position: absolute; border: 1px dashed var(--line-strong); border-radius: 14px; background: rgba(127,127,127,.05); pointer-events: none; }
+.group span { position: absolute; top: 8px; left: 14px; right: 14px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #notice { padding: 6px 16px; font-size: 13px; background: var(--accent-bg); color: var(--accent); }
 #notice.error { background: rgba(226,75,74,.14); color: var(--danger); }
 main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; }

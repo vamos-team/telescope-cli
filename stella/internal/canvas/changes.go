@@ -418,6 +418,7 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 
 	lines := []string{}
 	add := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
+	var moves, moved []string // 자리가 바뀐 카드. 많으면 좌표 없이 어떤 카드인지만 한 줄로 줄인다(정리 단추로 한꺼번에 옮긴 경우 등)
 
 	for _, cid := range sortedKeys(cur.Cards) {
 		c := cur.Cards[cid]
@@ -434,7 +435,8 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 			continue
 		}
 		if o.X != c.X || o.Y != c.Y {
-			add("카드 이동: %s %s → %s", describe(cid, c), pos(o.X, o.Y), pos(c.X, c.Y))
+			moves = append(moves, fmt.Sprintf("카드 이동: %s %s → %s", describe(cid, c), pos(o.X, o.Y), pos(c.X, c.Y)))
+			moved = append(moved, describe(cid, c))
 		}
 		if o.Text != c.Text {
 			add("메모 수정: %s%s\n  새 글: %s", describe(cid, c), by(who(cid, "메모를 고침")), cut(c.Text, maxText))
@@ -456,6 +458,15 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 			}
 			add("카드 내용 변경: %s (%s이 달라졌습니다)%s", describe(cid, c), what, by(who(cid, "")))
 		}
+	}
+	if len(moves) >= manyMoves {
+		list := moved
+		if len(list) > maxMovedList {
+			list = append(list[:maxMovedList:maxMovedList], fmt.Sprintf("외 %d장", len(moved)-maxMovedList))
+		}
+		add("카드 %d장의 자리가 바뀌었습니다(내용은 그대로입니다. 새 자리는 open_canvas 로 볼 수 있습니다): %s", len(moves), strings.Join(list, ", "))
+	} else {
+		lines = append(lines, moves...)
 	}
 	for _, cid := range sortedKeys(old.Cards) {
 		if _, ok := cur.Cards[cid]; !ok {
