@@ -26,7 +26,7 @@ button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--danger); }
 textarea { font: inherit; color: inherit; background: var(--surface); width: 100%; min-height: 110px;
-  border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px; resize: vertical; }
+  border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px; resize: vertical; max-height: 50vh; overflow-y: auto; }
 header#top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .title { flex: 1 1 220px; min-width: 200px; }
 #name { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -68,7 +68,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .card.linking { outline: 2px dashed var(--accent); outline-offset: 3px; }
 .card .k { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 5px; margin-bottom: 4px; }
 .card > .t { font-size: 13px; font-weight: 600; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.card > .t.memo { font-weight: 400; white-space: pre-wrap; -webkit-line-clamp: 7; }
+.card > .t.memo { font-weight: 400; white-space: pre-wrap; display: block; -webkit-line-clamp: unset; max-height: 11.5em; overflow-y: auto; overscroll-behavior: contain; }
 .card .s { font-size: 12px; margin-top: 4px; color: var(--muted); }
 .card .s div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .s .v { display: flex; gap: 8px; } .card .s .v span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; }

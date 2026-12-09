@@ -385,12 +385,21 @@
   // 판은 스크롤하지 않고 보기 위치로만 움직입니다(포커스 이동 등으로 스크롤되면 되돌립니다).
   board.addEventListener("scroll", function () { board.scrollTop = 0; board.scrollLeft = 0; });
 
-  board.addEventListener("wheel", function (e) {
-    var inner = e.target.closest && e.target.closest(".detail, .pop");
-    if (inner && !e.ctrlKey && !e.metaKey) { // 펼친 내용은 그 안(표가 넓으면 그 표)에서 스크롤합니다
-      var tw = e.target.closest(".tw");
-      if ((e.deltaY && inner.scrollHeight > inner.clientHeight) || (e.deltaX && tw && tw.scrollWidth > tw.clientWidth)) return;
+  function scrollable(el, dx, dy) {
+    for (; el && el !== board && el.nodeType === 1; el = el.parentElement) {
+      var cs = getComputedStyle(el);
+      if (dy && /auto|scroll/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) {
+        if ((dy > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) || (dy < 0 && el.scrollTop > 0)) return true;
+      }
+      if (dx && /auto|scroll/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1) {
+        if ((dx > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1) || (dx < 0 && el.scrollLeft > 0)) return true;
+      }
     }
+    return false;
+  }
+  board.addEventListener("wheel", function (e) {
+    // 마우스 아래에 아직 더 스크롤할 수 있는 칸(메모 글, 글 쓰는 칸, 펼친 내용, 넓은 표)이 있으면 그 칸을 스크롤합니다
+    if (!e.ctrlKey && !e.metaKey && scrollable(e.target, e.deltaX, e.deltaY)) return;
     e.preventDefault();
     var r = board.getBoundingClientRect();
     if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.0025), e.clientX - r.left, e.clientY - r.top);
@@ -597,7 +606,9 @@
     var cancel = h("button", { type: "button", text: "되돌리기" });
     var row = h("div", { class: "row" }, btn, cancel);
     row.hidden = true;
-    ta.addEventListener("input", function () { state.editing = ta.value !== str(value); row.hidden = !state.editing; });
+    function grow() { ta.style.height = "auto"; ta.style.height = Math.max(110, ta.scrollHeight + 2) + "px"; } // 글 길이만큼 늘리고, 화면 절반을 넘으면 안에서 스크롤
+    ta.addEventListener("input", function () { state.editing = ta.value !== str(value); row.hidden = !state.editing; grow(); });
+    requestAnimationFrame(grow);
     cancel.addEventListener("click", function () { ta.value = str(value); state.editing = false; row.hidden = true; });
     btn.addEventListener("click", function () {
       if (!allowEmpty && !ta.value.trim()) { notice("메모 카드의 글은 비울 수 없습니다. 지우려면 카드 지우기를 눌러 주세요.", true); return; }
