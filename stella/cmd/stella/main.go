@@ -911,25 +911,27 @@ func runChat(o chatOpts) error {
 		},
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
+			case "open", "열기":
+				return chatWords(capture(func() error { return pageOpen(false) })), true
 			case "page", "canvas":
 				if len(args) == 1 && args[0] == "open" { // 대화 화면이 켜져 있는 동안 브라우저 화면도 떠 있게 기다리지 않는다
-					return capture(func() error { return pageOpen(false) }), true
+					return chatWords(capture(func() error { return pageOpen(false) })), true
 				}
-				return capture(func() error { return runPage(args) }), true
+				return chatWords(capture(func() error { return runPage(args) })), true
 			case "status":
-				return capture(runStatus), true
+				return chatWords(capture(runStatus)), true
 			case "share":
 				if len(args) > 0 {
 					return "대화 중에는 \"홍길동 님을 이 페이지에 초대해 줘\"처럼 말로 부탁해 주세요. 직접 하려면 대화 밖에서 stella share add <이름> 을 씁니다.", true
 				}
-				return capture(func() error { return runShare(nil) }), true
+				return chatWords(capture(func() error { return runShare(nil) })), true
 			case "model":
 				once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
-				return capture(func() error { return runModel(args) }), true
+				return chatWords(capture(func() error { return runModel(args) })), true
 			}
 			return "", false
 		},
-		Explain: auth.Explain,
+		Explain: func(err error) string { return chatWords(auth.Explain(err)) },
 		View:    openView,
 		Home:    home,
 		Pages: func() ([]chat.Page, string, error) {
@@ -1349,6 +1351,22 @@ func capture(fn func() error) string {
 	}
 	return text
 }
+
+// chatWords 는 터미널 명령(stella page 등)으로 적힌 안내를 대화 화면에서 칠 명령(/page 등)으로 바꾼다.
+// 같은 안내를 대화 밖(stella page 처럼 바로 실행)과 대화 안(/page) 두 곳에서 보이기 때문이다.
+func chatWords(text string) string {
+	return chatWordsR.Replace(text)
+}
+
+var chatWordsR = strings.NewReplacer(
+	"초대하려면: stella share add <이름>", "초대하려면 \"홍길동 님을 이 페이지에 초대해 줘\"처럼 말로 부탁해 주세요",
+	"stella page open", "/open",
+	"stella page", "/page",
+	"stella model", "/model",
+	"stella login", "/login",
+	"stella status", "/status",
+	"stella share", "/share",
+)
 
 // isLocalID 는 canvas.IsLocal 이다. runStatusline 처럼 canvas 라는 이름의 변수가 패키지를 가리는 곳에서 쓴다.
 func isLocalID(id string) bool { return canvas.IsLocal(id) }

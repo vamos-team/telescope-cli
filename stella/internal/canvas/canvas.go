@@ -606,10 +606,14 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 		{
 			Name: "add_dashboard_card",
-			Description: "대시보드의 차트 한 칸을 페이지에 카드로 올립니다. " +
+			Description: "대시보드의 그림 한 칸을 페이지에 카드로 올립니다. 그림의 숫자는 telescope 가 계산합니다. " +
+				"panel 은 v2:종류:회사:기간:기준:단위 모양입니다. 종류는 kpis(요약 지표), perf_combo(매출·영업이익과 영업이익률), margin_lines(영업이익률·순이익률), " +
+				"growth_rev_op(매출·영업이익 성장률), stab_ratios(부채비율·유동비율), bs_le(부채와 자본), cf_act(현금흐름과 FCF), capex_combo(CapEx와 감가상각비), peer_opm(3사 영업이익률 순위)이고, " +
+				"회사는 SKT, KT, LGU+(peer_opm 은 칠해 보일 회사), 기간은 y(연간) 또는 q(분기), 기준은 consolidated(연결) 또는 separate(별도), 단위는 eok(억원), bil(십억원), tril(조원)입니다. " +
+				"kpis, stab_ratios, bs_le, cf_act, capex_combo, peer_opm 은 연간으로만 그려지니 기간에 y 를 넣습니다. 예: v2:perf_combo:KT:q:consolidated:eok. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
-				"panel": tool.Prop("string", "대시보드 칸의 이름(ID)입니다. 화면에서 쓰는 값을 그대로 넣습니다. 예: kpis, op_bridge, cf_fcf, peer_opm"),
+				"panel": tool.Prop("string", "대시보드 칸의 이름입니다. v2:종류:회사:기간:기준:단위 모양으로 넣습니다. 예: v2:cf_act:SKT:y:consolidated:eok"),
 			}), "panel"),
 			Run: s.addDash,
 		},
