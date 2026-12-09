@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"stella/internal/canvas"
+	"stella/internal/report"
 )
 
 //go:embed static
@@ -53,6 +54,7 @@ type Options struct {
 	ReadFile func(dir, rel string) (string, error)                                               // 사내 자료 읽기(local.ReadText)
 	Dir      func() string                                                                       // 지금 정해 둔 사내 자료 폴더. 대화 중 /folder 로 바뀔 수 있어 읽을 때마다 묻는다
 	Explain  func(error) string
+	Chart    func(ctx context.Context, req map[string]any) (*report.Spec, error) // telescope 가 계산한 그림 자료(대시보드 카드)
 }
 
 // Server 는 띄운 화면이다.
@@ -147,7 +149,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/stamp":
 		out = map[string]any{"stamp": s.o.Page.Stamp(s.o.ID)}
 	case r.Method == http.MethodGet && r.URL.Path == "/api/card":
-		out, err = s.card(ctx, r.URL.Query().Get("id"))
+		out, err = s.card(ctx, r.URL.Query().Get("id"), r.URL.Query().Get("unit"))
 	case r.Method == http.MethodPost && r.URL.Path == "/api/do":
 		out, err = s.do(ctx, r)
 	default:
@@ -232,7 +234,7 @@ func (s *Server) findCard(ctx context.Context, cardID string) (map[string]any, e
 }
 
 // card 는 카드의 내용을 읽는다. 표와 문서는 telescope 에서, 사내 자료는 이 컴퓨터에서 읽는다.
-func (s *Server) card(ctx context.Context, cardID string) (map[string]any, error) {
+func (s *Server) card(ctx context.Context, cardID, unit string) (map[string]any, error) {
 	c, err := s.findCard(ctx, cardID)
 	if err != nil {
 		return nil, err
@@ -258,6 +260,10 @@ func (s *Server) card(ctx context.Context, cardID string) (map[string]any, error
 		return map[string]any{"doc": d}, nil
 	case "file":
 		return s.file(str("path"), num(c["from"]), num(c["to"]))
+	case "dash":
+		return s.dash(ctx, str("panel"))
+	case "compare", "chart":
+		return s.compare(ctx, c, unit)
 	}
 	return map[string]any{}, nil
 }

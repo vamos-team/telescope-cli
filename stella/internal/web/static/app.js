@@ -23,7 +23,7 @@
   var board = $("board"), world = $("world"), svg = $("links"), panel = null; // 펼친 카드나 작은 창의 내용 칸(그때그때 바뀝니다)
 
   var state = {
-    page: null, stamp: "", cards: [], links: [], byId: {}, raw: {},
+    page: null, stamp: "", cards: [], links: [], byId: {}, raw: {}, snipKey: {},
     sel: null,          // {type:"card"|"link"|"new", id}
     linkFrom: null,     // 잇기 중인 카드 번호
     view: { x: 40, y: 40, z: 1 },
@@ -167,7 +167,7 @@
       case "table": return state.titles[c.card_id] || ("공시 표 " + str(c.table_id));
       case "doc": return state.titles[c.card_id] || ("문서 " + str(c.doc_id));
       case "file": return str(c.path) + range(c);
-      case "dash": return "지표 " + str(c.panel);
+      case "dash": return state.titles[c.card_id] || ("지표 " + str(c.panel));
       case "compare": case "chart": return "표 " + ((c.sources || []).length) + "장을 묶은 카드";
     }
     return c.kind;
@@ -197,7 +197,7 @@
   var titleQueue = [], titleRunning = 0;
   function fetchTitles() {
     state.cards.forEach(function (c) {
-      var need = c.kind === "file" ? !state.snips[c.card_id] : (c.kind === "table" || c.kind === "doc") && (!state.snips[c.card_id] || !state.titles[c.card_id]);
+      var need = CHARTY[c.kind] ? state.snipKey[c.card_id] !== keyOf(c) : c.kind === "file" ? !state.snips[c.card_id] : (c.kind === "table" || c.kind === "doc") && (!state.snips[c.card_id] || !state.titles[c.card_id]);
       if (need && titleQueue.indexOf(c.card_id) < 0) titleQueue.push(c.card_id);
     });
     pump();
@@ -206,9 +206,12 @@
     while (titleRunning < 3 && titleQueue.length) {
       var id = titleQueue.shift();
       titleRunning++;
-      content(id).then(function (id) {
+      var p = content(id);
+      p.then(function (id, p) {
         return function (j) {
-          var t = j.table ? tableTitle(j.table) : j.doc ? docTitle(j.doc) : "";
+          if (state.content[id] && state.content[id].p !== p) return; // 그사이 다시 받기 시작한 낡은 응답은 버린다
+          if (state.byId[id]) state.snipKey[id] = keyOf(state.byId[id]);
+          var t = j.table ? tableTitle(j.table) : j.doc ? docTitle(j.doc) : j.chart && state.byId[id] && state.byId[id].kind === "dash" ? str(j.chart.title) : "";
           var co = j.table ? j.table.company : j.doc ? j.doc.company : "";
           if (co) state.company[id] = co;
           if (t) { state.titles[id] = t; var el = document.querySelector('[data-id="' + id + '"] > .t'); if (el) el.textContent = t; }
@@ -221,8 +224,9 @@
             if (card && old) card.replaceChild(snipEl(c), old);
           }
         };
-      }(id)).catch(function (id) {
+      }(id, p)).catch(function (id) {
         return function (e) {
+          if (state.byId[id]) state.snipKey[id] = keyOf(state.byId[id]); // 실패해도 같은 내용이면 다시 받지 않는다(다시 읽기로 새로 받는다)
           state.snips[id] = [{ hint: "내용을 읽지 못했습니다: " + e.message }];
           var card = world.querySelector('[data-id="' + id + '"]'), old = card && card.querySelector(".s");
           if (card && old && state.byId[id]) card.replaceChild(snipEl(state.byId[id]), old);
@@ -230,12 +234,22 @@
       }(id)).then(function () { titleRunning--; pump(); drawLinks(); drawFrames(); });
     }
   }
+  // keyOf 는 카드 내용을 다시 받아야 하는지 가르는 열쇠다. 비교 카드는 묶인 표 카드의 고른 행·열과 고른 단위도 담는다.
+  function keyOf(c) {
+    var srcs = (c.sources || []).map(function (s) {
+      var x = state.byId[s];
+      return x ? [s, x.table_id, (x.rows || []).join(","), (x.cols || []).join(","), str(x.period_col)].join("/") : s + "/없음";
+    }).join(";");
+    var unit = c.kind === "compare" || c.kind === "chart" ? $("unit").value : "";
+    return [c.kind, c.table_id, c.doc_id, c.path, c.from, c.to, c.panel, srcs, unit].join("|");
+  }
   function content(id) {
     var c = state.byId[id];
-    var k = c ? [c.kind, c.table_id, c.doc_id, c.path, c.from, c.to].join("|") : id;
+    var unit = c && (c.kind === "compare" || c.kind === "chart") ? $("unit").value : ""; // 비교 그림은 고른 단위로 서버가 그린다
+    var k = c ? keyOf(c) : id;
     var have = state.content[id];
     if (have && have.k === k) return have.p;
-    var p = api("GET", "/api/card?id=" + encodeURIComponent(id));
+    var p = api("GET", "/api/card?id=" + encodeURIComponent(id) + (unit ? "&unit=" + encodeURIComponent(unit) : ""));
     state.content[id] = { k: k, p: p };
     p.catch(function () { if (state.content[id] && state.content[id].p === p) delete state.content[id]; });
     return p;
@@ -297,6 +311,8 @@
       var d = j.doc, kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
       out.push({ hint: [kinds[d.kind] || d.kind, d.date].filter(Boolean).join(" · ") });
       if (d.summary) out.push({ sum: d.summary });
+    } else if (j.chart) {
+      out.push({ chart: j.chart });
     } else if (j.lines) {
       out.push({ pre: j.lines.slice(0, 4).map(function (l) { return String(l.n).padStart(3) + " " + str(l.text).replace(/\t/g, "  "); }).join("\n") });
       if (!j.lines.length && j.note) out.push({ hint: j.note });
@@ -306,13 +322,14 @@
   function snipEl(c) {
     var xs = state.snips[c.card_id];
     if (!xs) {
-      if (c.kind === "table" || c.kind === "doc" || c.kind === "file") return h("div", { class: "s", text: "불러오는 중입니다…" });
+      if (c.kind === "table" || c.kind === "doc" || c.kind === "file" || CHARTY[c.kind]) return h("div", { class: "s", text: "불러오는 중입니다…" });
       return h("div", { class: "s" });
     }
     return h("div", { class: "s" }, xs.map(function (x) {
       if (x.v) return h("div", { class: "v" }, h("span", { text: x.v[0] }), h("span", { text: x.v[1] }));
       if (x.sum) return h("div", { class: "sum", text: x.sum });
       if (x.pre) return h("pre", { text: x.pre });
+      if (x.chart) return chartEl(x.chart, true);
       return h("div", { text: x.hint });
     }));
   }
@@ -680,7 +697,49 @@
   }
 
   // ---- 카드 내용 ----
+  // ---- 그림(대시보드·비교 카드) ----
+  var CHARTY = { dash: 1, compare: 1, chart: 1 };
+  // chartEl 은 서버가 보고서와 같은 방식으로 그린 그림(SVG)과 범례, 요약 지표를 붙인다. small 이면 카드 맛보기용이다.
+  function chartEl(ch, small) {
+    var box = h("div", { class: "chartbox" + (small ? " small" : "") });
+    if (ch.sub) box.appendChild(h("div", { class: "hint", text: ch.sub }));
+    if (ch.svg) {
+      var doc = new DOMParser().parseFromString(ch.svg, "image/svg+xml");
+      if (!doc.getElementsByTagName("parsererror").length) box.appendChild(document.importNode(doc.documentElement, true));
+      else box.appendChild(h("div", { class: "hint", text: "그림을 그리지 못했습니다." }));
+    }
+    if (ch.legend && ch.legend.length) {
+      box.appendChild(h("div", { class: "legend" }, ch.legend.map(function (l) {
+        var dot = h("i"); dot.style.background = l.color; // 색은 서버가 정한 계열 색
+        return h("span", null, dot, str(l.name));
+      })));
+    }
+    if (ch.cards && ch.cards.length) {
+      box.appendChild(h("div", { class: "kpis" }, (small ? ch.cards.slice(0, 4) : ch.cards).map(function (k) {
+        return h("div", { class: "kpi" }, h("div", { class: "hint", text: str(k.name) + (k.period ? " · " + k.period : "") }),
+          h("b", { text: str(k.value) + (k.unit ? " " + k.unit : "") }),
+          k.change ? h("div", { class: k.up ? "up" : "down", text: k.change }) : null);
+      })));
+    }
+    if (ch.note) box.appendChild(h("div", { class: "hint", text: ch.note }));
+    if (ch.missing && !small) box.appendChild(h("p", { class: "hint", text: ch.missing }));
+    return box;
+  }
+
   function renderContent(body, c, j) {
+    if (j.chart) {
+      var cbox = chartEl(j.chart, false);
+      body.appendChild(cbox);
+      if (c.kind !== "dash") body._rerender = function () { // 단위를 바꾸면 그림만 새 단위로 다시 받는다
+        content(c.card_id).then(function (j2) {
+          if (!j2.chart || !cbox.parentNode) return;
+          var nb = chartEl(j2.chart, false);
+          cbox.parentNode.replaceChild(nb, cbox); cbox = nb;
+        }).catch(function () {});
+      };
+      if (c.kind !== "dash") body.appendChild(h("p", { class: "hint", text: "묶인 표의 숫자는 판의 공시 표 카드에서 봅니다." }));
+      return;
+    }
     if (j.table) return renderTable(body, c, j.table);
     if (j.doc) return renderDoc(body, j.doc);
     if (j.lines) return renderFile(body, j);
@@ -739,7 +798,12 @@
   }
   function restyle() {
     sessionStorage.setItem(UNIT_KEY, $("unit").value);
-    Object.keys(state.raw).forEach(function (id) { if (state.byId[id]) state.snips[id] = makeSnip(state.byId[id], state.raw[id]); });
+    Object.keys(state.raw).forEach(function (id) {
+      var c = state.byId[id];
+      if (!c) return;
+      if (c.kind === "compare" || c.kind === "chart") return; // 비교 그림은 새 단위로 다시 받는다(fetchTitles 가 열쇠로 가린다)
+      state.snips[id] = makeSnip(c, state.raw[id]);
+    });
     var keep = state.editing;
     if (keep) { // 쓰던 글이 있으면 펼친 카드는 그대로 두고 맛보기만 바꾼다
       Array.prototype.forEach.call(world.querySelectorAll(".card"), function (el) {
@@ -750,6 +814,7 @@
         Array.prototype.forEach.call(box.querySelectorAll("*"), function (n) { if (n._rerender) n._rerender(); });
       });
     } else draw();
+    fetchTitles();
     status("표 금액을 " + $("unit").selectedOptions[0].textContent + "(으)로 보입니다. 보기만 바뀌고 페이지에는 저장하지 않습니다.");
   }
 
@@ -1277,7 +1342,7 @@
   $("btnIn").addEventListener("click", function () { zoom(1.2); });
   $("btnOut").addEventListener("click", function () { zoom(1 / 1.2); });
   $("btnReload").addEventListener("click", function () {
-    state.content = {}; state.titles = {}; state.snips = {}; state.raw = {};
+    state.content = {}; state.titles = {}; state.snips = {}; state.raw = {}; state.snipKey = {};
     load(false).then(function () { notice("페이지를 다시 읽었습니다."); }).catch(function (e) { notice(e.message, true); });
   });
   document.addEventListener("keydown", function (e) {

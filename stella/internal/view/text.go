@@ -4,8 +4,9 @@ package view
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
+
+	"stella/internal/report"
 )
 
 // runeW 는 글자 하나가 터미널에서 차지하는 칸 수다. 한글과 한자는 두 칸이다.
@@ -130,16 +131,8 @@ func scale(unit string, vals []float64) (div float64, label string) {
 	return 1, unit
 }
 
-// keepUnitRe 는 금액 표 안에서도 단위를 바꾸면 안 되는 행(주당 금액, 주식 수, 비율)의 계정 이름이다.
-// 행마다 단위가 오지 않아(표 하나에 단위 하나) 이름으로 가린다. 브라우저 화면의 keepUnit 과 같다.
-var (
-	keepUnitRe = regexp.MustCompile(`(?i)주당|\b(EPS|BPS|DPS)\b|주식\s*수|주식의\s*수|발행주식|\(주\)|%|(율|비율|배수)\s*(\([^)]*\))?\s*$`)
-	notPerRe   = regexp.MustCompile(`주\s*당기`) // "보통주 당기순이익"의 "주 당기"는 주당이 아니다
-)
-
-func perShare(label string) bool {
-	return keepUnitRe.MatchString(notPerRe.ReplaceAllString(label, ""))
-}
+// perShare 는 단위를 바꾸지 않을 행(주당 금액, 주식 수, 비율)인지 본다. 규칙은 보고서 쪽과 같다.
+func perShare(label string) bool { return report.KeepUnit(label) }
 
 // number 는 값 하나를 적는다. 소수가 있는 값(비율 등)은 소수 둘째 자리까지 적는다.
 func number(v, div float64) string {

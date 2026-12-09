@@ -1234,7 +1234,7 @@ func openView() (string, error) {
 	run := toolRunner(c, cfg)
 	var open func() error
 	if canvas.IsLocal(id) {
-		open = func() error { return openLocalPage(id, user, run) }
+		open = func() error { return openLocalPage(id, user, run, report.ChartFetcher(c)) }
 	} else {
 		open = func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() }
 	}
@@ -1404,7 +1404,7 @@ var (
 )
 
 // startLocalPage 는 내 컴퓨터 페이지의 브라우저 화면을 띄운다(이미 떠 있으면 그것을 쓴다).
-func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error)) (*web.Server, error) {
+func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error), chart func(ctx context.Context, req map[string]any) (*report.Spec, error)) (*web.Server, error) {
 	pageServersMu.Lock()
 	defer pageServersMu.Unlock()
 	if s, ok := pageServers[id]; ok {
@@ -1421,7 +1421,7 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 		}
 		return cfg.InternalDir
 	}
-	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain})
+	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain, Chart: chart})
 	if err != nil {
 		return nil, err
 	}
@@ -1429,8 +1429,8 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 	return s, nil
 }
 
-func openLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error)) error {
-	s, err := startLocalPage(id, user, run)
+func openLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error), chart func(ctx context.Context, req map[string]any) (*report.Spec, error)) error {
+	s, err := startLocalPage(id, user, run, chart)
 	if err != nil {
 		return err
 	}
@@ -1461,7 +1461,7 @@ func pageOpen(wait bool) error {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
 	user := canvas.ForUser(c, localPages(cfg))
-	s, err := startLocalPage(id, user, toolRunner(c, cfg))
+	s, err := startLocalPage(id, user, toolRunner(c, cfg), report.ChartFetcher(c))
 	if err != nil {
 		return err
 	}

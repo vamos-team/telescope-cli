@@ -105,3 +105,27 @@ footer#status { padding: 6px 16px; font-size: 12px; color: var(--muted); border-
 
 .card.open > .t.memo { display: none; }
 .tw { overflow-x: auto; }
+/* 그림(대시보드·비교 카드). 그리기는 보고서와 같다 */
+.chartbox svg { width: 100%; height: auto; display: block; margin-top: 4px; }
+.chartbox svg .grid { stroke: var(--line); stroke-width: 1; }
+.chartbox svg .axis { stroke: #9aa5b1; stroke-width: 1; }
+.chartbox svg .ref { stroke: #9aa5b1; stroke-width: 1; stroke-dasharray: 4 4; }
+.chartbox svg text { font-family: inherit; }
+.chartbox svg .ax { font-size: 11px; fill: var(--muted); }
+.chartbox svg .val { font-size: 10.5px; fill: var(--text); }
+.chartbox svg .lbl { font-size: 13px; fill: var(--text); }
+.chartbox svg .b { font-weight: 700; }
+.chartbox .legend { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--text); margin-top: 4px; white-space: normal; }
+.chartbox .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; }
+.chartbox .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 6px; }
+.chartbox .kpi { border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; white-space: normal; }
+.chartbox .kpi b { display: block; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
+.chartbox .kpi .up { color: #2f7d4f; font-size: 11.5px; } .chartbox .kpi .down { color: #b54a3c; font-size: 11.5px; }
+.card .s .chartbox div { white-space: normal; }
+.chartbox.small .kpis { grid-template-columns: 1fr 1fr; } .chartbox.small .kpi b { font-size: 13px; }
+.chartbox.small .legend { font-size: 11px; }
+/* 맛보기 그림은 카드 폭에 맞춰 줄어드니 글자를 키우고 막대 위 값은 숨긴다(펼치면 다 보인다) */
+.chartbox.small svg { overflow: visible; }
+.chartbox.small svg .ax { font-size: 17px; }
+.chartbox.small svg .lbl { font-size: 24px; }
+.chartbox.small svg .val { display: none; }
