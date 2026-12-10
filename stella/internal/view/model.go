@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,6 +18,9 @@ type Source struct {
 	AddTable func(ctx context.Context, tableID string, rows, cols []int) error
 	AddDoc   func(ctx context.Context, docID string) error
 	Remove   func(ctx context.Context, cardID string) error
+	// Calc 는 계산 카드의 규격(spec)을 계산해 calculate 도구와 같은 모양의 결과를 돌려준다.
+	// 비우면 Tool 로 calculate 를 부른다.
+	Calc func(ctx context.Context, spec map[string]any) (map[string]any, error)
 	// Explain 은 오류를 사용자에게 보일 한 줄로 바꾼다.
 	Explain func(error) string
 }
@@ -31,6 +35,8 @@ type card struct {
 	rows, cols     []int
 	sources        []string
 	x, y           float64
+	title          string         // 계산 카드의 제목
+	spec           map[string]any // 계산 카드의 계산 규격
 }
 
 type link struct{ id, a, b, memo string }
@@ -266,7 +272,8 @@ func (m *model) apply(data map[string]any, keep string) {
 	for _, c := range list(data["cards"]) {
 		k := &card{id: str(c, "card_id"), kind: str(c, "kind"), tableID: str(c, "table_id"), docID: str(c, "doc_id"),
 			panel: str(c, "panel"), text: str(c, "text"), by: str(c, "created_by"), rows: ints(c["rows"]), cols: ints(c["cols"]),
-			path: str(c, "path")}
+			path: str(c, "path"), title: str(c, "title")}
+		k.spec, _ = c["spec"].(map[string]any)
 		if f, ok := c["from"].(float64); ok {
 			k.from = int(f)
 		}
@@ -444,7 +451,17 @@ func (m *model) fetch(c *card) {
 		m.fetchDoc(c.docID)
 	case "file":
 		m.get("f:"+c.path, "read_internal_file", map[string]any{"path": c.path, "max_chars": 100000})
+	case "calc":
+		if c.spec != nil {
+			m.get(calcKey(c), "calculate", c.spec)
+		}
 	}
+}
+
+// calcKey 는 계산 카드의 결과를 받아 두는 이름이다. 같은 규격이면 한 번만 계산한다.
+func calcKey(c *card) string {
+	b, _ := json.Marshal(c.spec)
+	return "c:" + string(b)
 }
 
 func (m *model) fetchTable(id string) {
@@ -463,7 +480,13 @@ func (m *model) get(key, tool string, args map[string]any) {
 	m.run(func() func() {
 		c, cancel := ctx()
 		defer cancel()
-		res, err := m.src.Tool(c, tool, args)
+		var res map[string]any
+		var err error
+		if tool == "calculate" && m.src.Calc != nil {
+			res, err = m.src.Calc(c, args)
+		} else {
+			res, err = m.src.Tool(c, tool, args)
+		}
 		return func() {
 			delete(m.loading, key)
 			if err != nil {
@@ -552,6 +575,11 @@ func (m *model) title(c *card) string {
 		return c.panel
 	case "file":
 		return c.path + LineRange(c.from, c.to)
+	case "calc":
+		if c.title != "" {
+			return c.title
+		}
+		return "계산"
 	}
 	return c.kind
 }

@@ -26,6 +26,7 @@ import (
 	"stella/internal/analyst"
 	"stella/internal/api"
 	"stella/internal/auth"
+	"stella/internal/calc"
 	"stella/internal/canvas"
 	"stella/internal/chat"
 	"stella/internal/config"
@@ -139,8 +140,9 @@ func tools(cfg *config.Config) []tool.Tool {
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, localPages(cfg), current, setCurrent)...)
 	out = append(out, analyst.Tools(c)...)
+	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
-	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, Page: func(ctx context.Context) (*report.Page, error) {
+	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.InternalDir), Page: func(ctx context.Context) (*report.Page, error) {
 		if cfg.CanvasID == "" {
 			return nil, nil
 		}
@@ -1308,7 +1310,7 @@ func openView() (string, error) {
 	run := toolRunner(c, cfg)
 	var open func() error
 	if canvas.IsLocal(id) {
-		open = func() error { return openLocalPage(id, user, run, report.ChartFetcher(c)) }
+		open = func() error { return openLocalPage(id, user, run, report.ChartFetcher(c), calcRunner(c)) }
 	} else {
 		open = func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() }
 	}
@@ -1466,6 +1468,7 @@ func markName(m map[string]any) string {
 // toolRunner 는 이름으로 조회 도구를 불러 결과를 JSON 모양 그대로 돌려준다. 페이지 화면이 쓴다.
 func toolRunner(c *api.Client, cfg *config.Config) func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
+	lookup = append(lookup, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	return func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		for _, t := range lookup {
 			if t.Name != name {
@@ -1494,7 +1497,7 @@ var (
 )
 
 // startLocalPage 는 내 컴퓨터 페이지의 브라우저 화면을 띄운다(이미 떠 있으면 그것을 쓴다).
-func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error), chart func(ctx context.Context, req map[string]any) (*report.Spec, error)) (*web.Server, error) {
+func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error), chart func(ctx context.Context, req map[string]any) (*report.Spec, error), calcRun func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error)) (*web.Server, error) {
 	pageServersMu.Lock()
 	defer pageServersMu.Unlock()
 	if s, ok := pageServers[id]; ok {
@@ -1511,7 +1514,7 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 		}
 		return cfg.InternalDir
 	}
-	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain, Chart: chart})
+	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain, Chart: chart, Calc: calcRun})
 	if err != nil {
 		return nil, err
 	}
@@ -1519,8 +1522,8 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 	return s, nil
 }
 
-func openLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error), chart func(ctx context.Context, req map[string]any) (*report.Spec, error)) error {
-	s, err := startLocalPage(id, user, run, chart)
+func openLocalPage(id string, user *canvas.User, run func(ctx context.Context, name string, args map[string]any) (map[string]any, error), chart func(ctx context.Context, req map[string]any) (*report.Spec, error), calcRun func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error)) error {
+	s, err := startLocalPage(id, user, run, chart, calcRun)
 	if err != nil {
 		return err
 	}
@@ -1551,7 +1554,7 @@ func pageOpen(wait bool) error {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
 	user := canvas.ForUser(c, localPages(cfg))
-	s, err := startLocalPage(id, user, toolRunner(c, cfg), report.ChartFetcher(c))
+	s, err := startLocalPage(id, user, toolRunner(c, cfg), report.ChartFetcher(c), calcRunner(c))
 	if err != nil {
 		return err
 	}
@@ -1576,4 +1579,11 @@ func pageOpen(wait bool) error {
 	}
 	fmt.Println("브라우저 화면을 닫았습니다.")
 	return nil
+}
+
+// calcRunner 는 브라우저 화면의 계산 카드가 telescope 에서 값을 읽어 계산하는 함수다.
+func calcRunner(c *api.Client) func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error) {
+	return func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error) {
+		return calc.Run(ctx, c, sp, o)
+	}
 }

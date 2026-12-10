@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"stella/internal/calc"
 	"stella/internal/canvas"
 	"stella/internal/report"
 )
@@ -57,6 +58,10 @@ type Options struct {
 	Dir      func() string                                                                       // 지금 정해 둔 사내 자료 폴더. 대화 중 /folder 로 바뀔 수 있어 읽을 때마다 묻는다
 	Explain  func(error) string
 	Chart    func(ctx context.Context, req map[string]any) (*report.Spec, error) // telescope 가 계산한 그림 자료(대시보드 카드)
+	// Calc 는 계산 카드의 규격을 계산한다(calc.Run 에 telescope 클라이언트를 물린 것). 비우면 계산 카드를 그리지 못한다.
+	Calc func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error)
+	// CalcInternal 은 계산 카드의 사내 자료 값(파일 path 의 line 번째 줄)을 읽는다. 비우면 ReadFile 과 Dir 로 읽는다.
+	CalcInternal func(path string, line int) (string, error)
 }
 
 // Server 는 띄운 화면이다.
@@ -274,6 +279,8 @@ func (s *Server) card(ctx context.Context, cardID, unit string) (map[string]any,
 		return s.dash(ctx, str("panel"))
 	case "compare", "chart":
 		return s.compare(ctx, c, unit)
+	case "calc":
+		return s.calcCard(ctx, c)
 	}
 	return map[string]any{}, nil
 }

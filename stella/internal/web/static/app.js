@@ -15,7 +15,7 @@
   // 카드 종류 이름은 대화 화면과 /view 와 같은 낱말을 쓴다. 웹 AI 카드(AI 정리, 애널리스트 의견)는 보라 배지로 가른다.
   var KIND = {
     memo: ["메모", "memo"], table: ["공시 표", "table"], doc: ["문서", "doc"], file: ["사내 자료", "file"],
-    compare: ["비교", "other"], chart: ["시각화", "other"], dash: ["지표", "other"],
+    compare: ["비교", "other"], chart: ["시각화", "other"], dash: ["지표", "other"], calc: ["계산", "calc"],
     summary: ["웹 AI 정리", "ai"], analyst_view: ["애널리스트 의견", "ai"]
   };
 
@@ -341,6 +341,7 @@
       case "file": return str(c.path) + range(c);
       case "dash": return state.titles[c.card_id] || ("지표 " + str(c.panel));
       case "compare": case "chart": return "표 " + ((c.sources || []).length) + "장을 묶은 카드";
+      case "calc": return str(c.title) || "계산";
     }
     return c.kind;
   }
@@ -413,7 +414,8 @@
       return x ? [s, x.table_id, (x.rows || []).join(","), (x.cols || []).join(","), str(x.period_col)].join("/") : s + "/없음";
     }).join(";");
     var unit = c.kind === "compare" || c.kind === "chart" ? $("unit").value : "";
-    return [c.kind, c.table_id, c.doc_id, c.path, c.from, c.to, c.panel, srcs, unit].join("|");
+    var spec = c.kind === "calc" ? JSON.stringify(c.spec || null) : ""; // 계산 카드는 규격이 바뀌면 다시 계산한다
+    return [c.kind, c.table_id, c.doc_id, c.path, c.from, c.to, c.panel, srcs, unit, spec].join("|");
   }
   function content(id) {
     var c = state.byId[id];
@@ -494,11 +496,28 @@
       if (d.summary) out.push({ sum: (d.summaryNote ? "자동 요약 · " : "") + d.summary });
     } else if (j.chart) {
       out.push({ chart: j.chart });
+    } else if (j.calc) {
+      // 계산 카드: 줄마다 한 줄씩 "이름 · 기간: SKT 값 · KT 값". 세 줄까지 보이고 나머지는 "외 n줄"로 줄인다.
+      var pv = j.calc.preview || [];
+      pv.slice(0, 3).forEach(function (p) { out.push({ calc: calcSnipLine(p) }); });
+      if (pv.length > 3) out.push({ hint: "외 " + (pv.length - 3) + "줄" });
+      if ((j.calc.warnings || []).length) out.push({ hint: "주의할 점 " + j.calc.warnings.length + "개" });
     } else if (j.lines) {
       out.push({ lines: j.lines.slice(0, 4) });
       if (!j.lines.length && j.note) out.push({ hint: j.note });
     }
     return out;
+  }
+  // calcSnipLine 은 계산 카드 맛보기의 한 줄이다. 값마다 기간이 같으면 기간을 앞에 한 번만 적고,
+  // 다르면(회사마다 마지막 기간이 다르거나 연평균 성장률처럼 구간인 값) 값마다 제 기간을 붙인다.
+  function calcSnipLine(p) {
+    var last = p.last || [], labs = {};
+    last.forEach(function (x) { labs[str(x.label)] = true; });
+    var keys = Object.keys(labs), common = keys.length === 1 ? keys[0] : "";
+    var vals = last.map(function (x) {
+      return (x.company ? str(x.company) + "\u00a0" : "") + str(x.v) + (!common && x.label ? "\u00a0(" + str(x.label) + ")" : "");
+    }).join(" · ");
+    return { name: str(p.name) || "계산", rest: last.length ? (common ? common + ": " : "") + vals : "값 없음" };
   }
   function snipEl(c) {
     var xs = state.snips[c.card_id];
@@ -511,6 +530,7 @@
     var el = h("div", { class: "s" }, xs.map(function (x) {
       if (x.v) return h("div", { class: "v", "data-r": x.r }, h("span", { text: x.v[0] }), h("span", { text: x.v[1] }));
       if (x.sum) return h("div", { class: "sum", text: x.sum });
+      if (x.calc) return h("div", { class: "cl", title: x.calc.name + " · " + x.calc.rest }, h("b", { text: x.calc.name }), h("span", { text: " · " + x.calc.rest }));
       if (x.lines) return h("pre", null, x.lines.map(function (l) {
         return h("span", { class: "ln", "data-n": l.n }, String(l.n).padStart(3) + " " + str(l.text).replace(/\t/g, "  ") + "\n");
       }));
@@ -820,7 +840,22 @@
     state.justOpened = false; // 저장 뒤 다시 그릴 때는 움직이지 않는다
     apply();
     drawLinks();
-    requestAnimationFrame(function () { ensureVisible(el); });
+    // 카드가 넓어지는 움직임이 끝난 뒤에 재야 펼친 너비가 잡힌다. 그 전에 재면 오른쪽 끝의 카드가 화면 밖으로 나간다.
+    if (el.classList.contains("card") && el.classList.contains("animate")) afterGrow(el, function () { ensureVisible(el, true); });
+    else requestAnimationFrame(function () { ensureVisible(el); });
+  }
+  // afterGrow 는 펼친 카드의 너비 움직임이 끝나면 fn 을 한 번 부른다. 움직임을 줄인 설정이라 끝 알림이 없어도 잠시 뒤 부른다.
+  function afterGrow(el, fn) {
+    var done = false, timer = 0;
+    el._growing = true;
+    function go() {
+      if (done) return;
+      done = true; el._growing = false; clearTimeout(timer); el.removeEventListener("transitionend", on);
+      if (el.isConnected && el.classList.contains("open")) fn();
+    }
+    function on(e) { if (e.target === el && e.propertyName === "width") go(); }
+    el.addEventListener("transitionend", on);
+    timer = setTimeout(go, 320);
   }
   // setPen 은 강조 펜을 들거나 내려놓는다. 펜을 든 동안 펼친 내용 왼쪽에 띠가 보인다.
   function setPen(p) {
@@ -897,6 +932,7 @@
           body.textContent = "";
           renderContent(body, c, j);
           paint(body, c);
+          if (!cardEl._growing) requestAnimationFrame(function () { ensureVisible(cardEl); }); // 내용이 늦게 와 길어져도 화면 안에 둔다
         }).catch(function (e) {
           if (!state.sel || state.sel.id !== c.card_id) return;
           body.textContent = "";
@@ -1399,7 +1435,7 @@
   }
 
   // ---- 그림(대시보드·비교 카드) ----
-  var CHARTY = { dash: 1, compare: 1, chart: 1 };
+  var CHARTY = { dash: 1, compare: 1, chart: 1, calc: 1 };
   // chartEl 은 서버가 보고서와 같은 방식으로 그린 그림(SVG)과 범례, 요약 지표를 붙인다. small 이면 카드 맛보기용이다.
   function chartEl(ch, small) {
     var box = h("div", { class: "chartbox" + (small ? " small" : "") });
@@ -1451,6 +1487,7 @@
       if (c.kind !== "dash") body.appendChild(h("p", { class: "hint", text: "묶인 표의 숫자는 판의 공시 표 카드에서 봅니다." }));
       return;
     }
+    if (j.calc) return renderCalc(body, j.calc);
     if (j.table) return renderTable(body, c, j.table);
     if (j.doc) return renderDoc(body, j.doc, c);
     if (j.lines) return renderFile(body, j);
@@ -1589,6 +1626,40 @@
     }
   }
 
+  // renderCalc 는 계산 카드를 펼친 내용이다: 그림, 표(줄 × 기간, 회사별), 식, 계산에 쓴 값.
+  // 숫자는 모두 stella 가 telescope 의 값으로 계산해 읽기 좋게 적어 보낸 글 그대로다.
+  function renderCalc(body, k) {
+    if (k.svg || k.note) body.appendChild(chartEl({ svg: k.svg, legend: k.legend, sub: k.sub, note: k.note }, false));
+    else if (k.sub) body.appendChild(h("p", { class: "hint", text: k.sub }));
+    var head = h("tr", null, [h("th", { text: "" })].concat((k.head || []).map(function (l) { return h("th", { text: str(l) }); })));
+    var rows = (k.rows || []).map(function (r) {
+      return h("tr", null, [h("td", { text: str(r.name) })].concat((r.cells || []).map(function (x) {
+        return h("td", { text: str(x.v) || "—", title: (x.cites || []).join(" ") || null });
+      })));
+    });
+    body.appendChild(h("div", { class: "tw" }, h("table", { class: "t" }, h("thead", null, head), h("tbody", null, rows))));
+    body.appendChild(h("h3", { text: "식" }));
+    body.appendChild(h("ul", { class: "calcx" }, (k.exprs || []).map(function (e) {
+      return h("li", null, h("b", { text: str(e.name) }), " = ", h("code", { text: str(e.expr) }));
+    })));
+    body.appendChild(h("h3", { text: "계산에 쓴 값" }));
+    body.appendChild(h("ul", { class: "calcin" }, (k.inputs || []).map(function (x) {
+      var where = [x.company, x.label].filter(Boolean).join(" ");
+      var src = str(x.source) + (x.cite ? " · " + x.cite : x.tableId ? " · 표 " + x.tableId : "");
+      return h("li", null, h("span", { class: "k " + (x.kind === "internal" ? "file" : x.kind === "number" ? "memo" : "other"), text: str(x.badge || x.kind) }),
+        h("b", { text: str(x.var) + (where ? " · " + where : "") }), " ", h("span", { text: str(x.v) }),
+        src ? h("div", { class: "hint", text: src }) : null);
+    })));
+    (k.warnings || []).forEach(function (w) { body.appendChild(h("p", { class: "hint warn", text: "주의: " + str(w) })); });
+    body.appendChild(h("p", { class: "hint", text: calcSourceNote(k) }));
+  }
+
+  // calcSourceNote 는 계산 카드가 값을 어디서 읽는지 실제로 쓴 출처에 맞춰 알린다.
+  function calcSourceNote(k) {
+    return "카드에는 계산 규격만 있고, 볼 때마다 " + (k.remote ? "telescope 에서 값을 다시 읽어" : "적어 둔 값과 사내 자료로") + " 계산합니다." +
+      (k.internal ? " 사내 자료 값은 이 컴퓨터에서만 읽고 telescope 로 보내지 않습니다." : "");
+  }
+
   function renderFile(body, f) {
     var where = (f.lines || []).length ? " 전체 " + f.total + "줄 가운데 " + f.from + "~" + f.to + "줄입니다." : "";
     body.appendChild(h("p", { class: "hint", text: "파일은 볼 때마다 이 컴퓨터의 사내 자료 폴더에서 읽습니다." + where }));
@@ -1603,7 +1674,7 @@
 
   // ---- 정리: 기준에 따라 카드를 묶어 다시 놓는다 ----
   var GROUP_KEY = "stella-group", PAD = 18, LABEL = 30, GAP = 14, GROUP_GAP = 40, PER_ROW = 5;
-  var KIND_ORDER = ["memo", "table", "doc", "file", "compare", "chart", "dash", "summary", "analyst_view"];
+  var KIND_ORDER = ["memo", "table", "doc", "file", "compare", "chart", "dash", "calc", "summary", "analyst_view"];
 
   // 통신 3사의 여러 이름만 하나로 합칩니다. SK브로드밴드, KT스카이라이프 같은 다른 회사는 그대로 둡니다.
   var ALIAS = {

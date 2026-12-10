@@ -407,6 +407,13 @@ func (m *model) detailLines(w int) []string {
 		out = append(out, "", m.paint(dim, "비교한 결과는 o 를 눌러 브라우저에서 볼 수 있습니다."))
 	case "dash":
 		out = append(out, m.paint(dim, "지표 카드의 내용은 o 를 눌러 브라우저에서 볼 수 있습니다."))
+	case "calc":
+		if c.spec == nil {
+			out = append(out, "이 계산 카드에는 계산 규격이 없습니다.")
+			break
+		}
+		out = append(out, calcLines(m.meta[calcKey(c)], w, m.color)...)
+		out = append(out, "", m.paint(dim, "카드에는 계산 규격만 있고, 볼 때마다 출처에서 값을 다시 읽어 계산합니다. 그림은 o 를 눌러 브라우저에서 봅니다."))
 	case "file":
 		out = append(out, fileLines(m.meta["f:"+c.path], c.from, c.to, w, m.color)...)
 		out = append(out, "", m.paint(dim, "이 카드의 내용은 사내 자료 폴더의 파일에서 읽었습니다. telescope 로는 보내지 않습니다."))

@@ -61,7 +61,7 @@ func TestMemoColorsSkipTakenAndNearestMemo(t *testing.T) {
 func TestKindsTable(t *testing.T) {
 	for key, want := range map[string][2]string{
 		"memo": {"메모", "메모"}, "table": {"공시 표", "표"}, "doc": {"문서", "문서"}, "file": {"사내 자료", "사내"},
-		"compare": {"비교", "비교"}, "chart": {"시각화", "그림"}, "dash": {"지표", "지표"},
+		"compare": {"비교", "비교"}, "chart": {"시각화", "그림"}, "dash": {"지표", "지표"}, "calc": {"계산", "계산"},
 		"summary": {"웹 AI 정리", "AI정리"}, "analyst_view": {"애널리스트 의견(모델)", "AI의견"},
 	} {
 		k := KindOf(key)

@@ -78,7 +78,7 @@ func cachePath(id string) (string, error) {
 // contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
 // 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
 // 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
-var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks"}
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks", "spec"}
 
 // propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
 func propsOf(c map[string]any) string {
@@ -119,6 +119,9 @@ func snapshotOf(id string, d *detail) *snapshot {
 		}
 		if label == "" {
 			label = str(c, "path")
+		}
+		if label == "" && str(c, "kind") == "calc" {
+			label = str(c, "title")
 		}
 		s.Cards[strings.ToLower(str(c, "id"))] = snapCard{Kind: str(c, "kind"), X: num(c, "x"), Y: num(c, "y"), Label: label,
 			Text: str(c, "text"), Memo: str(c, "memo"), Props: props, By: personOf(c["createdBy"])}
@@ -217,6 +220,8 @@ func (s *svc) applyOwn(id string, events []event) {
 			snap.Cards[cid] = snapCard{Kind: "analyst_view", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
 		case "add_file":
 			snap.Cards[cid] = snapCard{Kind: "file", X: x, Y: y, Label: str(e, "path"), Props: ownProps}
+		case "add_calc":
+			snap.Cards[cid] = snapCard{Kind: "calc", X: x, Y: y, Label: str(e, "title"), Props: ownProps}
 		case "create_compare":
 			kind := "compare"
 			if str(e, "view") == "chart" {
@@ -288,7 +293,7 @@ func (s *svc) applyOwn(id string, events []event) {
 const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
-	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드",
+	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드", "calc": "계산 카드",
 	"summary": "웹 AI 정리 카드", "analyst_view": "애널리스트 의견 카드(모델 기반 참고 의견)"}
 
 func describe(id string, c snapCard) string {

@@ -165,7 +165,7 @@ func unitText(u string) string {
 func legend(sp *report.Spec) []map[string]string {
 	var out []map[string]string
 	for i, sr := range sp.Series {
-		out = append(out, map[string]string{"name": report.SeriesName(sr, sp.UnitLabel), "color": report.ColorOf(i)})
+		out = append(out, map[string]string{"name": report.SeriesName(sr, sp.UnitLabel), "color": report.SeriesColor(sp, i)})
 	}
 	return out
 }

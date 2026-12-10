@@ -134,6 +134,9 @@ body.sliding .card { transition: left var(--dur-slow) var(--ease), top var(--dur
 .card .s div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .s .v { display: flex; gap: 8px; } .card .s .v span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .card .s .v span:last-child { color: var(--text); font-variant-numeric: tabular-nums; }
+.card .s .cl { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-variant-numeric: tabular-nums; }
+.card .s .cl b { color: var(--text); font-weight: 600; }
+.card .s .cl span { color: var(--text); }
 .card .s .sum { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .card .s pre { margin: 0; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow: hidden; }
 .card.open { width: 560px; z-index: 20; cursor: default; box-shadow: 0 10px 30px rgba(0,0,0,.18); transform-origin: 0 0; }
@@ -287,3 +290,10 @@ table.t tr.bd.ai td:first-child, .ln.bd.ai { text-decoration: underline dotted v
   .skel i, .card .saving { animation: none !important; }
   button:active:not(:disabled) { translate: none; }
 }
+/* 계산 카드 */
+.k.calc { background: var(--summary); color: var(--summary-t); }
+ul.calcx, ul.calcin { list-style: none; margin: 4px 0 8px; padding: 0; font-size: 13px; }
+ul.calcx li, ul.calcin li { padding: 3px 0; border-bottom: 1px solid var(--line); }
+ul.calcx code { font-size: 12px; }
+ul.calcin li .k { margin-right: 6px; }
+.hint.warn { color: var(--summary-t); }

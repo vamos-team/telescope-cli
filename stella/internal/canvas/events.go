@@ -30,7 +30,7 @@ func newUUID() (string, error) {
 type event = map[string]any
 
 // 카드를 새로 만드는 이벤트. 좌표(x, y)를 함께 보낸다.
-var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true, "add_file": true, "add_analyst_view": true}
+var addTypes = map[string]bool{"add_card": true, "add_doc": true, "add_dash": true, "add_memo": true, "create_compare": true, "add_file": true, "add_analyst_view": true, "add_calc": true}
 
 type eventsResponse struct {
 	LastSeq           int64   `json:"lastSeq"`
@@ -55,6 +55,8 @@ func (s *svc) postOnce(ctx context.Context, id string, events []event) (*eventsR
 		// 사내 자료 카드는 파일 경로를 담으므로 서버 페이지로는 보내지 않는다.
 		if t, _ := e["type"].(string); t == "add_file" {
 			return nil, errors.New("사내 자료 카드는 내 컴퓨터 페이지에만 올릴 수 있습니다. telescope 페이지에는 올리지 않습니다")
+		} else if t == "add_calc" {
+			return nil, errors.New(errCalcServer)
 		}
 	}
 	rid, err := newUUID()
@@ -625,6 +627,13 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 		if t == "set_marks" {
 			return nil, errors.New("강조는 mark_card 로 남겨 주세요")
+		}
+		if t == "add_calc" {
+			// 계산해 보고 오류가 없을 때만 올리는 전용 도구로만 올린다. telescope 페이지에는 올리지 않는다.
+			if !IsLocal(id) {
+				return nil, errors.New(errCalcServer)
+			}
+			return nil, errors.New("계산 카드는 add_calc_card 로 올려 주세요")
 		}
 		if t == "add_summary" || t == "update_summary" {
 			// AI 정리 카드는 telescope 웹 화면이 만든다. 이 도구가 그 자리를 쓰지 않는다.

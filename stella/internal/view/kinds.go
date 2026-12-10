@@ -27,6 +27,7 @@ var Kinds = []Kind{
 	{"compare", "비교", "비교", ""},
 	{"chart", "시각화", "그림", ""},
 	{"dash", "지표", "지표", ""},
+	{"calc", "계산", "계산", "\033[38;5;222m"},
 	{"summary", "웹 AI 정리", "AI정리", aiColor},
 	{"analyst_view", "애널리스트 의견(모델)", "AI의견", aiColor},
 }

@@ -29,6 +29,8 @@ type Local struct {
 	Dir         string // 페이지 파일을 두는 폴더(설정 폴더 아래 pages)
 	InternalDir string // 사내 자료 폴더. 사내 자료 카드의 경로를 확인할 때 쓴다
 	User        string // 로그인한 사용자 이름. 질문 메모의 만든 사람으로 적는다
+	// CalcInternal 은 계산 카드의 사내 자료 값(internal)을 읽는다(파일 path 의 line 번째 줄). 비우면 InternalDir 에서 읽는다.
+	CalcInternal func(path string, line int) (string, error)
 }
 
 var localRe = regexp.MustCompile(`^L[0-9a-f]{8}$`)
@@ -172,7 +174,7 @@ func (l Local) create(name, quarter string, from *detail) (*detail, error) {
 			}
 			n := map[string]any{}
 			for _, k := range []string{"id", "kind", "x", "y", "tableId", "rows", "cols", "vcol", "docId", "panel",
-				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId"} {
+				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId", "title", "spec"} {
 				if v, ok := c[k]; ok && v != nil {
 					n[k] = v
 				}
@@ -329,6 +331,12 @@ func applyLocal(d *detail, e event) (bool, error) {
 			if f, ok := toFloat(e[k]); ok && f > 0 {
 				c[k] = int(f)
 			}
+		}
+		return add(c)
+	case "add_calc":
+		c, err := localCalc(e)
+		if err != nil {
+			return false, fmt.Errorf("계산 카드: %v", err)
 		}
 		return add(c)
 	case "create_compare":

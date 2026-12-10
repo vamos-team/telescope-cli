@@ -36,6 +36,8 @@ type Series struct {
 	Axis      string  `json:"axis"`   // left, right
 	Highlight bool    `json:"highlight"`
 	Points    []Point `json:"points"`
+	// Color 는 계열 색을 정해 둘 때만 쓴다(계산 그림은 회사마다 한 색). 비면 순서대로 palette 를 쓴다.
+	Color string `json:"color,omitempty"`
 }
 
 type Point struct {
@@ -188,7 +190,12 @@ func drawXY(sp *Spec) string {
 			left = append(left, s)
 		}
 	}
-	col := func(s Series) string { return colorOf(idx[s.Name+"\x00"+s.Company]) }
+	col := func(s Series) string {
+		if s.Color != "" {
+			return s.Color
+		}
+		return colorOf(idx[s.Name+"\x00"+s.Company])
+	}
 	leftAll := values(append(append([]Series{}, bars...), left...))
 	rightAll := values(right)
 	if n == 0 || len(leftAll)+len(rightAll) == 0 {

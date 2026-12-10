@@ -20,6 +20,8 @@ type Doc struct {
 	Page      string // 바탕이 된 페이지의 이름
 	PageWhere string // 그 페이지가 있는 곳("telescope 페이지", "내 컴퓨터 페이지")
 	Internal  bool   // 사내 자료가 들어갔다
+	Calc      bool   // stella 가 계산한 칸이 있다
+	CalcFrom  string // 계산 칸들이 쓴 값의 종류("telescope 값과 직접 넣은 값"). 바닥글에 적는다
 	Sections  []Section
 	Cards     []PageCard // 바탕이 된 페이지의 메모와, 보고서에 실린 카드
 	Rest      string     // 보고서에 싣지 않은 카드의 수
@@ -39,6 +41,8 @@ type Block struct {
 	Quote  *Quote
 	// Analyst 는 예측모델의 애널리스트 의견을 참고 상자로 보인다. 근거 번호를 붙이지 않는다
 	Analyst *Analyst
+	// Calc 는 stella 가 계산한 칸이다. 쓴 값(telescope 값, 직접 넣은 값, 사내 자료 값)은 목록으로 보인다
+	Calc *CalcBlock
 }
 
 // Analyst 는 애널리스트 의견 참고 상자다.
@@ -276,6 +280,11 @@ a.ref { display:inline-block; margin:0 2px; padding:0 6px; border:1px solid var(
 figure:target { border-color:var(--accent); box-shadow:0 0 0 3px rgba(79,124,172,.22); }
 .onpage { display:inline-block; margin-left:8px; padding:0 7px; border:1px solid #6aa587; color:#2f7d5b; border-radius:3px; font-size:11.5px; font-weight:400; vertical-align:2px; }
 blockquote { margin:8px 0 4px; padding:10px 16px; border-left:3px solid #cfd6de; background:#fafbfc; font-size:14.5px; white-space:pre-line; }
+.calc .exprs { margin:8px 0 0; padding:0; list-style:none; font-size:12.5px; color:#3d4852; }
+.calc .exprs code { font-family:ui-monospace, Menlo, Consolas, monospace; font-size:12px; background:var(--soft); padding:1px 5px; border-radius:3px; }
+.calc h4 { margin:12px 0 0; font-size:13px; color:var(--sub); font-weight:600; }
+.badge { display:inline-block; margin-left:6px; padding:0 6px; border:1px solid #c9a15a; color:#8a6418; background:#fdf6e7; border-radius:3px; font-size:11px; white-space:nowrap; }
+.warn { font-size:12.5px; color:#8a6418; margin-top:6px; }
 .pagecards ul { list-style:none; padding:0; } .pagecards li { padding:8px 0; border-bottom:1px solid var(--line); font-size:14px; }
 .pagecards li { display:flex; flex-wrap:wrap; align-items:baseline; } .pagecards .memo { flex:1; }
 .pagecards .kind { display:inline-block; min-width:3.6em; margin-right:8px; color:var(--sub); font-size:12.5px; }
@@ -331,6 +340,19 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 {{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
 {{if .Note}}<div class="src">{{.Note}}</div>{{end}}
 </figure>
+{{end}}{{else if .Calc}}{{with .Calc}}
+<figure id="ev-{{.No}}" class="calc">
+<h3><span class="ev">근거 {{.No}}</span>{{.Title}}</h3>
+<div class="sub">{{.Subtitle}}</div>
+{{if .Legend}}<div class="legend">{{range .Legend}}<span><i style="background:{{.Color}}"></i>{{.Name}}</span>{{end}}</div>{{end}}
+{{.SVG}}
+{{if .ShowTable}}<div class="scroll"><table class="vals"><thead><tr>{{range $j, $h := .Head}}<th{{if $j}} class="n"{{end}}>{{$h}}</th>{{end}}</tr></thead><tbody>{{range .Rows}}<tr>{{range $j, $c := .}}<td{{if $j}} class="n"{{else}} class="lab"{{end}}>{{$c}}</td>{{end}}</tr>{{end}}</tbody></table></div>{{end}}
+<ul class="exprs">{{range .Exprs}}<li>식 <code>{{.}}</code></li>{{end}}</ul>
+{{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
+<details{{if .Open}} open{{end}}><summary>계산에 쓴 값 {{len .Inputs}}개</summary><div class="scroll"><table class="vals"><thead><tr><th>이름</th><th>회사·기간</th><th class="n">값</th><th>출처</th></tr></thead><tbody>{{range .Inputs}}<tr><td>{{.Var}}</td><td>{{.Where}}</td><td class="n">{{.Value}}</td><td class="t">{{.Source}}{{if .Badge}}<span class="badge">{{.Badge}}</span>{{end}}</td></tr>{{end}}</tbody></table></div></details>
+{{range .Warnings}}<div class="warn">주의: {{.}}</div>{{end}}
+<div class="src">자료: 위 "계산에 쓴 값"({{.From}})을 stella가 식대로 계산했습니다. 칸마다의 근거는 그 목록에 있습니다.</div>
+</figure>
 {{end}}{{else if .Analyst}}{{with .Analyst}}
 <aside class="analyst">
 <h3><span class="ref">참고</span>모델 기반 애널리스트 의견</h3>
@@ -348,15 +370,15 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 {{end}}
 </section>
 {{end}}
-{{if .Cards}}
+{{if or .Cards .Rest}}
 <section class="pagecards">
 <h2>참고한 페이지{{if .Page}} 「{{.Page}}」{{end}}</h2>
 <p class="sub">이 보고서가 바탕으로 삼은 {{.PageWhere}}의 카드와 메모입니다. 보고서에 실린 자료에는 표시가 붙습니다.</p>
-<ul>{{range .Cards}}<li{{if .Used}} class="used"{{end}}><span class="kind">{{.Kind}}</span>{{.Name}}{{if .Used}}<span class="onpage">보고서에 실림</span>{{end}}{{if .Text}}<div class="memo">{{.Text}}</div>{{end}}</li>{{end}}</ul>
+{{if .Cards}}<ul>{{range .Cards}}<li{{if .Used}} class="used"{{end}}><span class="kind">{{.Kind}}</span>{{.Name}}{{if .Used}}<span class="onpage">보고서에 실림</span>{{end}}{{if .Text}}<div class="memo">{{.Text}}</div>{{end}}</li>{{end}}</ul>{{end}}
 {{if .Rest}}<p class="sub">{{.Rest}}</p>{{end}}
 </section>
 {{end}}
-<footer>이 보고서는 stella가 telescope의 공개 자료를 받아 만들었습니다. 그림과 표의 숫자는 telescope가 계산한 값 그대로이고, 글은 에이전트가 썼습니다. 글에 인용된 숫자는 그림과 표로 확인해 주세요.</footer>
+<footer>이 보고서는 stella가 telescope의 공개 자료{{if .Internal}}와 사내 자료{{end}}를 받아 만들었습니다. {{if .Calc}}계산 칸을 뺀 {{end}}그림과 표의 숫자는 telescope가 계산한 값 그대로이고{{if .Calc}}, 계산 칸의 숫자는 stella가 {{.CalcFrom}}으로 식대로 계산했으며{{end}}, 글은 에이전트가 썼습니다. 글에 인용된 숫자는 그림과 표로 확인해 주세요.</footer>
 </main>
 </body>
 </html>

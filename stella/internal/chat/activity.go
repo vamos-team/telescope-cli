@@ -58,6 +58,10 @@ func Activity(tool string, in map[string]any) string {
 		return with("문서 안에서 찾습니다", arg(in, "q"))
 	case "get_dashboard":
 		return with("주요 지표를 받습니다", strings.TrimSpace(arg(in, "companies")+" "+arg(in, "metrics")))
+	case "calculate":
+		return with("계산합니다", arg(in, "title"))
+	case "add_calc_card":
+		return "계산 카드를 페이지에 올립니다"
 	case "find_people":
 		return with("사람을 찾습니다", arg(in, "q"))
 	case "list_canvas_members":

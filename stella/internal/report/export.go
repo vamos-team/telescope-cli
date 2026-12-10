@@ -22,6 +22,14 @@ func AnnualOnly(k string) bool { return annualOnly[k] }
 // ColorOf 는 i 번째 계열의 색이다.
 func ColorOf(i int) string { return colorOf(i) }
 
+// SeriesColor 는 그림의 i 번째 계열 색이다. 계열에 정해 둔 색이 있으면 그것을 쓴다.
+func SeriesColor(sp *Spec, i int) string {
+	if i < len(sp.Series) && sp.Series[i].Color != "" {
+		return sp.Series[i].Color
+	}
+	return colorOf(i)
+}
+
 // SeriesName 은 범례에 적을 계열 이름이다.
 func SeriesName(s Series, unit string) string { return seriesName(s, unit) }
 

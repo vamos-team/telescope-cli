@@ -29,6 +29,9 @@ type Options struct {
 	Page func(ctx context.Context) (*Page, error) // 지금 작업 중인 페이지. 없으면 nil 을 돌려준다
 	Open func(path string) error                  // 만든 파일을 사용자에게 띄운다. nil 이면 띄우지 않는다
 	Now  func() time.Time
+	// CalcInternal 은 계산 칸의 사내 자료 값을 읽는다. 사내 자료 폴더 안 파일 path 의 line 번째 줄(1부터)을 돌려준다.
+	// 폴더가 정해지지 않았으면 nil 이고, 그때 사내 자료 값을 쓰는 계산 칸은 만들지 않는다.
+	CalcInternal func(path string, line int) (string, error)
 }
 
 // Page 는 보고서의 바탕이 된 페이지다. Local 이면 내 컴퓨터 페이지다.
@@ -73,7 +76,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 		Name: "write_report",
 		Description: "보고서를 파일 하나로 만들어 사용자의 브라우저에 띄웁니다. 사용자가 \"보고서로 만들어 줘\", \"문서로 뽑아 줘\"라고 했을 때만 씁니다. 페이지에는 아무것도 올리지 않습니다. " +
 			"글은 직접 적고, 그림과 표와 원문 인용은 종류와 번호만 고릅니다. 그 안의 숫자와 글은 이 도구가 telescope에서 받아 채우므로 직접 적지 않습니다. " +
-			"sections 의 blocks 에 본문을 차례로 넣습니다. 블록의 type 은 여섯입니다. " +
+			"sections 의 blocks 에 본문을 차례로 넣습니다. 블록의 type 은 일곱입니다. " +
 			"text: 문단입니다. 빈 줄로 문단을 나누고 \"- \"로 시작하는 줄은 목록이 됩니다. 표나 # 같은 기호는 쓰지 않습니다. 주장을 받치는 수치(금액, 비율, 증감을 단위와 함께)와 문단의 주장이 되는 문구는 **낱말** 로 감싸면 굵게 나옵니다. 연도나 쪽 번호 같은 숫자는 굵게 하지 않고, 문장 전체를 굵게 하지 않습니다. 가장 중요한 결론 구절은 ==구절== 로 감싸면 칠해집니다(문단에 하나 정도만). " +
 			"note: 확인하지 못한 것이나 주의할 점을 상자로 보입니다. " +
 			"chart: 재무 그림입니다. kind 는 " + strings.Join(names, ", ") + " 가운데 하나입니다. company 는 SKT, KT, LGU+ 만 되고(peer_opm 은 비웁니다), period 는 y(연간, 최근 5년) 또는 q(분기, 최근 8분기)입니다. 분기 그림은 perf_combo, margin_lines, growth_rev_op 만 됩니다. " +
@@ -81,7 +84,8 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 			"주장의 근거가 되는 계정은 marks 에 {row, col} 로 넣으면 그 행과 칸이 칠해집니다(col 을 비우면 행만). row 와 col 은 원래 표의 순서 번호입니다. 공시 표의 금액은 억원으로 바꿔 보이며 unit 으로 bil(십억원), tril(조원), raw(원문 단위 그대로)를 고를 수 있습니다. " +
 			"quote: 문서 원문의 대목입니다. documentId 와 unitId 에 get_document_unit 이나 search_documents 로 읽어 본 값을 넣고, highlights 에 근거가 되는 구절을 원문 글자 그대로 넣으면 그 주변 글과 함께 구절이 칠해집니다. 원문에 없는 구절이면 보고서를 만들지 않습니다. " +
 			"analyst: telescope 예측모델(Jupeter)의 애널리스트 의견을 \"참고\" 상자로 넣습니다. analystViewId 에 get_analyst_view 의 run_id 를 넣거나, company 와 year 로 연간 의견을 고릅니다. 투자의견과 목표가 방향의 확률, 쟁점, 웹 AI 가 풀어 쓴 글, 모델의 한계가 함께 들어갑니다. 근거 번호가 붙지 않고 [[이름]] 으로 가리킬 수 없으며, 글에서는 참고 의견이라고만 적습니다. " +
-			"chart, table, quote 는 차례대로 \"근거 1, 근거 2\" 번호가 붙습니다. 블록에 id 로 짧은 이름을 붙이고 글에서 [[이름]] 이라고 적으면 그 근거로 가는 고리가 됩니다. 숫자나 사실을 적은 문장에는 그 근거의 고리를 붙입니다. " +
+			"calc: 계산입니다. spec 에 calculate 도구와 같은 규격(vars, rows, chart)을 넣으면, 이 도구가 보고서를 만들 때 telescope 에서 값을 다시 읽어 계산하고 그림과 표(줄 × 회사·기간), 식, \"계산에 쓴 값\" 목록을 채웁니다. 계산한 숫자는 직접 적지 말고, 글에서는 calculate 가 준 display 를 쓰고 [[이름]] 으로 이 칸을 가리킵니다. view 는 chart, table, both(기본)입니다. 사내 자료 값(internal)이 들어가면 보고서에 사내 자료 포함이 붙습니다. " +
+			"chart, table, quote, calc 는 차례대로 \"근거 1, 근거 2\" 번호가 붙습니다. 블록에 id 로 짧은 이름을 붙이고 글에서 [[이름]] 이라고 적으면 그 근거로 가는 고리가 됩니다. 숫자나 사실을 적은 문장에는 그 근거의 고리를 붙입니다. " +
 			"그림, 표, 인용에는 caption 으로 읽는 법이나 눈여겨볼 점을 한두 문장 붙입니다. 그림 목록에 없는 내용(가입자 추이 등)은 표로 넣습니다. " +
 			"작업 중인 페이지가 있으면 그 페이지의 카드와 메모가 보고서 끝에 \"참고한 페이지\"로 붙고, 보고서에 실은 카드에 표시가 붙습니다. 페이지의 표와 문서를 근거로 삼았으면 같은 번호로 table, quote 를 넣습니다. " +
 			"사내 자료의 내용이 한 줄이라도 들어가면 usesInternal 을 true 로 넣습니다. 보고서는 사용자 컴퓨터에만 저장됩니다. " +
@@ -96,8 +100,8 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 					"title": tool.Prop("string", "장 제목입니다."),
 					"blocks": map[string]any{"type": "array", "description": "장의 본문입니다. 글, 그림, 표, 인용을 차례로 넣습니다.",
 						"items": map[string]any{"type": "object", "required": []string{"type"}, "properties": map[string]any{
-							"type":    map[string]any{"type": "string", "enum": []string{"text", "note", "chart", "table", "quote", "analyst"}, "description": "블록의 종류입니다."},
-							"id":      tool.Prop("string", "chart, table, quote 에 붙이는 짧은 이름입니다. 글에서 [[이름]] 으로 가리킵니다."),
+							"type":    map[string]any{"type": "string", "enum": []string{"text", "note", "chart", "table", "quote", "analyst", "calc"}, "description": "블록의 종류입니다."},
+							"id":      tool.Prop("string", "chart, table, quote, calc 에 붙이는 짧은 이름입니다. 글에서 [[이름]] 으로 가리킵니다."),
 							"text":    tool.Prop("string", "text, note 의 글입니다."),
 							"kind":    tool.Prop("string", "chart 의 그림 종류입니다."),
 							"company": tool.Prop("string", "chart 의 회사입니다. SKT, KT, LGU+ 가운데 하나입니다."),
@@ -105,7 +109,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 							"basis":   map[string]any{"type": "string", "enum": []string{"consolidated", "separate"}, "description": "chart 의 재무제표 기준입니다. 기본은 consolidated(연결)입니다."},
 							"unit":    map[string]any{"type": "string", "enum": []string{"eok", "bil", "tril", "raw"}, "description": "chart 와 table 의 금액 단위입니다. eok(억원, 기본), bil(십억원), tril(조원). raw 는 table 에서만 쓰며 원문 단위 그대로입니다."},
 							"tableId": tool.Prop("string", "table 의 표 번호입니다."),
-							"title":   tool.Prop("string", "table 의 제목입니다. 비우면 원래 표의 제목을 씁니다. 원문 표는 제목이 없거나 어색할 때가 많으니 무슨 표인지 알 수 있게 적습니다."),
+							"title":   tool.Prop("string", "table 과 calc 의 제목입니다. table 은 비우면 원래 표의 제목을, calc 는 spec 의 title 을 씁니다. 원문 표는 제목이 없거나 어색할 때가 많으니 무슨 표인지 알 수 있게 적습니다."),
 							"rows":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "table 에서 보일 행의 순서 번호입니다(0부터). 비우면 앞에서부터 보입니다."},
 							"cols":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "table 에서 보일 값 열의 순서 번호입니다(0부터, 행 이름 열은 빼고 셉니다). 비우면 모두 보입니다."},
 							"marks": map[string]any{"type": "array", "description": "table 에서 근거가 되는 행과 칸입니다.",
@@ -116,7 +120,9 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 							"documentId":    tool.Prop("integer", "quote 의 문서 번호입니다."),
 							"unitId":        tool.Prop("string", "quote 의 단위 번호입니다(예: p11, s20)."),
 							"highlights":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "quote 에서 칠할 구절입니다. 원문 글자 그대로 넣습니다."},
-							"caption":       tool.Prop("string", "chart, table, quote, analyst 아래에 붙는 설명입니다."),
+							"spec":          map[string]any{"type": "object", "description": "calc 의 계산 규격입니다. calculate 도구의 입력과 같습니다."},
+							"view":          map[string]any{"type": "string", "enum": []string{"chart", "table", "both"}, "description": "calc 에서 보일 것입니다. 기본은 both(그림과 표)입니다."},
+							"caption":       tool.Prop("string", "chart, table, quote, analyst, calc 아래에 붙는 설명입니다."),
 							"analystViewId": tool.Prop("integer", "analyst 에서 읽을 애널리스트 의견 실행 번호입니다(get_analyst_view 의 run_id). 비우면 company 와 year 로 연간 의견을 읽습니다."),
 							"year":          tool.Prop("integer", "analyst 에서 연간 의견을 읽을 연도입니다(get_analyst_insight 와 같음)."),
 						}}},
@@ -155,6 +161,9 @@ type blockIn struct {
 	Caption    string   `json:"caption"`
 	AnalystID  int64    `json:"analystViewId"`
 	Year       int      `json:"year"`
+	// calc
+	Spec json.RawMessage `json:"spec"`
+	View string          `json:"view"`
 }
 
 func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
@@ -221,7 +230,9 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 	var texts []pending
 	refs := map[string]int{}
 	usedTables, usedDocs := map[string]string{}, map[string]string{} // 번호 → 보고서에 실린 제목
-	charts, tables, quotes, total, no := 0, 0, 0, 0, 0
+	charts, tables, quotes, calcs, total, no := 0, 0, 0, 0, 0, 0
+	var calcWarnings []string
+	calcKinds := map[string]bool{} // 계산 칸들이 쓴 값의 종류(metric, cell, number, internal)
 	name := func(b blockIn, at string) {
 		if id := strings.TrimSpace(b.ID); id != "" {
 			if _, dup := refs[id]; dup {
@@ -292,22 +303,46 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 					continue
 				}
 				sec.Blocks = append(sec.Blocks, Block{Analyst: a})
+			case "calc":
+				cb, r, err := w.calc(ctx, b)
+				if err != nil {
+					problems = append(problems, at+"(계산): "+err.Error())
+					continue
+				}
+				calcs++
+				no++
+				cb.No = no
+				doc.Calc = true
+				for _, in := range r.Inputs {
+					calcKinds[in.Kind] = true
+				}
+				if r.HasInternal() {
+					doc.Internal = true // 사내 자료 값으로 계산한 숫자가 들어갔다
+				}
+				for _, m := range r.Warnings {
+					calcWarnings = append(calcWarnings, at+": "+m)
+				}
+				name(b, at)
+				sec.Blocks = append(sec.Blocks, Block{Calc: cb})
 			default:
-				problems = append(problems, at+": type 은 text, note, chart, table, quote, analyst 가운데 하나여야 합니다")
+				problems = append(problems, at+": type 은 text, note, chart, table, quote, analyst, calc 가운데 하나여야 합니다")
 			}
 		}
 		doc.Sections = append(doc.Sections, sec)
 	}
+	if doc.Calc {
+		doc.CalcFrom = calcFrom(calcKinds)
+	}
 	var missing []string
 	doc.Lead = paras(in.Lead, refs, &missing)
 	for _, m := range missing {
-		problems = append(problems, "lead: [["+m+"]] 라는 id 를 가진 그림, 표, 인용이 없습니다")
+		problems = append(problems, "lead: [["+m+"]] 라는 id 를 가진 그림, 표, 인용, 계산이 없습니다")
 	}
 	for _, t := range texts {
 		missing = nil
 		doc.Sections[t.sec].Blocks[t.at].Paras = paras(t.text, refs, &missing)
 		for _, m := range missing {
-			problems = append(problems, t.where+": [["+m+"]] 라는 id 를 가진 그림, 표, 인용이 없습니다")
+			problems = append(problems, t.where+": [["+m+"]] 라는 id 를 가진 그림, 표, 인용, 계산이 없습니다")
 		}
 	}
 	if len(problems) > 0 {
@@ -339,6 +374,8 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 				doc.Cards = append(doc.Cards, PageCard{Kind: "사내 자료", Name: c.Path})
 			case c.Kind == "compare":
 				rest["비교"]++
+			case c.Kind == "calc":
+				rest["계산"]++
 			case c.Kind == "summary" || c.Kind == "analyst_view":
 				rest["웹 AI 카드"]++ // telescope 웹 화면의 AI 가 쓴 글이라 메모로 싣지 않는다
 			case strings.TrimSpace(c.Text) != "":
@@ -350,7 +387,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 			}
 		}
 		var parts []string
-		for _, k := range []string{"표", "문서", "그림", "비교", "웹 AI 카드"} {
+		for _, k := range []string{"표", "문서", "그림", "비교", "계산", "웹 AI 카드"} {
 			if rest[k] > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d장", k, rest[k]))
 			}
@@ -367,7 +404,10 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("보고서를 저장하지 못했습니다(%s)", w.o.Dir)
 	}
-	out := map[string]any{"path": path, "charts": charts, "tables": tables, "quotes": quotes}
+	out := map[string]any{"path": path, "charts": charts, "tables": tables, "quotes": quotes, "calcs": calcs}
+	if len(calcWarnings) > 0 {
+		out["calcWarnings"] = calcWarnings // 보고서에도 적혔다. 사용자에게 알릴 만한 것이 있으면 함께 알린다
+	}
 	opened := false
 	if w.o.Open != nil {
 		opened = w.o.Open(path) == nil

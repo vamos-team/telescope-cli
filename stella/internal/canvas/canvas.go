@@ -272,6 +272,12 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	if p, ok := c["vcol"]; ok && p != nil {
 		v["period_col"] = p
 	}
+	if str(c, "kind") == "calc" { // 계산 카드는 규격만 담는다. 값은 볼 때마다 calculate 와 같은 길로 다시 계산한다
+		v["title"] = str(c, "title")
+		if sp, ok := c["spec"].(map[string]any); ok {
+			v["spec"] = sp
+		}
+	}
 	if e, ok := c["edits"].(map[string]any); ok && len(e) > 0 {
 		v["edited_cells"] = len(e)
 	}
@@ -579,7 +585,7 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		{
 			Name: "open_canvas",
 			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
-				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, summary 웹 AI 정리, analyst_view 애널리스트 의견(모델 기반 참고 의견)), 좌표, 메모 글을 돌려주고, " +
+				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, calc 계산(내 컴퓨터 페이지만, title 과 계산 규격 spec), summary 웹 AI 정리, analyst_view 애널리스트 의견(모델 기반 참고 의견)), 좌표, 메모 글을 돌려주고, " +
 				"summary 와 analyst_view 카드는 telescope 웹 화면의 AI 가 만든 카드(AI 정리, 예측 모델의 투자의견)입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
 				"연결마다 link_id 와 양 끝 카드를 돌려줍니다. 긴 메모는 앞부분만 보여 줍니다. " +
 				"다른 도구에 넣을 card_id 와 link_id 는 여기서 얻습니다. 이때 읽은 상태가 canvas_changes 의 비교 기준이 됩니다.",
@@ -656,6 +662,18 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"to":   tool.Prop("integer", "카드에 보일 마지막 줄 번호입니다. 비우면 끝까지 보입니다."),
 			}), "path"),
 			Run: s.addFile,
+		},
+		{
+			Name: "add_calc_card",
+			Description: "calculate 와 같은 계산 규격(spec)을 내 컴퓨터 페이지(번호가 L 로 시작)에 계산 카드로 올립니다. 카드에는 규격만 저장되고, 볼 때마다 출처에서 값을 다시 읽어 계산해 그림, 표, 식, 계산에 쓴 값을 보입니다. " +
+				"올리기 전에 한 번 계산해 보고, 오류가 있으면 올리지 않습니다. 사내 자료 값(internal)을 쓸 수 있어 telescope 페이지에는 올리지 않습니다(telescope 페이지에서는 create_compare_card 를 씁니다). " +
+				"카드 제목은 spec 의 title 입니다. link_from 에 카드 번호를 넣으면 그 카드에서 새 계산 카드로 선을 잇습니다. " +
+				"새 카드의 card_id, 좌표, 이번에 계산한 결과(result)를 돌려줍니다. 답에 숫자를 쓸 때는 result 의 display 를 그대로 씁니다.",
+			Schema: tool.Object(withPos(map[string]any{
+				"spec":      calcTool(),
+				"link_from": tool.Prop("string", "새 계산 카드와 이을 카드의 card_id 입니다(선은 이 카드에서 계산 카드로 갑니다). 비우면 잇지 않습니다."),
+			}), "spec"),
+			Run: s.addCalc,
 		},
 		{
 			Name: "create_compare_card",
