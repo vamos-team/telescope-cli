@@ -98,7 +98,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Question: "매출 추이를 정리해 주세요", Model: "sonnet"})
+	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Questions: []string{"매출 추이를 정리해 주세요", "", " SKT 매출 \x00"}, Model: "sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +124,11 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if got := flag(t, args, "--append-system-prompt"); !strings.HasPrefix(got, SystemPrompt(dir)) || !strings.Contains(got, "[지금 작업 중인 페이지]") {
 		t.Fatal("시스템 지침이 다르다")
 	}
+	// 질문 하나로 끝내는 실행에도 질문마다 작업 중인 페이지를 알리는 훅을 건다(화면 아래 줄은 없다)
+	hook, status := settingsOf(t, flag(t, args, "--settings"))
+	if hook != "'/opt/stella' hook prompt" || status != "" {
+		t.Fatalf("settings: hook %q, statusLine %q", hook, status)
+	}
 	path := flag(t, args, "--mcp-config")
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -147,8 +152,8 @@ func TestCommandWithInternalDir(t *testing.T) {
 			t.Fatalf("환경에 남았다: %s", kv)
 		}
 	}
-	if !slices.Contains(cmd.Env, canvas.QuestionEnv+"=매출 추이를 정리해 주세요") {
-		t.Fatal("이번 질문이 도구 서버에 넘어가지 않는다") // 질문 메모가 글자 그대로 적는다
+	if !slices.Contains(cmd.Env, canvas.QuestionsEnv+`=["매출 추이를 정리해 주세요","",""]`) {
+		t.Fatal("최근 질문이 도구 서버에 넘어가지 않는다") // 질문 메모가 고른 차례의 글을 그대로 적는다
 	}
 	cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -158,7 +163,8 @@ func TestCommandWithInternalDir(t *testing.T) {
 
 func TestCommandInteractiveNoDir(t *testing.T) {
 	fakeClaude(t, true)
-	t.Setenv(canvas.QuestionEnv, "바깥에서 남은 질문")
+	t.Setenv(canvas.QuestionsEnv, `["바깥에서 남은 질문"]`)
+	t.Setenv("STELLA_QUESTION", "예전 이름으로 남은 질문")
 	cmd, cleanup, err := Command(Options{Self: "/opt/stella"})
 	if err != nil {
 		t.Fatal(err)
@@ -179,8 +185,12 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" {
 		t.Fatalf("disallowedTools = %s", got)
 	}
+	hook, status := settingsOf(t, flag(t, args, "--settings"))
+	if hook != "'/opt/stella' hook prompt" || status != "'/opt/stella' statusline" {
+		t.Fatalf("settings: hook %q, statusLine %q", hook, status)
+	}
 	for _, kv := range cmd.Env {
-		if strings.HasPrefix(kv, canvas.QuestionEnv+"=") {
+		if strings.HasPrefix(kv, canvas.QuestionsEnv+"=") || strings.HasPrefix(kv, "STELLA_QUESTION=") {
 			t.Fatalf("대화형 실행에 바깥 질문이 남았다: %s", kv)
 		}
 	}
@@ -231,5 +241,45 @@ func TestCommandBadDirAndDashPrompt(t *testing.T) {
 	}
 	if got := flag(t, cmd.Args, "-p"); strings.HasPrefix(got, "-") || strings.TrimSpace(got) != "--help 가 뭔가요" {
 		t.Fatalf("질문 = %q", got)
+	}
+}
+
+// settingsOf 는 --settings 값에서 질문마다 부르는 훅 명령과 화면 아래 줄 명령을 꺼낸다.
+func settingsOf(t *testing.T, raw string) (hook, status string) {
+	t.Helper()
+	var st struct {
+		Hooks struct {
+			UserPromptSubmit []struct {
+				Hooks []struct {
+					Type    string `json:"type"`
+					Command string `json:"command"`
+				} `json:"hooks"`
+			} `json:"UserPromptSubmit"`
+		} `json:"hooks"`
+		StatusLine *struct {
+			Command string `json:"command"`
+		} `json:"statusLine"`
+	}
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		t.Fatalf("settings 를 읽지 못했다: %v (%s)", err, raw)
+	}
+	if len(st.Hooks.UserPromptSubmit) != 1 || len(st.Hooks.UserPromptSubmit[0].Hooks) != 1 || st.Hooks.UserPromptSubmit[0].Hooks[0].Type != "command" {
+		t.Fatalf("UserPromptSubmit 훅 모양이 다르다: %s", raw)
+	}
+	hook = st.Hooks.UserPromptSubmit[0].Hooks[0].Command
+	if st.StatusLine != nil {
+		status = st.StatusLine.Command
+	}
+	return hook, status
+}
+
+func TestCanvasNoteHasNoPage(t *testing.T) {
+	for _, one := range []bool{true, false} {
+		n := CanvasNote(one)
+		for _, w := range []string{"작업 중인 페이지: …", "/page", "/new", "거절", "/page delete", "stella page rename", "직접 하지 말고"} {
+			if !strings.Contains(n, w) {
+				t.Fatalf("oneShot=%v: %q 가 없다", one, w)
+			}
+		}
 	}
 }

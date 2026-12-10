@@ -78,7 +78,7 @@ func cachePath(id string) (string, error) {
 // contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
 // 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
 // 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
-var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks", "spec", "stamp"}
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks", "spec", "stamp", "unit", "quotes"}
 
 // propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
 func propsOf(c map[string]any) string {
@@ -301,6 +301,9 @@ var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 �
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]
+	if c.Kind == "table" && IsDocTable(c.Label) {
+		name = "원문 표 카드"
+	}
 	if name == "" {
 		name = c.Kind + " 카드"
 	}

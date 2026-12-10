@@ -267,9 +267,14 @@ func TestGetDocumentTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cell := res["rows"].([]any)[0].([]any)[1].(string)
+	row := res["rows"].([]any)[0].(map[string]any)
+	cell := row["cells"].([]any)[1].(string)
 	if n := len([]rune(cell)); n != maxCellChars+1 {
 		t.Errorf("긴 칸을 줄이지 않음: %d", n)
+	}
+	// 이어 읽어도 행 번호는 표 전체에서의 번호이고, 머리 행을 따로 준다
+	if row["r"].(float64) != 2 || fmt.Sprint(res["header"]) != "[구분 당기]" {
+		t.Errorf("행 번호나 머리 행이 틀림: r=%v header=%v", row["r"], res["header"])
 	}
 	if _, err := call(t, tools, "get_document_table", `{"tableId":"20260101000001:D000001"}`); err == nil {
 		t.Error("공시 표 번호를 받음")

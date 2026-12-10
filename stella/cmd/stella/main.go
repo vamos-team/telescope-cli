@@ -41,7 +41,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -73,6 +73,8 @@ func main() {
 		err = runModel(args[1:])
 	case "statusline":
 		runStatusline()
+	case "hook": // Claude Code 가 질문마다 부른다(사용 안내에는 보이지 않는다)
+		runHook(args[1:])
 	case "claude":
 		err = runClaude()
 	case "version", "--version", "-v":
@@ -103,6 +105,13 @@ telescope 페이지에 정리합니다.
   stella page 통신              이름의 일부나 번호로 작업할 페이지를 정합니다
   stella page none              작업 중인 페이지를 비웁니다
   stella page open              작업 중인 페이지를 브라우저에서 엽니다 (내 컴퓨터 페이지는 이 컴퓨터 안에서만 열림)
+  stella page rename 통신 "새 이름"
+                                페이지 이름을 바꿉니다 (빈칸이 든 이름은 따옴표로 감쌉니다)
+  stella page quarter 통신 2026년 3분기
+                                페이지의 기준 분기를 바꿉니다 (만든 사람만)
+  stella page delete 통신       페이지를 지웁니다 (만든 사람만. 이름을 그대로 입력해 확인합니다.
+                                telescope 페이지는 되돌릴 수 없고, 내 컴퓨터 페이지는 휴지통 폴더로 옮깁니다.
+                                터미널이 아닌 곳에서는 끝에 --yes 를 붙여야 지웁니다)
   stella view                   작업 중인 페이지를 터미널 화면으로 엽니다
   stella "…보고서로 만들어 줘"  그림과 표가 든 보고서 파일을 만들어 브라우저에 띄웁니다
   stella --page 통신 "질문"     그 페이지로 바꿔서 질문합니다
@@ -126,29 +135,41 @@ telescope 페이지에 정리합니다.
 `)
 }
 
-// tools 는 에이전트에게 주는 도구 묶음이다.
-func tools(cfg *config.Config) []tool.Tool {
+// tools 는 도구 묶음이다. agent 가 참이면 에이전트에게 주는 묶음이라, 작업 중인 페이지를 사용자만 바꾸게 막는다.
+// 작업 중인 페이지는 부를 때마다 설정 파일에서 새로 읽는다(도구 서버가 떠 있는 동안 사용자가 /page, /new 로 바꿀 수 있다).
+func tools(cfg *config.Config, agent bool) []tool.Tool {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
-	current := func() string { return cfg.CanvasID }
-	setCurrent := func(id string) error {
-		if cfg.CanvasID != id {
-			cfg.CanvasName = "" // 이름은 다음 실행 때 다시 채운다
+	current := func() (string, string) {
+		if f, err := config.Load(); err == nil {
+			return f.CanvasID, f.CanvasName
 		}
-		cfg.CanvasID = id
-		return cfg.Save()
+		return cfg.CanvasID, cfg.CanvasName
+	}
+	set := func(id, name string) error {
+		f, err := config.Load()
+		if err != nil {
+			return err
+		}
+		f.CanvasID, f.CanvasName = id, name
+		if err := f.Save(); err != nil {
+			return err
+		}
+		cfg.CanvasID, cfg.CanvasName = id, name
+		return nil
 	}
 	var out []tool.Tool
 	out = append(out, telescope.Tools(c)...)
-	out = append(out, canvas.Tools(c, localPages(cfg), current, setCurrent)...)
+	out = append(out, canvas.Tools(c, localPages(cfg), canvas.Pages{Current: current, Set: set, Agent: agent})...)
 	out = append(out, analyst.Tools(c)...)
 	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
 	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.InternalDir), Page: func(ctx context.Context) (*report.Page, error) {
-		if cfg.CanvasID == "" {
+		id, _ := current()
+		if id == "" {
 			return nil, nil
 		}
-		return reportPage(ctx, c, localPages(cfg), cfg.CanvasID)
+		return reportPage(ctx, c, localPages(cfg), id)
 	}})...)
 	return out
 }
@@ -437,7 +458,7 @@ func runTools() error {
 	if err != nil {
 		return err
 	}
-	for _, t := range tools(cfg) {
+	for _, t := range tools(cfg, true) {
 		first := strings.SplitN(t.Description, "\n", 2)[0]
 		fmt.Printf("%-24s %s\n", t.Name, first)
 	}
@@ -451,7 +472,7 @@ func runMCP() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return mcp.Serve(ctx, os.Stdin, os.Stdout, "stella", version, tools(cfg))
+	return mcp.Serve(ctx, os.Stdin, os.Stdout, "stella", version, tools(cfg, true))
 }
 
 // modelName 은 입력한 모델 이름을 다듬는다. default 와 빈 글은 Claude Code 기본값이다.
@@ -525,9 +546,9 @@ func chatArgs(args []string) chatOpts {
 	return o
 }
 
-// callTool 은 도구 하나를 이름으로 불러 결과를 map 으로 받는다.
+// callTool 은 도구 하나를 이름으로 불러 결과를 map 으로 받는다. 사용자가 한 일(/new, 페이지 목록)에 쓴다.
 func callTool(cfg *config.Config, name string, args map[string]any) (map[string]any, error) {
-	for _, t := range tools(cfg) {
+	for _, t := range tools(cfg, false) {
 		if t.Name != name {
 			continue
 		}
@@ -544,6 +565,22 @@ func callTool(cfg *config.Config, name string, args map[string]any) (map[string]
 		return out, nil
 	}
 	return nil, errors.New("도구를 찾지 못했습니다: " + name)
+}
+
+// localList 는 내 컴퓨터 페이지만 담은 목록이다(서버 목록을 받지 못했을 때 내 컴퓨터 페이지를 고르는 데 쓴다).
+func localList(cfg *config.Config) ([]map[string]any, error) {
+	out, err := callTool(cfg, "list_canvases", map[string]any{"filter": "mine"})
+	if err != nil {
+		return nil, err
+	}
+	var list []map[string]any
+	arr, _ := out["canvases"].([]any)
+	for _, x := range arr {
+		if m, ok := x.(map[string]any); ok && canvas.IsLocal(fmt.Sprint(m["canvas_id"])) {
+			list = append(list, m)
+		}
+	}
+	return list, nil
 }
 
 func canvasList(cfg *config.Config) ([]map[string]any, error) {
@@ -624,6 +661,39 @@ func runStatusline() {
 	fmt.Println(line)
 }
 
+// runHook 은 Claude Code 의 훅으로 불린다. "prompt"(질문을 보낼 때)면 작업 중인 페이지를 알리는 글을 낸다.
+// 서버를 부르지 않고 설정에 저장한 값만 쓴다. 무엇이 잘못돼도 질문을 막지 않게 늘 올바른 JSON 을 내고 0 으로 끝낸다.
+func runHook(args []string) {
+	defer func() {
+		if recover() != nil {
+			fmt.Println("{}")
+		}
+	}()
+	if len(args) == 0 || args[0] != "prompt" {
+		fmt.Println("{}")
+		return
+	}
+	cfg, err := config.Load()
+	fmt.Println(string(promptHook(cfg, err)))
+}
+
+// promptHook 은 질문마다 붙는 알림(UserPromptSubmit 의 additionalContext)이다. 설정을 읽지 못했으면 알림 없이 낸다.
+func promptHook(cfg *config.Config, err error) []byte {
+	if err != nil || cfg == nil {
+		return []byte("{}")
+	}
+	fact := "작업 중인 페이지가 없습니다"
+	if cfg.CanvasID != "" {
+		fact = "작업 중인 페이지: " + canvas.Label(cfg.CanvasID, cfg.CanvasName)
+	}
+	b, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName": "UserPromptSubmit", "additionalContext": fact}})
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}
+
 func canvasName(list []map[string]any, id string) string {
 	for _, m := range list {
 		if fmt.Sprint(m["canvas_id"]) == id {
@@ -691,11 +761,20 @@ func runPage(args []string) error {
 	}
 	list, err := canvasList(cfg)
 	if err != nil {
+		// 서버에 닿지 않아도 내 컴퓨터 페이지는 이름을 바꾸거나 지울 수 있다
+		if len(args) < 2 || !isManage(args[0]) || !canvas.IsLocal(args[1]) {
+			return err
+		}
+		if list, err = localList(cfg); err != nil {
+			return err
+		}
+	}
+	if ok, err := managePage(cfg, list, args); ok {
 		return err
 	}
 	if len(args) == 0 {
 		if len(list) == 0 {
-			fmt.Println("아직 페이지가 없습니다. stella 에서 \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
+			fmt.Println("아직 페이지가 없습니다. stella 대화 화면에서 /new 로 만들 수 있습니다.")
 			return nil
 		}
 		for _, m := range list {
@@ -778,27 +857,37 @@ func runChat(o chatOpts) error {
 			return err
 		}
 	}
-	// current 는 설정을 다시 읽어 지금 페이지를 돌려준다(에이전트가 대화 중에 바꿀 수 있다). 이름이 비면 한 번 채운다
+	// current 는 설정을 다시 읽어 작업 중인 페이지를 돌려준다(대화 중에 /page, /new 로 바꿀 수 있다). 화면을 그릴 때마다 부르므로 서버를 부르지 않는다
 	current := func() (string, string) {
 		c, err := config.Load()
 		if err != nil || c.CanvasID == "" || c.Server == "" {
 			return "", ""
 		}
-		if c.CanvasName == "" {
-			if list, err := canvasList(c); err == nil {
-				if name := canvasName(list, c.CanvasID); name != "" {
-					c.CanvasName = name
-					_ = c.Save()
-				} else {
-					c.CanvasID = ""
-					_ = c.Save()
-					return "", ""
-				}
-			}
-		}
 		return c.CanvasID, c.CanvasName
 	}
-	current()
+	// verify 는 작업 중인 페이지가 아직 있는지 그 페이지를 직접 읽어 확인하고 이름을 채운다. 켤 때와 질문마다 한 번 부른다.
+	// 목록은 최근 200개까지만 오므로 쓰지 않는다. 지워졌거나 더는 볼 수 없으면 비우고, 확인하지 못했으면 그대로 둔다
+	verify := func() {
+		c, err := config.Load()
+		if err != nil || c.CanvasID == "" || c.Server == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		name, gone, err := pageUser(c).Check(ctx, c.CanvasID)
+		if err != nil {
+			return
+		}
+		id := c.CanvasID
+		if gone {
+			id, name = "", ""
+		}
+		if c.CanvasID != id || c.CanvasName != name {
+			c.CanvasID, c.CanvasName = id, name
+			_ = c.Save()
+		}
+	}
+	verify()
 	once, err := modelName(o.model)
 	if err != nil {
 		return err
@@ -825,16 +914,14 @@ func runChat(o chatOpts) error {
 		Canvas: current,
 		Model:  model,
 		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
-			label := ""
-			if id, nm := current(); id != "" {
-				label = pageTag(id, nm)
-			}
+			// 작업 중인 페이지가 지워졌으면 이번 질문의 알림(stella hook prompt)이 "없습니다"가 되게 먼저 비운다
+			verify()
 			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
 			if c, err := config.Load(); err == nil {
 				dir = c.InternalDir
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
-				Canvas: label, Resume: resume, Dialog: dialog, Model: model(), Question: agent.QuestionOf(ctx)}, on)
+				Resume: resume, Dialog: dialog, Model: model(), Questions: agent.QuestionsOf(ctx)}, on)
 		},
 		Account: func() chat.Account {
 			c, err := config.Load()
@@ -927,6 +1014,10 @@ func runChat(o chatOpts) error {
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
 			case "open", "열기":
+				if len(args) > 0 && isManage(args[0]) {
+					// /open 은 페이지를 고르고 열기만 한다. 이름 바꾸기와 지우기는 확인을 받는 /page 로만 한다
+					return "/open 으로는 페이지를 고치거나 지우지 않습니다. 이름 바꾸기와 지우기는 /page rename, /page delete 로, 분기 바꾸기는 /page quarter 로 해 주세요.", true
+				}
 				if len(args) > 0 { // "/open 통신": 그 페이지로 바꾼 뒤 연다
 					text := chatWords(capture(func() error { return runPage(args) }))
 					if !strings.HasPrefix(text, "✓ ") {
@@ -938,6 +1029,10 @@ func runChat(o chatOpts) error {
 			case "page", "canvas":
 				if len(args) == 1 && args[0] == "open" { // 대화 화면이 켜져 있는 동안 브라우저 화면도 떠 있게 기다리지 않는다
 					return chatWords(capture(func() error { return pageOpen(false) })), true
+				}
+				if len(args) > 0 && (args[0] == "delete" || args[0] == "rm") {
+					// 대화 화면의 지우기는 이름을 입력받는 /page delete 로만 한다(여기로 오면 --yes 로 확인 없이 지울 수 있다)
+					return "여기서는 페이지를 지울 수 없습니다. 대화 밖에서 stella page delete <번호> 를 실행해 주세요.", true
 				}
 				return chatWords(capture(func() error { return runPage(args) })), true
 			case "status":
@@ -988,6 +1083,7 @@ func runChat(o chatOpts) error {
 			return auth.Logout(c)
 		},
 	}
+	chatPages(sess)
 	if !dialog {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
@@ -1396,11 +1492,7 @@ func runClaude() error {
 	if err != nil {
 		return err
 	}
-	label := ""
-	if cfg.CanvasID != "" {
-		label = pageTag(cfg.CanvasID, cfg.CanvasName)
-	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Canvas: label})
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir})
 	if err != nil {
 		return err
 	}

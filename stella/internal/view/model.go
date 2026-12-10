@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"stella/internal/report"
 )
 
 // Source 는 화면이 쓰는 데이터와 조작이다. 모두 telescope 의 공개 API 를 거친다.
@@ -38,6 +40,20 @@ type card struct {
 	title          string         // 계산 카드의 제목
 	spec           map[string]any // 계산 카드의 계산 규격
 	stamp          string         // 도장 카드의 도장 이름(최고예요, 수정 필요, …)
+	unit, where    string         // 문서 카드에 담긴 근거 대목의 단위와 자리(내 컴퓨터 페이지)
+	quotes         []string       // 그 단위의 원문에서 칠할 구절
+}
+
+// docTable 은 원문 표 카드(공시 원문·IR 자료 안의 표, 번호에 # 이 있음)인지 본다.
+func (c *card) docTable() bool { return c.kind == "table" && strings.Contains(c.tableID, "#") }
+
+// kindOf 는 카드의 종류 이름과 색이다. 원문 표 카드는 공시 표와 같은 색에 이름만 "원문 표"다.
+func (c *card) kindOf() Kind {
+	k := KindOf(c.kind)
+	if c.docTable() {
+		k.Name, k.Short = "원문 표", "원문표"
+	}
+	return k
 }
 
 type link struct{ id, a, b, memo string }
@@ -275,6 +291,17 @@ func (m *model) apply(data map[string]any, keep string) {
 			panel: str(c, "panel"), text: str(c, "text"), by: str(c, "created_by"), rows: ints(c["rows"]), cols: ints(c["cols"]),
 			path: str(c, "path"), title: str(c, "title"), stamp: str(c, "stamp_name")}
 		k.spec, _ = c["spec"].(map[string]any)
+		k.unit, k.where = str(c, "unit"), str(c, "where")
+		switch qs := c["quotes"].(type) { // 페이지를 바로 읽으면 []string, JSON 을 거치면 []any 다
+		case []string:
+			k.quotes = append(k.quotes, qs...)
+		case []any:
+			for _, q := range qs {
+				if t, ok := q.(string); ok {
+					k.quotes = append(k.quotes, t)
+				}
+			}
+		}
 		if f, ok := c["from"].(float64); ok {
 			k.from = int(f)
 		}
@@ -450,6 +477,9 @@ func (m *model) fetch(c *card) {
 		m.fetchTable(c.tableID)
 	case "doc":
 		m.fetchDoc(c.docID)
+		if c.unit != "" {
+			m.fetchUnit(c.docID, c.unit)
+		}
 	case "file":
 		m.get("f:"+c.path, "read_internal_file", map[string]any{"path": c.path, "max_chars": 100000})
 	case "calc":
@@ -466,7 +496,60 @@ func calcKey(c *card) string {
 }
 
 func (m *model) fetchTable(id string) {
+	if strings.Contains(id, "#") { // 원문 표는 공시 표와 같은 모양으로 바꿔 둔다(get 이 바꾼다)
+		m.get("t:"+id, "get_document_table", map[string]any{"tableId": id, "maxRows": 200})
+		return
+	}
 	m.get("t:"+id, "get_filing_table", map[string]any{"tableId": id, "maxRows": 200})
+}
+
+const unitPages = 5 // 근거 대목을 찾으려고 읽는 단위 본문의 쪽 수(한 번에 2만 자)
+
+// unitKey 는 문서 한 단위의 본문을 받아 두는 이름이다.
+func unitKey(docID, unit string) string { return "u:" + docID + "/" + unit }
+
+// fetchUnit 은 문서 카드의 근거 대목이 있는 단위 본문을 끝까지(몇 쪽까지) 읽어 둔다.
+func (m *model) fetchUnit(docID, unit string) {
+	key := unitKey(docID, unit)
+	if (m.meta[key] != nil && !m.stale[key]) || m.loading[key] {
+		return
+	}
+	m.loading[key] = true
+	m.run(func() func() {
+		c, cancel := ctx()
+		defer cancel()
+		var text strings.Builder
+		res := map[string]any{}
+		start := 0
+		var err error
+		for i := 0; i < unitPages; i++ {
+			var u map[string]any
+			u, err = m.src.Tool(c, "get_document_unit", map[string]any{"documentId": docID, "unitId": unit, "startChar": start, "maxChars": 20000})
+			if err != nil {
+				break
+			}
+			text.WriteString(str(u, "text"))
+			if i == 0 && str(u, "reading") != "" {
+				res["reading"] = "그림을 모델이 읽은 글이라 숫자는 원문과 맞춰 볼 필요가 있습니다."
+			}
+			next, ok := u["nextStartChar"].(float64)
+			if !ok || u["truncated"] != true {
+				break
+			}
+			start = int(next)
+		}
+		return func() {
+			delete(m.loading, key)
+			delete(m.stale, key)
+			if err != nil {
+				res = map[string]any{"error": m.src.Explain(err)}
+			} else {
+				res["text"] = text.String()
+			}
+			m.meta[key] = res
+			m.dirty = true
+		}
+	})
 }
 
 func (m *model) fetchDoc(id string) {
@@ -487,6 +570,9 @@ func (m *model) get(key, tool string, args map[string]any) {
 			res, err = m.src.Calc(c, args)
 		} else {
 			res, err = m.src.Tool(c, tool, args)
+			if err == nil && tool == "get_document_table" {
+				res = report.DocTable(res)
+			}
 		}
 		return func() {
 			delete(m.loading, key)
@@ -607,7 +693,7 @@ func LineRange(from, to int) string {
 // label 은 "이어진 카드" 줄에 쓰는 한 줄이다. 앞 6칸은 종류의 짧은 이름이다.
 // 목록에서는 같은 모양에 종류 칸만 색을 칠한다(listLines).
 func (m *model) label(c *card) string {
-	return fit(KindOf(c.kind).Short, 6) + " " + m.title(c)
+	return fit(c.kindOf().Short, 6) + " " + m.title(c)
 }
 
 // onPage 는 찾기 결과가 이미 페이지에 올라 있는지다.

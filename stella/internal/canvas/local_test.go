@@ -338,3 +338,17 @@ func TestArrangeCollapsesMoves(t *testing.T) {
 		t.Fatalf("한 장 옮김: %v", ch)
 	}
 }
+
+// 내 컴퓨터 페이지를 복사하면 카드의 강조(mark_card)도 함께 옮긴다.
+func TestLocalCopyKeepsMarks(t *testing.T) {
+	loc := Local{Dir: filepath.Join(t.TempDir(), "pages")}
+	from := &detail{Cards: []map[string]any{{"id": "a", "kind": "table", "tableId": "x#t1", "docTable": true,
+		"rows": []any{1.0}, "marks": []any{map[string]any{"row": 1.0, "by": "stella"}}}}}
+	d, err := loc.create("복사", "", from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms, _ := d.Cards[0]["marks"].([]any); len(ms) != 1 {
+		t.Fatalf("강조가 빠졌습니다: %v", d.Cards[0])
+	}
+}

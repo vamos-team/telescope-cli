@@ -9,7 +9,7 @@ import (
 )
 
 // 비교·시각화 창이 만드는 계산 규격을 node 로 만들어 보고, 그 규격을 calc.Parse 가 받는지까지 본다.
-var builderFns = []string{"periodParam", "periodWord", "newSlot", "slotName", "varOf", "cmpTemplates", "cmpTitle", "cmpSpec", "vizTitle", "vizSpec", "dashMetric", "prefillSlots"}
+var builderFns = []string{"isDocTable", "periodParam", "periodWord", "newSlot", "slotName", "varOf", "cmpTemplates", "cmpTitle", "cmpSpec", "vizTitle", "vizSpec", "dashMetric", "prefillSlots"}
 
 const builderPrelude = `((function () {
 	function m(id, name, extra) { var s = newSlot("metric"); s.metric = id; s.mname = name; s.from = "2022"; s.to = "2025"; return Object.assign(s, extra || {}); }

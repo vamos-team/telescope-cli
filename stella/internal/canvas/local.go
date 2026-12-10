@@ -180,7 +180,7 @@ func (l Local) create(name, quarter string, from *detail) (*detail, error) {
 			}
 			n := map[string]any{}
 			for _, k := range []string{"id", "kind", "x", "y", "tableId", "rows", "cols", "vcol", "docId", "panel",
-				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId", "title", "spec"} {
+				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId", "title", "spec", "docTable", "unit", "where", "quotes", "marks"} {
 				if v, ok := c[k]; ok && v != nil {
 					n[k] = v
 				}
@@ -323,12 +323,24 @@ func applyLocal(d *detail, e event) (bool, error) {
 	case "add_card":
 		cols := sortedSet(ints(e["cols"]))
 		c := map[string]any{"kind": "table", "tableId": str(e, "tableId"), "rows": sortedSet(ints(e["rows"])), "cols": cols}
-		if len(cols) > 0 {
+		if IsDocTable(str(e, "tableId")) {
+			c["docTable"] = true // 원문 표 카드. 표는 get_document_table 로 읽고, rows 는 원문 표의 행 번호 r(표 전체에서의 순번)이다
+		} else if len(cols) > 0 {
 			c["vcol"] = slicesMin(cols)
 		}
 		return add(c)
 	case "add_doc":
-		return add(map[string]any{"kind": "doc", "docId": str(e, "docId")})
+		c := map[string]any{"kind": "doc", "docId": str(e, "docId")}
+		if u := str(e, "unit"); u != "" { // 근거 대목: 단위와 그 단위의 원문 구절(올릴 때 확인했다)
+			c["unit"] = u
+			if w := str(e, "where"); w != "" {
+				c["where"] = w
+			}
+			if qs := strs(e["quotes"]); len(qs) > 0 {
+				c["quotes"] = qs
+			}
+		}
+		return add(c)
 	case "add_dash":
 		return add(map[string]any{"kind": "dash", "panel": str(e, "panel")})
 	case "add_memo":
@@ -354,7 +366,7 @@ func applyLocal(d *detail, e event) (bool, error) {
 	case "create_compare":
 		var src []string
 		for _, s := range strs(e["sources"]) {
-			if c := findCard(d, s); c != nil && str(c, "kind") == "table" {
+			if c := findCard(d, s); c != nil && str(c, "kind") == "table" && !IsDocTable(str(c, "tableId")) {
 				src = append(src, str(c, "id"))
 			}
 		}

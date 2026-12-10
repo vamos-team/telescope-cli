@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"stella/internal/agent"
 	"stella/internal/view"
@@ -40,6 +41,12 @@ type Session struct {
 	Pages func() (pages []Page, current string, err error)
 	// SetPage 는 작업할 페이지를 바꾸고 알릴 글을 돌려준다.
 	SetPage func(id string) (string, error)
+	// PageFacts 는 이름을 바꾸거나 지우기 전에 보일 페이지 정보다. nil 이면 /page 목록에서 이름을 바꾸거나 지우지 않는다.
+	PageFacts func(id string) (PageFacts, error)
+	// RenamePage 는 페이지 이름을 바꾸고 알릴 글을 돌려준다.
+	RenamePage func(id, name string) (string, error)
+	// DeletePage 는 페이지를 지우고(내 컴퓨터 페이지는 휴지통 폴더로 옮기고) 알릴 글을 돌려준다. 확인은 대화 화면이 먼저 받는다.
+	DeletePage func(id string) (string, error)
 	// Reports 는 보고서 폴더의 지난 보고서를 새것부터 돌려준다(ID 는 파일 경로). dir 은 그 폴더다. nil 이면 /reports 를 쓰지 않는다.
 	Reports func() (list []Page, dir string, err error)
 	// OpenFile 은 파일이나 폴더를 기본 프로그램으로 띄운다.
@@ -160,12 +167,23 @@ func (p *progress) say(text string) {
 	if i := strings.IndexByte(text, '\n'); i >= 0 {
 		text = strings.TrimSpace(text[:i])
 	}
-	if text == "" {
+	// 모델이 도구 사이에 혼잣말을 영어로 남기는 때가 있다. 한글이 없는 말은 사용자에게 보이지 않는다.
+	if text == "" || !hasHangul(text) {
 		return
 	}
 	p.mu.Lock()
 	p.sub = plain(text)
 	p.mu.Unlock()
+}
+
+// hasHangul 은 글에 한글이 한 자라도 있는지다.
+func hasHangul(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // step 은 새 일을 알린다. 앞의 일은 끝난 줄로 남긴다. 같은 일이 이어지면 횟수만 올린다.
@@ -321,6 +339,12 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
                     내 컴퓨터 페이지는 카드 옮기기·잇기·정리, 재무제표 조회, 강조 표시를 브라우저에서 합니다
     /page           내 페이지 목록에서 ↑↓ 로 고릅니다
     /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
+                    목록에서 r 은 이름 바꾸기, d 는 지우기입니다
+    /page rename    페이지를 골라 이름을 바꿉니다 (/page rename 통신 처럼 바로 정할 수도 있습니다)
+    /page quarter 통신 2026년 3분기
+                    페이지의 기준 분기를 바꿉니다 (만든 사람만)
+    /page delete    페이지를 골라 지웁니다 (만든 사람만. 이름을 그대로 입력해 확인합니다.
+                    telescope 페이지는 되돌릴 수 없고, 내 컴퓨터 페이지는 휴지통 폴더로 옮깁니다)
     /new            새 페이지를 만듭니다 (telescope 페이지나 내 컴퓨터 페이지를 고릅니다.
                     telescope 페이지를 보던 중이면 그 페이지를 내 컴퓨터로 복사할 수도 있습니다)
     /new 이름       이름을 정한 채로 만듭니다
@@ -426,8 +450,25 @@ func (s *Session) Once(ctx context.Context, text string, live bool) error {
 	if id, name := s.Canvas(); id != "" {
 		fmt.Fprintf(s.Out, "%s[%s]%s\n", st.dim, pageLabel(id, name), st.reset)
 	}
-	_, err := s.turn(agent.WithQuestion(ctx, view.Question(text)), st, text, "", live)
+	_, err := s.turn(agent.WithQuestions(ctx, []string{view.Question(text)}), st, text, "", live)
 	return err
+}
+
+// keepQuestions 는 질문 메모가 고를 수 있게 기억해 두는 최근 차례의 수다.
+const keepQuestions = 6
+
+// pushQuestion 은 이번 차례에 사용자가 친 글을 맨 앞에 넣고 최근 keepQuestions 개만 남긴다.
+// 에이전트가 세는 차례와 맞도록 질문이 아닌 차례(/report)도 빈 글로 한 칸을 차지한다.
+func pushQuestion(asked []string, q string) []string {
+	out := make([]string, 0, keepQuestions)
+	out = append(out, strings.TrimSpace(q))
+	for _, a := range asked {
+		if len(out) == keepQuestions {
+			break
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // quitWindow 는 Ctrl-C 를 두 번 눌러 끝낼 때, 두 번째를 기다리는 시간이다.
@@ -473,6 +514,7 @@ func (s *Session) Run(live bool) error {
 	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out, color: s.Color}
 	defer ed.restore()
 	resume := ""
+	var asked []string // 이 대화에서 에이전트에게 보낸 차례마다 사용자가 친 글(0 번이 가장 최근). 질문이 아닌 차례는 빈 글
 	for {
 		prompt := s.prompt(st, live)
 		hint := ""
@@ -544,7 +586,7 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out)
 			continue
 		case "/refresh", "/clear", "/새로":
-			resume = ""
+			resume, asked = "", nil
 			fmt.Fprintf(s.Out, "  %s── 새 대화 · 페이지는 그대로입니다 ──%s\n", st.dim, st.reset)
 			fmt.Fprintln(s.Out)
 			continue
@@ -555,7 +597,7 @@ func (s *Session) Run(live bool) error {
 			case "/login":
 				if s.login(ed, st, live) {
 					// 사람이 바뀌었을 수 있으니 대화를 새로 시작하고 첫 화면을 다시 보인다.
-					resume = ""
+					resume, asked = "", nil
 					fmt.Fprintln(s.Out)
 					hasCanvas = s.banner(st, live)
 					first = true
@@ -581,6 +623,16 @@ func (s *Session) Run(live bool) error {
 				continue
 			}
 		}
+		// /page rename, /page delete 는 대화 화면에서 확인을 받으며 한다(이름을 바꾸거나 지울 페이지를 고르고, 지울 때는 이름을 그대로 입력받는다).
+		if f := strings.Fields(line); len(f) >= 2 && s.managed() {
+			if c := strings.ToLower(f[0]); (c == "/page" || c == "/canvas") && pageAction(f[1]) != "" {
+				if s.pageCommand(ed, st, live, pageAction(f[1]), f[2:]) {
+					hasCanvas = s.refreshBox(st, live)
+				}
+				fmt.Fprintln(s.Out)
+				continue
+			}
+		}
 		// /page 만 치면 목록에서 방향키로 고른다. 번호나 이름을 붙이면 바로 바꾼다.
 		if l := strings.ToLower(line); (l == "/page" || l == "/canvas") && live && s.Pages != nil && s.SetPage != nil {
 			pages, cur, err := s.Pages()
@@ -590,13 +642,20 @@ func (s *Session) Run(live bool) error {
 				continue
 			}
 			if len(pages) == 0 {
-				s.note(st, noteInfo, "아직 페이지가 없습니다. \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
+				s.note(st, noteInfo, "아직 페이지가 없습니다. /new 로 만들 수 있습니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
-			i := ed.pick("작업할 페이지를 고릅니다", pages, cur)
+			i, act := ed.pickPage("작업할 페이지를 고릅니다", pages, cur, s.managed())
 			if i < 0 {
 				s.note(st, noteInfo, "바꾸지 않았습니다.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			if act != "" {
+				if s.managePage(ed, st, live, act, pages[i].ID, "") {
+					hasCanvas = s.refreshBox(st, live)
+				}
 				fmt.Fprintln(s.Out)
 				continue
 			}
@@ -692,11 +751,19 @@ func (s *Session) Run(live bool) error {
 			case <-stopped:
 			}
 		}()
-		id, err := s.turn(agent.WithQuestion(ctx, question), st, line, resume, live)
+		if resume == "" {
+			asked = nil // 새 대화는 앞의 질문을 모른다
+		}
+		before := asked
+		asked = pushQuestion(asked, question)
+		id, err := s.turn(agent.WithQuestions(ctx, asked), st, line, resume, live)
 		close(stopped)
 		cancel()
 		if id != "" {
 			resume = id
+		} else if err != nil {
+			// 대화 번호를 받기 전에 실패했으면 에이전트가 이 메시지를 기록하지 못했으니, 차례 목록에서도 뺀다(question_turn 이 밀리지 않게)
+			asked = before
 		}
 		if err != nil {
 			if ctx.Err() != nil {

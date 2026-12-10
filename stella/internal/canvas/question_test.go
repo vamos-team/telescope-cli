@@ -1,21 +1,32 @@
 package canvas
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
+// setQuestions 는 대화 화면이 넘기는 최근 질문(0 번이 이번 차례)을 정한다.
+func setQuestions(t *testing.T, qs ...string) {
+	t.Helper()
+	b, err := json.Marshal(qs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(QuestionsEnv, string(b))
+}
+
 func TestQuestionMemoOnServerPage(t *testing.T) {
 	e := setup(t)
 	e.current = "7"
-	t.Setenv(QuestionEnv, "  SKT 영업이익이 왜 줄었는지 알려 줘  ")
+	setQuestions(t, "  SKT 영업이익이 왜 줄었는지 알려 줘  ")
 	e.f.applyLinks = true
 	e.f.cards = []map[string]any{
 		{"id": cardA, "kind": "doc", "x": 520, "y": 400},
 		{"id": cardB, "kind": "table", "x": 960, "y": 60},
 	}
 
-	out := e.run(t, "add_question_memo", `{"topic":"  SKT 2025년  영업이익 감소 원인 ","card_ids":["`+cardA+`","`+strings.ToUpper(cardA)+`","`+cardB+`"]}`)
+	out := e.run(t, "add_question_memo", `{"topic":"  SKT 2025년  영업이익 감소 원인 ","question_turn":0,"card_ids":["`+cardA+`","`+strings.ToUpper(cardA)+`","`+cardB+`"]}`)
 	evs := e.lastEvents(t)
 	if len(evs) != 3 {
 		t.Fatalf("이벤트 %v", evs)
@@ -46,14 +57,14 @@ func TestQuestionMemoOnServerPage(t *testing.T) {
 func TestQuestionMemoChoices(t *testing.T) {
 	e := setup(t)
 	e.current = "7"
-	t.Setenv(QuestionEnv, strings.Repeat("가", maxQuestion+10))
+	setQuestions(t, strings.Repeat("가", maxQuestion+10))
 	e.f.cards = []map[string]any{
 		{"id": cardA, "kind": "table", "x": 40, "y": 40},
 		{"id": cardB, "kind": "analyst_view", "x": 500, "y": 40},
 	}
 
 	// 질문이 길면 잘라 붙이고 알린다
-	out := e.run(t, "add_question_memo", `{"topic":"KT 배당","card_ids":["`+cardA+`"]}`)
+	out := e.run(t, "add_question_memo", `{"topic":"KT 배당","question_turn":0,"card_ids":["`+cardA+`"]}`)
 	m := e.lastEvents(t)[0]
 	if !strings.HasSuffix(m["text"].(string), "…") || len([]rune(m["text"].(string))) != len([]rune("KT 배당\n\n질문: "))+maxQuestion+1 {
 		t.Errorf("긴 질문 %q", m["text"])
@@ -62,8 +73,8 @@ func TestQuestionMemoChoices(t *testing.T) {
 		t.Errorf("알림 %v", out["note"])
 	}
 
-	// 질문을 붙이지 않기, 이을 카드 없음
-	out = e.run(t, "add_question_memo", `{"topic":"KT 배당","with_question":false}`)
+	// 차례를 고르지 않으면 주제만, 이을 카드 없음
+	out = e.run(t, "add_question_memo", `{"topic":"KT 배당"}`)
 	m = e.lastEvents(t)[0]
 	if m["text"] != "KT 배당" || len(e.lastEvents(t)) != 1 || !strings.Contains(out["note"].(string), "주제만") || !strings.Contains(out["note"].(string), "link_cards") {
 		t.Errorf("주제만: %v / %v", m, out)
@@ -77,9 +88,9 @@ func TestQuestionMemoChoices(t *testing.T) {
 		}
 	}
 
-	// 질문이 없으면(대화형 실행) 주제만
-	t.Setenv(QuestionEnv, "")
-	out = e.run(t, "add_question_memo", `{"topic":"KT 배당"}`)
+	// 질문을 받지 못했으면(대화형 실행) 차례를 골라도 주제만
+	t.Setenv(QuestionsEnv, "")
+	out = e.run(t, "add_question_memo", `{"topic":"KT 배당","question_turn":1}`)
 	if e.lastEvents(t)[0]["text"] != "KT 배당" || !strings.Contains(out["note"].(string), "받지 못해") {
 		t.Errorf("질문 없음: %v", out)
 	}
@@ -105,11 +116,11 @@ func TestQuestionMemoOnLocalPage(t *testing.T) {
 	e := setup(t)
 	e.local.User = "안정범"
 	e.reload()
-	t.Setenv(QuestionEnv, "우리 계획 대비 SKT 실적")
+	setQuestions(t, "우리 계획 대비 SKT 실적")
 	out := e.run(t, "create_canvas", `{"name":"검토","where":"local"}`)
 	id := out["canvas_id"].(string)
 	table := e.run(t, "add_table_card", `{"table_id":"T1","rows":[0],"cols":[1]}`)
-	q := e.run(t, "add_question_memo", `{"topic":"SKT 실적과 사내 계획 비교","card_ids":["`+table["card_id"].(string)+`"]}`)
+	q := e.run(t, "add_question_memo", `{"topic":"SKT 실적과 사내 계획 비교","question_turn":0,"card_ids":["`+table["card_id"].(string)+`"]}`)
 	if len(e.f.posts) != 0 {
 		t.Fatalf("내 컴퓨터 페이지의 조작이 서버로 갔습니다")
 	}
@@ -132,7 +143,7 @@ func TestQuestionMemoOnLocalPage(t *testing.T) {
 func TestQuestionMemoPlacementAndLostLinks(t *testing.T) {
 	e := setup(t)
 	e.current = "7"
-	t.Setenv(QuestionEnv, "질문")
+	setQuestions(t, "질문")
 	e.f.applyLinks = true
 	e.f.goneCard = cardB
 	// 앞 묶음의 카드가 시작 카드 바로 왼쪽 칸을 차지하고 있다
@@ -169,5 +180,41 @@ func TestSendEventsCannotSetAuthor(t *testing.T) {
 	}
 	if len(d.Cards) != 1 || d.Cards[0]["createdBy"] != nil {
 		t.Errorf("만든 사람을 이벤트로 적을 수 있습니다: %v", d.Cards)
+	}
+}
+
+func TestQuestionMemoPicksTurn(t *testing.T) {
+	e := setup(t)
+	e.current = "7"
+	// 이번 메시지는 앞의 답을 올려 달라는 말, 그 앞이 보고서 요청, 그 앞이 원래 질문
+	setQuestions(t, "캔버스에 표현해줄래?", "", "SKT 영업이익이 왜 줄었어?", "KT 배당은?")
+	e.f.cards = []map[string]any{{"id": cardA, "kind": "table", "x": 400, "y": 40}}
+
+	out := e.run(t, "add_question_memo", `{"topic":"SKT 영업이익 감소 원인","question_turn":2,"card_ids":["`+cardA+`"]}`)
+	if want := "SKT 영업이익 감소 원인\n\n질문: SKT 영업이익이 왜 줄었어?"; out["text"] != want || e.lastEvents(t)[0]["text"] != want {
+		t.Errorf("원래 질문을 붙여야 합니다: %v", out["text"])
+	}
+	// 같은 질문의 같은 주제는 다시 붙일 수 있다
+	e.run(t, "add_question_memo", `{"topic":"SKT 영업이익 감소 원인","question_turn":2}`)
+
+	posts := len(e.f.posts)
+	for _, tc := range []struct{ args, want string }{
+		// 주제가 다른 메모에 같은 질문 줄을 붙이지 않는다
+		{`{"topic":"KT 배당 흐름","question_turn":2}`, "이미 「SKT 영업이익 감소 원인」"},
+		{`{"topic":"x","question_turn":1}`, "질문이 아니라"},
+		{`{"topic":"x","question_turn":4}`, "0(이번 메시지)부터 3 사이"},
+		{`{"topic":"x","question_turn":-1}`, "남아 있지 않습니다"},
+	} {
+		if _, err := e.call("add_question_memo", tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.args, err)
+		}
+	}
+	if len(e.f.posts) != posts {
+		t.Errorf("거절한 요청이 서버로 갔습니다")
+	}
+	// 다른 질문은 다른 메모에 붙는다
+	out = e.run(t, "add_question_memo", `{"topic":"KT 배당 흐름","question_turn":3}`)
+	if !strings.HasSuffix(out["text"].(string), "질문: KT 배당은?") {
+		t.Errorf("다른 질문 %v", out["text"])
 	}
 }

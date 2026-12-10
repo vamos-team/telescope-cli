@@ -37,7 +37,7 @@ func (s *Server) calcLine(path string, line int) (string, error) {
 }
 
 var calcBadge = map[string]string{
-	calc.KindMetric: "주요 지표", calc.KindCell: "공시 표 칸", calc.KindNumber: "직접 넣은 값", calc.KindInternal: "사내 자료",
+	calc.KindMetric: "주요 지표", calc.KindCell: "공시 표 칸", calc.KindDocCell: "원문 표 칸", calc.KindNumber: "직접 넣은 값", calc.KindInternal: "사내 자료",
 }
 
 // calcCard 는 계산 카드의 내용(그림, 표, 식, 계산에 쓴 값)을 만든다. 같은 규격은 잠시 기억해 두고 다시 쓴다.
@@ -162,7 +162,7 @@ func calcView(r *calc.Result) map[string]any {
 			x["tableId"] = in.TableID
 		}
 		internal = internal || in.Kind == calc.KindInternal
-		remote = remote || in.Kind == calc.KindMetric || in.Kind == calc.KindCell
+		remote = remote || in.Kind == calc.KindMetric || in.Kind == calc.KindCell || in.Kind == calc.KindDocCell
 		inputs = append(inputs, x)
 	}
 	out["head"], out["rows"], out["exprs"], out["preview"], out["inputs"] = head, rows, exprs, preview, inputs

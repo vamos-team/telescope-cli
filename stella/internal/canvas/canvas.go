@@ -74,13 +74,13 @@ type activity struct {
 }
 
 type svc struct {
-	c          *api.Client
-	local      Local
-	current    func() string
-	setCurrent func(id string) error
+	c     *api.Client
+	local Local
+	pages Pages
 
-	mu   sync.Mutex
-	seen map[string]*snapshot // 마지막으로 읽은 상태(페이지 번호별)
+	mu    sync.Mutex
+	seen  map[string]*snapshot // 마지막으로 읽은 상태(페이지 번호별)
+	asked map[int]string       // 이번 실행에서 질문 메모에 붙인 질문의 차례 → 그 메모의 주제
 }
 
 // flexID 는 글이나 숫자로 온 페이지 번호를 받는다.
@@ -107,14 +107,14 @@ var (
 	uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
-// canvasID 는 입력의 번호, 없으면 지금 보고 있는 페이지 번호를 돌려준다.
+// canvasID 는 입력의 번호, 없으면 작업 중인 페이지 번호를 돌려준다.
 func (s *svc) canvasID(given flexID) (string, error) {
-	id := string(given)
-	if id == "" && s.current != nil {
-		id = strings.TrimSpace(s.current())
+	id := strings.TrimSpace(string(given))
+	if id == "" {
+		id, _ = s.cur()
 	}
 	if id == "" {
-		return "", errors.New("지금 보고 있는 페이지가 없습니다. list_canvases 로 번호를 찾아 open_canvas 로 먼저 열어 주세요")
+		return "", errors.New(noWorking)
 	}
 	if !digits.MatchString(id) && !IsLocal(id) {
 		return "", fmt.Errorf("페이지 번호는 숫자(telescope 페이지)이거나 L 로 시작하는 번호(내 컴퓨터 페이지)여야 합니다: %q", id)
@@ -274,6 +274,19 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	if p, ok := c["vcol"]; ok && p != nil {
 		v["period_col"] = p
 	}
+	if str(c, "kind") == "table" && IsDocTable(str(c, "tableId")) {
+		v["table_source"] = "원문 표"
+		v["note"] = "원문 표 카드입니다. get_document_table 로 읽고, rows 는 그 결과 행의 r(표 전체에서의 행 번호)입니다."
+	}
+	if str(c, "kind") == "doc" && str(c, "unit") != "" { // 근거 대목을 담은 문서 카드
+		v["unit"] = str(c, "unit")
+		if w := str(c, "where"); w != "" {
+			v["where"] = w
+		}
+		if qs := strs(c["quotes"]); len(qs) > 0 {
+			v["quotes"] = qs
+		}
+	}
 	if str(c, "kind") == "calc" { // 계산 카드는 규격만 담는다. 값은 볼 때마다 calculate 와 같은 길로 다시 계산한다
 		v["title"] = str(c, "title")
 		if sp, ok := c["spec"].(map[string]any); ok {
@@ -356,8 +369,8 @@ func (s *svc) list(ctx context.Context, raw json.RawMessage) (any, error) {
 		views = append(views, summaryView(x))
 	}
 	out["canvases"] = views
-	if s.current != nil {
-		out["current_canvas_id"] = s.current()
+	if id, _ := s.cur(); id != "" {
+		out["current_canvas_id"] = id
 	}
 	return out, nil
 }
@@ -374,6 +387,15 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if err := decode(raw, &in); err != nil {
 		return nil, err
+	}
+	if s.pages.Agent {
+		// 작업 중인 페이지는 사용자만 바꾼다. 에이전트는 페이지가 없을 때만, 어디에 만들지 밝혀서 만든다
+		if cur, name := s.cur(); cur != "" {
+			return nil, fmt.Errorf("작업 중인 페이지 %s가 있어 새 페이지를 만들지 않았습니다. 새 페이지는 사용자가 /new 로 만듭니다. 새 페이지가 필요하면 사용자에게 /new 로 만들어 달라고 알려 주세요", Label(cur, name))
+		}
+		if w := strings.TrimSpace(in.Where); w != "telescope" && w != "local" {
+			return nil, errors.New("where 에 telescope(서버 페이지) 또는 local(내 컴퓨터 페이지)을 넣어 주세요. 어디에 만들지 밝혀야 만듭니다")
+		}
 	}
 	switch strings.TrimSpace(in.Where) {
 	case "local":
@@ -403,10 +425,10 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	id := string(m.ID)
 	out := summaryView(m)
 	s.remember(&snapshot{CanvasID: id, Name: m.Name, ReadAt: now(), Cards: map[string]snapCard{}, Links: map[string]snapLink{}})
-	if err := s.setCur(id); err != nil {
-		out["note"] = "페이지는 만들었지만 지금 보는 페이지로 저장하지 못했습니다: " + err.Error()
+	if err := s.setCur(id, m.Name); err != nil {
+		out["note"] = "페이지는 만들었지만 작업 중인 페이지로 저장하지 못했습니다: " + err.Error()
 	} else {
-		out["note"] = "새 페이지를 만들고 지금 보는 페이지로 정했습니다."
+		out["note"] = "새 페이지를 만들고 작업 중인 페이지로 정했습니다."
 	}
 	return out, nil
 }
@@ -442,23 +464,16 @@ func (s *svc) createLocal(ctx context.Context, name, quarter, from string) (any,
 	out["card_count"] = len(d.Cards)
 	snap := snapshotOf(id, d)
 	s.remember(snap)
-	notes := []string{"내 컴퓨터 페이지를 만들고 지금 보는 페이지로 정했습니다. 이 페이지는 사용자 컴퓨터에만 저장되고 telescope 서버로 보내지 않습니다."}
+	notes := []string{"내 컴퓨터 페이지를 만들고 작업 중인 페이지로 정했습니다. 이 페이지는 사용자 컴퓨터에만 저장되고 telescope 서버로 보내지 않습니다."}
 	notes = append(notes, d.Warnings...)
 	if src != nil {
 		notes = append(notes, fmt.Sprintf("페이지 %s 에서 카드 %d장과 연결 %d개를 복사해 왔습니다. 원래 페이지는 그대로입니다.", from, len(d.Cards), len(d.Links)))
 	}
-	if err := s.setCur(id); err != nil {
-		notes = append(notes, "지금 보는 페이지로 저장하지 못했습니다: "+err.Error())
+	if err := s.setCur(id, d.Meta.Name); err != nil {
+		notes = append(notes, "작업 중인 페이지로 저장하지 못했습니다: "+err.Error())
 	}
 	out["note"] = strings.Join(notes, " ")
 	return out, nil
-}
-
-func (s *svc) setCur(id string) error {
-	if s.setCurrent == nil {
-		return nil
-	}
-	return s.setCurrent(id)
 }
 
 func (s *svc) open(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -513,8 +528,22 @@ func (s *svc) open(ctx context.Context, raw json.RawMessage) (any, error) {
 	if len(d.Warnings) > 0 {
 		out["warnings"] = d.Warnings
 	}
-	if err := s.setCur(id); err != nil {
-		notes = append(notes, "지금 보는 페이지로 저장하지 못했습니다: "+err.Error())
+	// 작업 중인 페이지는 사용자만 바꾼다. 정해진 페이지가 없을 때만 연 페이지로 정한다
+	switch cur, name := s.cur(); {
+	case cur == id:
+		if _, saved := s.pages.Current(); saved != d.Meta.Name && d.Meta.Name != "" {
+			_ = s.setCur(id, d.Meta.Name) // 이름을 모르거나 바뀌었으면 채운다(질문마다 붙는 알림이 이 이름을 쓴다)
+		}
+	case cur != "":
+		notes = append(notes, fmt.Sprintf("이 페이지는 읽기만 했습니다. 작업 중인 페이지는 그대로 %s이고, 카드와 메모는 그 페이지에만 올립니다. 이 페이지에 올려야 하면 사용자에게 /page 로 작업 중인 페이지를 바꿔 달라고 알려 주세요.", Label(cur, name)))
+		out["working_page"] = Label(cur, name)
+	default:
+		if err := s.setCur(id, d.Meta.Name); err != nil {
+			notes = append(notes, "작업 중인 페이지로 저장하지 못했습니다: "+err.Error())
+		} else {
+			notes = append(notes, "작업 중인 페이지가 없어 이 페이지를 작업 중인 페이지로 정했습니다.")
+			out["working_page"] = Label(id, d.Meta.Name)
+		}
 	}
 	if len(notes) > 0 {
 		out["note"] = strings.Join(notes, " ")
@@ -532,7 +561,7 @@ func decode(raw json.RawMessage, v any) error {
 	return nil
 }
 
-const canvasIDDesc = "페이지 번호입니다. telescope 페이지는 숫자, 내 컴퓨터 페이지는 L 로 시작합니다(예: L7f3a9c12). 비우면 지금 보고 있는 페이지(open_canvas 로 마지막에 연 것)를 씁니다."
+const canvasIDDesc = "페이지 번호입니다. telescope 페이지는 숫자, 내 컴퓨터 페이지는 L 로 시작합니다(예: L7f3a9c12). 비우면 작업 중인 페이지를 씁니다. 카드와 메모를 올리고 고치는 도구는 작업 중인 페이지에만 씁니다."
 
 // 메모 도구의 사내 자료 안내. 페이지가 어디에 있느냐에 따라 다르다.
 const privacyNote = "telescope 페이지(번호가 숫자)의 글은 서버에 저장되고 함께 쓰는 사람 모두에게 보이므로 사내 자료의 내용을 적지 않습니다. " +
@@ -555,11 +584,10 @@ func arrayOf(kind, description string) map[string]any {
 	return p
 }
 
-// Tools 는 페이지 도구 묶음을 돌려준다.
-// current 는 지금 보고 있는 페이지 번호(비어 있을 수 있다), setCurrent 는 바꾼 번호를 저장한다.
-// loc 은 내 컴퓨터 페이지를 둘 곳이다.
-func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id string) error) []tool.Tool {
-	s := &svc{c: c, local: loc, current: current, setCurrent: setCurrent, seen: map[string]*snapshot{}}
+// Tools 는 페이지 도구 묶음을 돌려준다. loc 은 내 컴퓨터 페이지를 둘 곳이고, p 는 작업 중인 페이지를 읽고 정하는 곳이다.
+// p.Agent 가 참이면(에이전트에게 주는 묶음) 쓰는 도구를 작업 중인 페이지에만 쓰게 감싼다.
+func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
+	s := &svc{c: c, local: loc, pages: p, seen: map[string]*snapshot{}}
 	out := []tool.Tool{
 		{
 			Name: "list_canvases",
@@ -574,9 +602,9 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 		{
 			Name: "create_canvas",
-			Description: "새 페이지를 만들고 지금 보는 페이지로 정합니다. 사용자가 새 페이지를 분명히 부탁했을 때만 부릅니다. " +
-				"where 가 telescope(기본값)면 서버에 만들고 만든 사람이 소유자가 됩니다. 이때 이름은 서버에 저장되므로 사내 자료의 내용을 적지 않습니다. " +
-				"where 가 local 이면 사용자 컴퓨터에만 저장되는 내 컴퓨터 페이지를 만듭니다. 사내 자료를 메모와 사내 자료 카드로 정리하고 싶다고 할 때 씁니다. " +
+			Description: "작업 중인 페이지가 없을 때만 새 페이지를 만들고 작업 중인 페이지로 정합니다. 작업 중인 페이지가 있으면 만들지 않습니다(새 페이지는 사용자가 /new 로 만듭니다). " +
+				"where 에 어디에 만들지 꼭 넣습니다. telescope 면 서버에 만들고 만든 사람이 소유자가 됩니다. 이때 이름은 서버에 저장되므로 사내 자료의 내용을 적지 않습니다. " +
+				"local 이면 사용자 컴퓨터에만 저장되는 내 컴퓨터 페이지를 만듭니다. " +
 				"from_canvas_id 를 넣으면 그 페이지의 카드와 연결을 한 번 복사해 와서 시작합니다(원래 페이지는 바뀌지 않고, 이후 서로 맞춰지지 않습니다). " +
 				"돌려주는 canvas_id 로 바로 카드 추가 도구(add_table_card, add_memo 등)를 부를 수 있습니다.",
 			Schema: tool.Object(map[string]any{
@@ -584,14 +612,14 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"quarter":    tool.Prop("string", "페이지가 다루는 분기입니다. \"2026년 1분기\" 모양으로 적습니다. telescope 페이지에는 반드시 넣고, 내 컴퓨터 페이지에는 비워도 됩니다."),
 				"editor_ids": arrayOf("integer", "편집 권한으로 바로 초대할 사용자의 숫자 ID 목록입니다(telescope 페이지만). 비우면 나만 씁니다."),
 				"where": map[string]any{"type": "string", "enum": []string{"telescope", "local"},
-					"description": "telescope 는 서버 페이지(기본값), local 은 내 컴퓨터 페이지입니다."},
+					"description": "telescope 는 서버 페이지, local 은 내 컴퓨터 페이지입니다. 꼭 넣습니다."},
 				"from_canvas_id": tool.Prop("string", "내 컴퓨터 페이지를 만들 때 카드와 연결을 복사해 올 페이지 번호입니다. 비우면 빈 페이지로 시작합니다."),
-			}),
+			}, "where"),
 			Run: s.create,
 		},
 		{
 			Name: "open_canvas",
-			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
+			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽습니다. 다른 페이지를 열어도 작업 중인 페이지는 바뀌지 않고(읽기만 합니다), 작업 중인 페이지가 없을 때만 연 페이지가 작업 중인 페이지가 됩니다. " +
 				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, calc 계산(내 컴퓨터 페이지만, title 과 계산 규격 spec), summary 웹 AI 정리, analyst_view 애널리스트 의견(모델 기반 참고 의견), stamp 사용자가 찍은 반응 도장(stamp_name 이 도장 이름)), 좌표, 메모 글을 돌려주고, " +
 				"summary 와 analyst_view 카드는 telescope 웹 화면의 AI 가 만든 카드(AI 정리, 예측 모델의 투자의견)입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
 				"stamp 카드는 근거가 아니고 잇거나 메모를 달 수 없습니다. \"수정 필요\", \"검토 요청\" 같은 도장은 가까운 카드를 다시 살펴볼 신호로 읽습니다. " +
@@ -602,22 +630,28 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 		{
 			Name: "add_table_card",
-			Description: "공시 표를 페이지에 카드로 올립니다. 표 번호와, 그 표에서 보여 줄 행·열을 넣습니다. " +
-				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다. 이어서 link_cards 로 다른 카드와 잇거나 create_compare_card 로 표끼리 비교할 수 있습니다.",
+			Description: "표를 페이지에 카드로 올립니다. 공시 표는 표 번호와, 그 표에서 보여 줄 행·열을 넣습니다. " +
+				"번호에 \"#\"이 든 원문 표(공시 원문·IR 자료 안의 표, get_document_table 로 읽은 표)는 내 컴퓨터 페이지에만 올리고, rows 에 get_document_table 결과 행의 r(표 전체에서의 행 번호, 0 은 머리 행이라 1부터)을 넣습니다. 원문 표 카드는 모든 열을 원문 글자 그대로 보이고 고른 행을 칠하며, cols 는 쓰지 않습니다. telescope 페이지에는 원문 표를 올리지 않습니다. " +
+				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다. 이어서 link_cards 로 다른 카드와 잇거나 create_compare_card 로 공시 표끼리 비교할 수 있습니다.",
 			Schema: tool.Object(withPos(map[string]any{
-				"table_id":   tool.Prop("string", "공시 표 번호입니다. 공시 표 검색 결과의 tableId 를 그대로 넣습니다."),
-				"rows":       arrayOf("integer", "카드에 담을 행 번호 목록입니다(하나 이상). 공시 표 본문의 각 행에 있는 r 값을 넣습니다."),
-				"cols":       arrayOf("integer", "카드에 담을 열 번호 목록입니다(하나 이상). 표의 cols 배열에서 0부터 센 순번입니다."),
-				"period_col": tool.Prop("integer", "처음에 골라 둘 기간 열 번호입니다. cols 에 넣은 번호 가운데 하나여야 합니다. 비우면 cols 가운데 가장 작은 번호가 됩니다."),
-			}), "table_id", "rows", "cols"),
+				"table_id":   tool.Prop("string", "표 번호입니다. 공시 표 검색 결과의 tableId, 또는 원문 표의 번호(get_document_table 의 tableId, \"#\" 포함)를 그대로 넣습니다."),
+				"rows":       arrayOf("integer", "카드에 담을 행 번호 목록입니다(하나 이상). 공시 표는 get_filing_table 의 각 행에 있는 r 값, 원문 표는 get_document_table 의 각 행에 있는 r 값(1부터)을 넣습니다."),
+				"cols":       arrayOf("integer", "공시 표에서 카드에 담을 열 번호 목록입니다(공시 표는 하나 이상). 표의 cols 배열에서 0부터 센 순번입니다. 원문 표는 비웁니다."),
+				"period_col": tool.Prop("integer", "공시 표에서 처음에 골라 둘 기간 열 번호입니다. cols 에 넣은 번호 가운데 하나여야 합니다. 비우면 cols 가운데 가장 작은 번호가 됩니다."),
+			}), "table_id", "rows"),
 			Run: s.addTable,
 		},
 		{
 			Name: "add_document_card",
 			Description: "IR 자료, 공시 원문, 뉴스 같은 문서를 페이지에 카드로 올립니다. " +
+				"내 컴퓨터 페이지에서는 unit 과 quotes 로 근거 대목을 함께 담을 수 있습니다. 구절마다 그 단위의 원문에 글자 그대로 있는지 확인하고, 화면은 자동 요약 대신 그 단위의 원문에서 구절 앞뒤를 칠해 보입니다(자동 요약은 아래에 따로 둡니다). " +
+				"문서에서 읽은 사실과 숫자를 페이지에 올릴 때는 이렇게 근거 대목을 담습니다. 원문 안의 표는 칸이 \" | \"로 이어진 한 줄로 적혀 있어, 표의 숫자는 원문 표 카드(add_table_card)로 올리는 편이 읽기 쉽습니다. " +
+				"telescope 페이지의 문서 카드는 문서 번호만 담으므로 unit 과 quotes 를 넣으면 거절합니다. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"doc_id": tool.Prop("string", "문서 번호입니다. 문서 검색 결과의 id 를 글자 그대로 넣습니다."),
+				"unit":   tool.Prop("string", "근거 대목이 있는 단위 번호입니다(list_document_units 의 unitId, 예: p11, s24). 내 컴퓨터 페이지에서만 씁니다."),
+				"quotes": arrayOf("string", "그 단위의 원문에 글자 그대로 있는 근거 구절입니다(5개까지, 구절마다 300자까지). get_document_unit 으로 읽은 글을 고치지 않고 넣습니다."),
 			}), "doc_id"),
 			Run: s.addDoc,
 		},
@@ -636,7 +670,7 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 		{
 			Name: "add_memo",
-			Description: "페이지에 메모 카드를 새로 만듭니다. " + privacyNote + " " +
+			Description: "페이지에 메모 카드를 새로 만듭니다. 분석을 올릴 때 결론 메모는 하나만, 3~5줄로 근거 카드에도 보이는 숫자와 사실만 적고 그 근거 카드와 잇습니다. 대화의 답을 그대로 옮겨 붙이지 않고, 긴 메모는 사용자가 부탁할 때만 씁니다. " + privacyNote + " " +
 				"새 메모의 card_id 와 놓인 좌표를 돌려줍니다. 메모를 근거 카드와 이으려면 이어서 link_cards 를 부릅니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"text": tool.Prop("string", "메모에 적을 글입니다(4000자까지). telescope 페이지면 사내 자료의 내용은 적지 않습니다."),
@@ -646,16 +680,17 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		{
 			Name: "add_question_memo",
 			Description: "사용자의 질문으로 분석을 시작해 페이지에 카드를 올릴 때, 그 묶음의 맨 앞에 질문 메모를 만듭니다. " +
-				"메모 첫 줄에는 질문의 주제를 한 줄로 줄여 적고, 그 아래에는 사용자가 이번에 친 질문이 글자 그대로 붙습니다(질문은 도구가 넣으니 옮겨 적지 않습니다). " +
+				"메모 첫 줄에는 질문의 주제를 한 줄로 줄여 적습니다. question_turn 을 주면 그 차례에 사용자가 친 질문이 주제 아래에 글자 그대로 붙습니다(질문은 도구가 넣으니 옮겨 적지 않습니다). 비우면 주제만 남습니다. " +
 				"메모는 사용자 이름으로 남고, telescope 웹의 AI 카드 구성처럼 시작 카드들의 왼쪽에 놓여 시작 카드와 선으로 이어집니다. " +
 				"시작 카드는 묶음 안에서 다른 카드로부터 들어오는 선이 없는 카드입니다(보통 문서나 처음 올린 표). 비교 카드처럼 다른 카드를 거쳐 이어지는 카드는 넣지 않습니다. " +
-				"한 질문에 한 번만 부르고, 같은 주제의 메모가 이미 있으면 새로 만들지 않고 그 메모와 잇습니다. " +
-				"telescope 페이지에서 사용자의 질문에 사내 자료의 내용이 섞였으면 with_question 을 false 로 해 주제만 남기고, 주제에도 사내 자료의 내용을 적지 않습니다. " +
+				"분석 질문 하나에 한 번만 부르고, 같은 주제의 메모가 이미 있으면 새로 만들지 않고 그 메모와 잇습니다. 한 차례의 질문을 주제가 다른 두 메모에 붙이면 거절합니다. " +
+				"이번 메시지가 \"페이지에 올려 줘\", \"캔버스에 표현해 줄래?\"처럼 앞의 답을 올려 달라는 말이면 그 말을 질문으로 붙이지 않고, 원래 질문의 차례를 넣거나 비웁니다. " +
+				"telescope 페이지에서 그 질문에 사내 자료의 내용이 섞였으면 question_turn 을 비워 주제만 남기고, 주제에도 사내 자료의 내용을 적지 않습니다. " +
 				"새 메모의 card_id, 좌표, 적힌 글, 만든 선의 link_ids 를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"topic":         tool.Prop("string", "질문의 주제를 함축한 한 줄입니다(80자까지). 비슷한 질문끼리 묶여 보이게 회사, 기간, 대상을 담습니다. 예: SKT 2025년 영업이익 감소 원인"),
 				"card_ids":      arrayOf("string", "질문 메모와 이을 시작 카드의 card_id 목록입니다. 카드를 먼저 올린 뒤 부르면 그 카드들의 왼쪽에 놓입니다. 비우면 잇지 않습니다."),
-				"with_question": tool.Prop("boolean", "사용자가 친 질문을 주제 아래에 붙일지 정합니다. 기본은 true 입니다. 이번 문장이 \"페이지에 정리해 줘\"처럼 질문이 아니거나, telescope 페이지인데 사내 자료의 내용이 섞였으면 false 로 합니다."),
+				"question_turn": tool.Prop("integer", "주제 아래에 붙일 질문이 몇 번째 앞 메시지인지입니다. 이 대화에서 사용자가 보낸 메시지를 거꾸로 세어 0 은 이번 메시지, 1 은 바로 앞 메시지입니다(최근 6개까지). 그 분석을 처음 물은 메시지를 고릅니다. 어느 질문인지 분명하지 않으면 비워 주제만 남깁니다."),
 			}), "topic"),
 			Run: s.addQuestion,
 		},
@@ -769,7 +804,7 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 			Name: "mark_card",
 			Description: "내 컴퓨터 페이지(번호가 L 로 시작)의 카드에서 사용자가 눈여겨봐야 할 곳을 형광펜이나 굵게로 칠합니다. 근거가 된 값의 행, 주의해서 볼 낱말, IR 자료나 공시 원문의 대목, 사내 자료의 줄을 짚을 때 씁니다. " +
 				"칠한 곳은 브라우저 화면(대화 화면의 /open, 터미널의 stella page open)의 카드 맛보기와 펼친 내용에 함께 보이고, note 는 그 곳에 마우스를 올리면 보입니다. " +
-				"marks 의 한 항목에는 row(공시 표 카드의 행 번호 r), line(사내 자료 카드의 줄 번호), text(카드에 보이는 낱말이나 구절) 가운데 하나를 넣습니다. " +
+				"marks 의 한 항목에는 row(공시 표 카드의 행 번호 r, 원문 표 카드는 get_document_table 행의 r), line(사내 자료 카드의 줄 번호), text(카드에 보이는 낱말이나 구절) 가운데 하나를 넣습니다. " +
 				"문서 카드에서 원문의 대목을 짚으려면 text 에 원문 글자 그대로의 구절을, unit 에 get_document_unit 으로 읽은 단위 번호(예: p11)를 넣습니다. 원문에 없는 구절은 받지 않습니다. " +
 				"기본은 에이전트가 전에 남긴 강조에 더하고, replace 가 true 면 에이전트의 강조를 이것으로 바꾸고, clear 가 true 면 에이전트의 강조를 모두 지웁니다. 사용자가 칠한 강조는 건드리지 않습니다. " +
 				"telescope 페이지에는 강조를 담을 자리가 없어 되지 않습니다. 사용자가 칠한 강조는 open_canvas 의 marks 와 canvas_changes 로 읽습니다.",
@@ -777,9 +812,9 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"card_id": tool.Prop("string", "칠할 카드의 card_id 입니다."),
 				"marks": map[string]any{"type": "array", "description": "칠할 곳의 목록입니다(카드 하나에 100개까지).",
 					"items": map[string]any{"type": "object", "properties": map[string]any{
-						"row":   tool.Prop("integer", "공시 표 카드에서 칠할 행 번호(r)입니다."),
+						"row":   tool.Prop("integer", "표 카드에서 칠할 행 번호입니다. 공시 표와 원문 표 모두 표를 읽은 결과 행의 r 입니다."),
 						"line":  tool.Prop("integer", "사내 자료 카드에서 칠할 줄 번호입니다(1부터)."),
-						"text":  tool.Prop("string", "칠할 낱말이나 구절입니다(300자까지). 카드 제목, 메모, 표의 계정 이름, 문서 요약, 사내 자료 글에서 같은 글자를 모두 칠합니다."),
+						"text":  tool.Prop("string", "칠할 낱말이나 구절입니다(300자까지). 카드 제목, 메모, 표의 계정 이름과 칸, 문서 요약과 근거 대목, 사내 자료 글에서 같은 글자를 모두 칠합니다. 근거가 된 값 하나(예: 115,000)를 짚을 때도 씁니다."),
 						"unit":  tool.Prop("string", "문서 카드에서 원문 대목을 짚을 때 그 대목이 있는 단위 번호입니다(예: p11, s20)."),
 						"style": map[string]any{"type": "string", "enum": []string{"mark", "bold"}, "description": "mark 는 형광펜(기본), bold 는 굵게입니다."},
 						"note":  tool.Prop("string", "왜 봐야 하는지 짧게 적습니다(300자까지). 칠한 곳에 마우스를 올리면 보입니다."),
@@ -820,5 +855,11 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 	}
 	out = append(out, analystTools(s)...)
-	return append(out, shareTools(s)...)
+	out = append(out, shareTools(s)...)
+	if p.Agent {
+		for i := range out {
+			out[i] = s.guard(out[i])
+		}
+	}
+	return out
 }

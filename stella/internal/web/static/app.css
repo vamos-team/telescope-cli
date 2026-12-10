@@ -229,6 +229,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-
 table.t th { background: var(--soft); font-weight: 600; }
 table.t th, table.t td { padding: 3px 4px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 table.t th:first-child, table.t td:first-child { text-align: left; white-space: normal; }
+table.t.doc th:first-child, table.t.doc td:first-child { min-width: 7em; }
 table.t tr.pick td { background: var(--accent-bg); }
 pre.lines { margin: 0; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
 pre.lines .n { color: var(--muted); user-select: none; }
@@ -280,6 +281,8 @@ table.t tr.bd.ai td:first-child, .ln.bd.ai { text-decoration: underline dotted v
 .detail.pen-on { cursor: text; box-shadow: inset 3px 0 0 var(--mark); padding-left: 8px; }
 .detail.pen-on [data-r], .detail.pen-on [data-n] { cursor: pointer; }
 .detail.pen-on [data-r]:hover td, .detail.pen-on .ln[data-n]:hover { outline: 1px dashed var(--accent); }
+.fq { background: var(--ai); color: inherit; border-radius: 2px; padding: 0 1px; }
+.passage.focus .text { white-space: pre-wrap; word-break: break-word; }
 .passage { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--ai-t); background: rgba(127,127,127,.06); border-radius: 0 6px 6px 0; }
 .memotext { max-height: 50vh; overflow-y: auto; }
 /* 도구 창(재무제표 조회·비교·시각화): 한 번에 하나만 열리고, 머리와 아래 단추 줄은 늘 보이며 가운데만 스크롤된다 */

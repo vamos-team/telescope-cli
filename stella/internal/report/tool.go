@@ -904,78 +904,26 @@ func (w *writer) quote(ctx context.Context, b blockIn) (*Quote, error) {
 	byModel := strings.Contains(u.Text, vlmMark)
 	text := strings.ReplaceAll(strings.ReplaceAll(u.Text, vlmMark+" ", ""), vlmMark, "")
 	text = reTableTag.ReplaceAllString(text, "") // 본문에 끼워 둔 표 번호는 읽는 데 방해가 되어 뺀다
-	r := []rune(text)
 	if len(strings.TrimSpace(text)) == 0 {
 		return nil, errors.New("이 단위에는 글이 없습니다")
 	}
 	// 칠할 자리를 찾는다. 원문에 없는 구절은 받지 않는다.
-	type span struct{ lo, hi int }
-	var spans []span
+	var hs []string
 	for _, h := range b.Highlights {
-		h = strings.TrimSpace(h)
-		if h == "" {
-			continue
-		}
-		i := strings.Index(text, h)
-		if i < 0 {
-			return nil, fmt.Errorf("\"%s\" 는 이 단위의 원문에 없습니다. get_document_unit 으로 읽은 글자 그대로 넣어 주세요", h)
-		}
-		lo := len([]rune(text[:i]))
-		spans = append(spans, span{lo, lo + len([]rune(h))})
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].lo < spans[j].lo })
-	var merged []span
-	for _, sp := range spans {
-		if n := len(merged); n > 0 && sp.lo <= merged[n-1].hi {
-			if sp.hi > merged[n-1].hi {
-				merged[n-1].hi = sp.hi
+		if h = strings.TrimSpace(h); h != "" {
+			if strings.Index(text, h) < 0 {
+				return nil, fmt.Errorf("\"%s\" 는 이 단위의 원문에 없습니다. get_document_unit 으로 읽은 글자 그대로 넣어 주세요", h)
 			}
-			continue
-		}
-		merged = append(merged, sp)
-	}
-	// 보일 범위. 짧은 글은 다 보이고, 긴 글은 칠한 구절의 앞뒤만 보인다.
-	var windows []span
-	switch {
-	case len(r) <= 700:
-		windows = []span{{0, len(r)}}
-	case len(merged) == 0:
-		windows = []span{{0, 500}}
-	default:
-		for _, sp := range merged {
-			lo, hi := sp.lo-quoteAround, sp.hi+quoteAround
-			if lo < 0 {
-				lo = 0
-			}
-			if hi > len(r) {
-				hi = len(r)
-			}
-			if n := len(windows); n > 0 && lo <= windows[n-1].hi {
-				windows[n-1].hi = hi
-				continue
-			}
-			windows = append(windows, span{lo, hi})
+			hs = append(hs, h)
 		}
 	}
+	pieces, _ := Excerpt(text, hs)
 	var body strings.Builder
-	for wi, win := range windows {
-		if win.lo > 0 {
-			body.WriteString("… ")
-		} else if wi > 0 {
-			body.WriteString("\n")
-		}
-		pos := win.lo
-		for _, sp := range merged {
-			if sp.hi <= win.lo || sp.lo >= win.hi {
-				continue
-			}
-			body.WriteString(html.EscapeString(string(r[pos:sp.lo])))
-			body.WriteString("<mark>" + html.EscapeString(string(r[sp.lo:sp.hi])) + "</mark>")
-			pos = sp.hi
-		}
-		body.WriteString(html.EscapeString(string(r[pos:win.hi])))
-		if win.hi < len(r) {
-			body.WriteString(" …\n")
+	for _, p := range pieces {
+		if p.Mark {
+			body.WriteString("<mark>" + html.EscapeString(p.Text) + "</mark>")
+		} else {
+			body.WriteString(html.EscapeString(p.Text))
 		}
 	}
 	q := &Quote{Title: strings.TrimSpace(d.Company + " " + d.Title), Body: template.HTML(strings.TrimSpace(body.String())), Caption: strings.TrimSpace(b.Caption)}

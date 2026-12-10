@@ -18,6 +18,10 @@
     compare: ["비교", "other"], chart: ["시각화", "other"], dash: ["지표", "other"], calc: ["계산", "calc"],
     summary: ["웹 AI 정리", "ai"], analyst_view: ["애널리스트 의견", "ai"], stamp: ["도장", "other"]
   };
+  // isDocTable 은 원문 표 카드(공시 원문·IR 자료 안의 표, 번호에 # 이 있음)인지 봅니다. 내 컴퓨터 페이지에만 있습니다.
+  function isDocTable(c) { return !!c && c.kind === "table" && str(c.table_id).indexOf("#") >= 0; }
+  // kindOf 는 카드 종류의 이름과 색 이름입니다. 원문 표 카드는 공시 표와 같은 색에 이름만 "원문 표"입니다.
+  function kindOf(c) { return isDocTable(c) ? ["원문 표", "table"] : KIND[c.kind] || [c.kind, "other"]; }
 
   // ---- 메모 색 ----
   // 사용자 메모마다 낮은 채도의 파스텔 색 하나를 정하고, 그 메모에 이어진 카드에 같은 색을 붙인다(장식일 뿐 뜻은 없다).
@@ -360,7 +364,7 @@
   function title(c) {
     switch (c.kind) {
       case "memo": case "summary": case "analyst_view": return firstLine(c.text) || "(빈 메모)";
-      case "table": return state.titles[c.card_id] || ("공시 표 " + str(c.table_id));
+      case "table": return state.titles[c.card_id] || ((isDocTable(c) ? "원문 표 " : "공시 표 ") + str(c.table_id));
       case "doc": return state.titles[c.card_id] || ("문서 " + str(c.doc_id));
       case "file": return str(c.path) + range(c);
       case "dash": return state.titles[c.card_id] || ("지표 " + str(c.panel));
@@ -380,6 +384,7 @@
   }
   function tableTitle(t) {
     if (!t) return "";
+    if (t.doc) return str(t.title).replace(/^원문 표 · /, "") || "원문 표"; // 종류 이름("원문 표")은 옆의 표시가 보이므로 제목만 씁니다
     var s = [t.company, t.title].filter(Boolean).join(" ");
     if (t.basis) s += " (" + t.basis + ")";
     return s;
@@ -462,7 +467,7 @@
     if (keep) keep.remove();
     Array.prototype.slice.call(world.querySelectorAll(".card")).forEach(function (el) { el.remove(); });
     state.cards.forEach(function (c) {
-      var k = KIND[c.kind] || [c.kind, "other"];
+      var k = kindOf(c);
       var memoLike = c.kind === "memo" || webAI(c.kind);
       var nm = (c.marks || []).length;
       var el = h("div", { class: "card", "data-id": c.card_id, role: "button", tabindex: "-1" },
@@ -504,7 +509,22 @@
   // ---- 접힌 카드에 보일 맛보기 ----
   function makeSnip(c, j) {
     var out = [];
-    if (j.table) {
+    if (j.table && j.table.doc) {
+      // 원문 표: 고른 행마다 이름과 칸 글을 원문 그대로 이어 보입니다.
+      var dt = j.table, dpick = {};
+      (c.rows || []).forEach(function (r) { dpick[Number(r)] = true; });
+      var dany = Object.keys(dpick).length > 0;
+      out.push({ hint: ["원문 표", dt.unit ? "단위 " + dt.unit : "", dt.origin === "vlm" ? "그림을 모델이 읽은 표" : "글자 그대로"].filter(Boolean).join(" · "), col: "", unit: dt.unit ? str(dt.unit) : "" });
+      // 칸이 많아 맛보기에는 칸마다 "열 이름 값"으로 적고, 강조로 짚은 글이 든 칸을 앞에 둡니다.
+      var words = (c.marks || []).filter(function (m) { return m.text; }).map(function (m) { return str(m.text); });
+      (dt.rows || []).forEach(function (r) {
+        var no = Number(r.r);
+        if ((dany && !dpick[no]) || out.length >= 5) return;
+        var pairs = (r.values || []).map(function (x, i) { return { t: (str((dt.cols || [])[i]) + " " + str(x)).trim(), v: str(x) }; }).filter(function (p) { return p.v.trim(); });
+        var hit = pairs.filter(function (p) { return words.some(function (w) { return p.v.indexOf(w) >= 0; }); });
+        out.push({ v: [str(r.label), (hit.length ? hit : pairs).map(function (p) { return p.t; }).join(" · ")], r: no });
+      });
+    } else if (j.table) {
       var t = j.table, names = t.cols || [];
       var col = (c.cols && c.cols.length ? Number(c.cols[0]) : 0);
       var pick = {};
@@ -521,7 +541,9 @@
     } else if (j.doc) {
       var d = j.doc, kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
       out.push({ hint: [kinds[d.kind] || d.kind, d.date].filter(Boolean).join(" · ") });
-      if (d.summary) out.push({ sum: (d.summaryNote ? "자동 요약 · " : "") + d.summary });
+      var fq = (c.quotes || [])[0];
+      if (c.unit) out.push({ sum: "근거 · " + str(c.where || c.unit) + (fq ? " · “" + str(fq) + "”" : "") }); // 근거 대목을 담은 카드는 자동 요약 대신 그 대목을 보입니다
+      else if (d.summary) out.push({ sum: (d.summaryNote ? "자동 요약 · " : "") + d.summary });
     } else if (j.chart) {
       out.push({ chart: j.chart });
     } else if (j.calc) {
@@ -622,6 +644,7 @@
       }
       case "doc": {
         if (hint[0]) out.lines.push({ t: hint[0].hint });
+        if (c.unit) out.lines.push({ t: "근거 · " + str(c.where || c.unit) + ((c.quotes || [])[0] ? " · " + str(c.quotes[0]) : "") });
         var at = (c.marks || []).filter(function (m) { return m.unit && (m.where || m.unit); })[0];
         if (at) out.lines.push({ t: "짚은 곳 · " + str(at.where || at.unit) });
         break;
@@ -1538,7 +1561,7 @@
   // openHead 는 펼친 카드의 머리 띠다. [종류][제목] … [형광펜·굵게·지우개][잇기][⋯][✕] 를 한 줄에 모은다.
   // 내용은 그 아래 칸에서 따로 스크롤되므로 머리 띠는 늘 보인다. 빈 곳을 끌면 카드가 움직인다.
   function openHead(c) {
-    var k = KIND[c.kind] || [c.kind, "other"], col = tintOf(c.card_id);
+    var k = kindOf(c), col = tintOf(c.card_id);
     var dot = col ? h("span", { class: "mdot", title: c.kind === "memo" ? "이 메모의 색입니다. 이어진 카드에 같은 색이 붙습니다." : "이 색의 메모에 이어진 카드입니다." }) : null;
     if (dot) dot.style.setProperty("--mc", col);
     var memoLike = c.kind === "memo" || webAI(c.kind);
@@ -1647,7 +1670,7 @@
     panel.appendChild(h("ul", null, ls.map(function (l) {
       var other = state.byId[l.source_card_id === c.card_id ? l.target_card_id : l.source_card_id];
       if (!other) return null;
-      var k = KIND[other.kind] || [other.kind];
+      var k = kindOf(other);
       return h("li", null, h("a", { text: k[0] + " · " + title(other), onclick: function () { select({ type: "card", id: other.card_id }); } }),
         l.memo ? h("div", { class: "hint", text: "선 메모: " + l.memo }) : null);
     })));
@@ -2346,7 +2369,7 @@
     (cards || []).forEach(function (c) {
       if (!c || out.length >= max) return;
       var s;
-      if (c.kind === "table" && c.table_id) {
+      if (c.kind === "table" && c.table_id && !isDocTable(c)) {
         s = newSlot("cell");
         s.cell = { tableId: str(c.table_id), row: c.rows && c.rows.length ? Number(c.rows[0]) : null, col: c.cols && c.cols.length ? Number(c.cols[0]) : 0, rowName: "" };
       } else if (c.kind === "calc" && c.spec && c.spec.vars) {
@@ -2477,7 +2500,7 @@
   // slotEl 은 값 칸 하나(출처 고르기와 그 출처의 입력)입니다.
   function slotEl(P, i, label, removable) {
     var s = P.st.slots[i], k = P.name + i;
-    var tables = P.ids.map(function (id) { return state.byId[id]; }).filter(function (c) { return c && c.kind === "table"; });
+    var tables = P.ids.map(function (id) { return state.byId[id]; }).filter(function (c) { return c && c.kind === "table" && !isDocTable(c); }); // 원문 표 칸은 에이전트의 doc_cell 로만 씁니다
     var box = h("fieldset", { class: "slot" });
     box.appendChild(h("legend", null, h("b", { class: "sl", text: label }), h("span", { class: "sn", text: slotName(s) })));
     if (removable) box.appendChild(h("button", { type: "button", class: "x sx", title: "이 값을 뺍니다", "aria-label": label + " 빼기", text: "✕", onclick: function () {
@@ -2581,7 +2604,9 @@
     body.textContent = "";
     var form = h("div", { class: "bld" });
     body.appendChild(form);
-    form.appendChild(h("p", { class: "hint", text: P.ids.length ? "고른 카드 " + P.ids.length + "장으로 엽니다. 값 칸에 쓸 수 있는 것은 미리 담았습니다." : BLD[P.name].empty }));
+    var docOnly = P.ids.filter(function (id) { return isDocTable(state.byId[id]); }).length;
+    form.appendChild(h("p", { class: "hint", text: (P.ids.length ? "고른 카드 " + P.ids.length + "장으로 엽니다. 값 칸에 쓸 수 있는 것은 미리 담았습니다." : BLD[P.name].empty) +
+      (docOnly ? " 원문 표 카드 " + docOnly + "장은 여기서 값으로 쓸 수 없어 뺐습니다. 원문 표의 값은 대화에서 계산을 부탁해 주세요." : "") }));
     if (P.undo) form.appendChild(h("p", { class: "hint undo" }, "다른 카드를 골라 새로 채웠습니다. ",
       h("button", { type: "button", class: "linkbtn", "data-k": P.name + "Undo", text: "이전 설정으로 되돌리기", onclick: function () { bldRestore(P); } })));
     if (P.name === "cmp") {
@@ -2816,7 +2841,7 @@
     }
     if (j.calc) return renderCalc(body, j.calc);
     if (j.table) return renderTable(body, c, j.table);
-    if (j.doc) return renderDoc(body, j.doc, c);
+    if (j.doc) return renderDoc(body, j.doc, c, j.focus);
     if (j.lines) return renderFile(body, j);
     if (c.kind === "dash") body.appendChild(h("p", { class: "hint", text: "지표 카드입니다(" + str(c.panel) + "). 그림은 telescope 웹 화면이나 보고서에서 봅니다." }));
     else if (c.kind === "compare" || c.kind === "chart") body.appendChild(h("p", { class: "hint", text: "공시 표 " + (c.sources || []).length + "장을 묶은 카드입니다. 묶인 표는 판의 공시 표 카드에서 봅니다." }));
@@ -2843,6 +2868,7 @@
   function scaler(t, cols, pick) {
     var base = str(t.unit).replace(/\s/g, ""), mult = WON[base], choice = $("unit").value;
     var plain = { label: str(t.unit), fmt: function (v) { return fmt(v); }, changed: false };
+    if (t.doc) return { label: str(t.unit), fmt: function (v) { return str(v); }, changed: false }; // 원문 표는 글자 그대로 둡니다
     if (!mult || choice === "raw") return plain;
     var target = choice;
     if (choice === "auto") {
@@ -2909,15 +2935,17 @@
     function render() {
       wrap.textContent = "";
       var sc = scaler(t, cols, only ? pick : null);
-      var head = h("tr", null, h("th", { text: "계정" }), cols.map(function (i) { return h("th", { text: str(names[i]) }); }));
+      var head = h("tr", null, h("th", { text: t.doc ? str(t.labelHead) : "계정" }), cols.map(function (i) { return h("th", { text: str(names[i]) }); }));
       var rows = (t.rows || []).map(function (r, i) {
         var no = r.r === undefined || r.r === null ? i : Number(r.r);
         if (only && !pick[no]) return null;
         var vals = r.values || [];
         return h("tr", { class: pick[no] && !only ? "pick" : null, "data-r": no }, h("td", { text: str(r.label) }), cols.map(function (ci) { return h("td", { text: sc.fmt(vals[ci], r.label) }); }));
       });
-      wrap.appendChild(h("table", { class: "t" }, h("thead", null, head), h("tbody", null, rows)));
-      meta.textContent = [t.basis, sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율 행은 그대로" : ""].filter(Boolean).join(" · ");
+      wrap.appendChild(h("table", { class: t.doc ? "t doc" : "t" }, h("thead", null, head), h("tbody", null, rows)));
+      meta.textContent = t.doc
+        ? ["원문 표(검산하지 않은 글자 그대로)", t.unit ? "단위 " + t.unit : "", t.note].filter(Boolean).join(" · ")
+        : [t.basis, sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율 행은 그대로" : ""].filter(Boolean).join(" · ");
       meta.hidden = !meta.textContent;
       if (!only) wrap.appendChild(h("p", { class: "hint", text: "옅은 파란 줄이 이 카드에 고른 행입니다." }));
       paint(wrap, c);
@@ -2936,13 +2964,16 @@
     if (c.edited_cells) body.appendChild(h("p", { class: "hint", text: "telescope 페이지에서 고친 칸 값은 여기에 반영되지 않았습니다." }));
   }
 
-  function renderDoc(body, d, c) {
+  function renderDoc(body, d, c, f) {
     var kinds = { dart: "공시 원문", ir: "IR 자료", prelim: "잠정실적", news: "뉴스" };
     var dl = [["종류", kinds[d.kind] || d.kind], ["회사", d.company], ["발행일", d.date], ["출처", d.publisher]];
     dl.forEach(function (x) { if (x[1]) body.appendChild(h("div", null, h("span", { class: "hint", text: x[0] + "  " }), str(x[1]))); });
     if (d.url && /^https?:\/\//.test(d.url)) body.appendChild(h("div", null, h("span", { class: "hint", text: "원문  " }), h("a", { class: "ext", href: d.url, target: "_blank", rel: "noopener noreferrer", text: d.url })));
-    if (d.summary && d.summaryNote) body.appendChild(h("p", { class: "hint", text: "자동 요약: telescope 가 적재할 때 모델로 만든 요약입니다. 근거는 원문에서 확인합니다." }));
-    if (d.summary) body.appendChild(h("p", { class: "text" + (d.summaryNote ? " auto" : ""), text: d.summary }));
+    if (f) renderFocus(body, f);
+    if (d.summary && (d.summaryNote || f)) body.appendChild(h("p", { class: "hint", text: f
+      ? "자동 요약: 문서를 고르는 데 쓰는 요약이라 근거가 아닙니다. 근거는 위의 원문 대목입니다."
+      : "자동 요약: telescope 가 적재할 때 모델로 만든 요약입니다. 근거는 원문에서 확인합니다." }));
+    if (d.summary) body.appendChild(h("p", { class: "text" + (d.summaryNote || f ? " auto" : ""), text: d.summary }));
     if (d.note) body.appendChild(h("p", { class: "hint", text: d.note }));
     var ps = ((c && c.marks) || []).filter(function (m) { return m.unit && m.text; });
     if (ps.length) {
@@ -2952,6 +2983,18 @@
           h("div", { class: "hint", text: [m.where || m.unit, m.by === "stella" ? "stella 가 짚음" : "내가 칠함", m.note].filter(Boolean).join(" · ") })));
       });
     }
+  }
+
+  // renderFocus 는 문서 카드에 담긴 근거 대목을 그 단위의 원문에서 앞뒤와 함께 칠해 보입니다.
+  function renderFocus(body, f) {
+    body.appendChild(h("h3", { text: "근거 대목 · " + str(f.where || f.unit) }));
+    if (f.error) { body.appendChild(h("p", { class: "hint", text: "원문을 읽지 못했습니다: " + f.error })); return; }
+    body.appendChild(h("div", { class: "passage focus" }, h("div", { class: "text" }, (f.pieces || []).map(function (p) {
+      return p.m ? h("mark", { class: "fq", text: str(p.t) }) : document.createTextNode(str(p.t));
+    }))));
+    if ((f.missing || []).length) body.appendChild(h("p", { class: "hint warn", text: "원문에서 찾지 못한 구절: " + f.missing.join(" / ") + ". 문서가 다시 적재되었을 수 있습니다." }));
+    if (f.reading) body.appendChild(h("p", { class: "hint", text: f.reading }));
+    body.appendChild(h("p", { class: "hint", text: "칠한 곳이 stella 가 근거로 고른 구절이고, 앞뒤는 원문 그대로입니다." }));
   }
 
   // renderCalc 는 계산 카드를 펼친 내용이다: 그림, 표(줄 × 기간, 회사별), 식, 계산에 쓴 값.
