@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"stella/internal/prose"
 )
 
 // lineEditor 는 터미널에서 한 줄을 받는다. 한글을 포함해 지우기, 좌우 이동, 지난 입력 불러오기가 된다.
@@ -145,31 +148,109 @@ func (e *lineEditor) rule(w int) string {
 	return "\033[2m" + line + "\033[0m"
 }
 
-// menu 는 명령 목록을 화면에 그릴 줄들로 만든다. w 는 터미널의 가로 칸 수다.
-func (e *lineEditor) menu(found []command, picking bool, sel, w int) []string {
+// menu 는 명령 목록을 화면에 그릴 줄들로 만든다. w 는 터미널의 가로 칸 수, room 은 쓸 수 있는 줄 수다.
+// 고른 명령(값을 넣는 중이면 그 명령)의 설명은 자르지 않고 여러 줄로 접어 다 보이고, 나머지는 한 줄로 줄인다.
+// 창이 좁으면 설명을 이름 아래 줄로 내리고, 줄이 모자라면 고른 명령 둘레만 보인다. 모든 줄은 w 칸보다 짧다.
+func (e *lineEditor) menu(found []command, picking bool, sel, w, room int) []string {
 	paint := func(code, t string) string {
 		if !e.color {
 			return t
 		}
 		return code + t + "\033[0m"
 	}
-	var out []string
+	const nameCol = 16
+	stacked := w-5-nameCol < 20 // 이름 옆에 설명을 둘 자리가 없으면 설명을 아랫줄로 내린다
+	blocks := make([][]string, len(found))
 	for i, c := range found {
 		name := c.name
 		if !picking {
 			name += " " + c.args // 값을 넣는 중에는 보기와 함께 쓰는 법을 알려 준다
 		}
-		pad := strings.Repeat(" ", max(1, 16-width(name)))
-		line := fitWidth(name+pad+c.desc, w-5)
+		on := !picking || i == sel
+		head, code := "    ", "\033[2m"
+		if picking && i == sel {
+			head, code = "  ▸ ", "\033[1;38;5;111m"
+		}
+		var lines []string
 		switch {
-		case picking && i == sel:
-			out = append(out, paint("\033[1;38;5;111m", "  ▸ "+line))
+		case stacked && on:
+			lines = append(lines, head+fitWidth(name, w-5))
+			for _, l := range prose.Wrap(c.desc, w-7, "") {
+				lines = append(lines, "      "+l)
+			}
+		case stacked:
+			lines = append(lines, head+fitWidth(name, w-5))
+		case on:
+			lead := name + strings.Repeat(" ", max(1, nameCol-width(name)))
+			lw := width(lead)
+			if lw > w-5-12 { // 이름이 길어 설명 둘 자리가 좁으면 설명을 아랫줄로
+				lines = append(lines, head+fitWidth(name, w-5))
+				for _, l := range prose.Wrap(c.desc, w-7, "") {
+					lines = append(lines, "      "+l)
+				}
+				break
+			}
+			for j, l := range prose.Wrap(c.desc, w-5-lw, "") {
+				if j == 0 {
+					lines = append(lines, head+lead+l)
+				} else {
+					lines = append(lines, "    "+strings.Repeat(" ", lw)+l)
+				}
+			}
 		default:
-			out = append(out, paint("\033[2m", "    "+line))
+			lead := name + strings.Repeat(" ", max(1, nameCol-width(name)))
+			lines = append(lines, head+fitWidth(lead+c.desc, w-5))
+		}
+		for j := range lines {
+			lines[j] = paint(code, lines[j])
+		}
+		blocks[i] = lines
+	}
+	hint := ""
+	if picking {
+		hint = "↑↓ 고르기 · Tab 채우기 · Enter 실행"
+	}
+	// 줄이 모자라면 고른 명령에서 시작해 위아래로 넓혀 가며 들어가는 만큼만 보인다
+	from, to := 0, len(blocks)
+	count := func(a, b int) int {
+		n := 0
+		for _, bl := range blocks[a:b] {
+			n += len(bl)
+		}
+		if hint != "" {
+			n++
+		}
+		return n
+	}
+	if room < 3 {
+		room = 3
+	}
+	if count(0, len(blocks)) > room {
+		from, to = sel, sel+1
+		for {
+			grew := false
+			if to < len(blocks) && count(from, to+1) <= room {
+				to++
+				grew = true
+			}
+			if from > 0 && count(from-1, to) <= room {
+				from--
+				grew = true
+			}
+			if !grew {
+				break
+			}
+		}
+		if hint != "" {
+			hint += fmt.Sprintf(" · %d/%d", sel+1, len(found))
 		}
 	}
-	if picking {
-		out = append(out, paint("\033[2m", "    ↑↓ 고르기 · Tab 채우기 · Enter 실행"))
+	var out []string
+	for _, bl := range blocks[from:to] {
+		out = append(out, bl...)
+	}
+	if hint != "" {
+		out = append(out, paint("\033[2m", "    "+fitWidth(hint, w-5)))
 	}
 	return out
 }
@@ -206,17 +287,6 @@ func (e *lineEditor) restore() {
 	}
 }
 
-func cols() int {
-	if out, err := stty("size"); err == nil {
-		if f := strings.Fields(out); len(f) == 2 {
-			if n, err := strconv.Atoi(f[1]); err == nil && n > 10 {
-				return n
-			}
-		}
-	}
-	return 80
-}
-
 // visible 은 색 코드를 뺀 글이다.
 func visible(s string) string {
 	var b strings.Builder
@@ -241,13 +311,15 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		return strings.TrimRight(l, "\r\n"), err
 	}
 	defer e.restore()
-	w := cols()
-	if e.frame != nil {
-		fmt.Fprint(e.out, e.rule(w)+"\r\n")
-	}
-	pw := width(visible(prompt))
 	var buf []rune
-	pos, rows := 0, 0 // rows: 지난번에 그린 뒤 커서가 첫 줄에서 몇 줄 아래에 있었는가
+	pos := 0
+	// 지난번에 그린 것. 창 크기가 바뀌면 터미널이 이미 그린 줄을 새 폭으로 다시 접으므로,
+	// 지우러 올라갈 줄 수는 지금 폭으로 다시 센다. lastLine 은 입력 줄 맨 앞에서 커서까지의 글, lastNext 는 커서 자리의 글자(drawn 이 false 면 아직 안 그림),
+	// ruleW 는 위 선의 칸 수다.
+	lastLine, lastNext, drawn, ruleW := "", rune(0), false, 0
+	// 창이 좁아져 아래 목록이 화면보다 길게 다시 접히면 터미널이 위를 밀어 올려, 셈한 만큼 올라갈 자리가 없다.
+	// 그래서 창 크기가 바뀌면 터미널에 커서가 몇째 줄인지 물어(asking) 그 줄(atRow)보다 더 올라가지 않는다.
+	atRow, asking := 0, false
 	hist := len(e.history)
 	draft := ""
 	msel := 0        // 명령 목록에서 고른 줄
@@ -263,15 +335,35 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		return found, picking
 	}
 	draw := func() {
+		height, w := size()
 		var b strings.Builder
-		if rows > 0 {
-			fmt.Fprintf(&b, "\033[%dA", rows)
+		if drawn {
+			up, _ := place(lastLine, lastNext, w)
+			if ruleW > 0 {
+				up += rowsAt(ruleW, w)
+			}
+			if atRow > 0 && up > atRow-1 {
+				up = atRow - 1 // 화면 밖으로 밀려난 줄은 지울 수 없으니 화면 맨 위부터 다시 그린다
+			}
+			if up > 0 {
+				fmt.Fprintf(&b, "\033[%dA", up)
+			}
 		}
-		b.WriteString("\r\033[J" + prompt + string(buf))
-		total := pw + width(string(buf))
-		cur := pw + width(string(buf[:pos]))
-		endRow, curRow, curCol := total/w, cur/w, cur%w
-		if total > 0 && total%w == 0 {
+		b.WriteString("\r\033[J")
+		if e.frame != nil {
+			r := e.rule(w) // 위 선도 지금 폭으로 다시 그린다
+			ruleW = width(visible(r))
+			b.WriteString(r + "\r\n")
+		}
+		b.WriteString(prompt + string(buf))
+		line := visible(prompt) + string(buf[:pos])
+		var next rune
+		if pos < len(buf) {
+			next = buf[pos]
+		}
+		endRow, endCol := place(visible(prompt)+string(buf), 0, w)
+		curRow, curCol := place(line, next, w)
+		if endCol == 0 && len(buf) > 0 {
 			b.WriteString(" \b") // 줄 끝에 딱 맞으면 다음 줄로 넘긴다
 		}
 		// 입력 줄 아래에 그릴 것들: 감싸는 선, 그 밑의 안내 한 줄 또는 명령 목록.
@@ -281,12 +373,21 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			below = append(below, e.rule(w))
 		}
 		if found, picking := current(); len(found) > 0 {
-			below = append(below, e.menu(found, picking, msel, w)...)
+			// 목록은 화면 높이 안에 든다. 넘치면 터미널이 밀어 올려 지우러 올라갈 자리가 어긋난다
+			room := height - 1 - endRow - 1 - len(below)
+			if ruleW > 0 {
+				room -= rowsAt(ruleW, w)
+			}
+			// 화면의 절반 남짓만 쓴다. 창이 좁아지면 터미널이 목록을 두 배 높이로 다시 접는데,
+			// 그때도 화면 안에 들어야 입력 칸 위가 화면 밖으로 밀려나지 않고 깨끗이 다시 그려진다
+			room = min(room, max(5, height/2-3))
+			below = append(below, e.menu(found, picking, msel, w, room)...)
 		} else if e.notice != "" && !closing {
+			n := fitWidth(e.notice, w-3)
 			if e.color {
-				below = append(below, "  \033[2m"+e.notice+"\033[0m")
+				below = append(below, "  \033[2m"+n+"\033[0m")
 			} else {
-				below = append(below, "  "+e.notice)
+				below = append(below, "  "+n)
 			}
 		} else if e.frame != nil && !closing {
 			below = append(below, e.frame(w))
@@ -304,7 +405,7 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		if curCol > 0 {
 			fmt.Fprintf(&b, "\033[%dC", curCol)
 		}
-		rows = curRow
+		lastLine, lastNext, drawn, atRow = line, next, true, 0
 		fmt.Fprint(e.out, b.String())
 	}
 	finish := func() {
@@ -327,6 +428,26 @@ func (e *lineEditor) read(prompt string) (string, error) {
 	e.repaint = draw
 	draw()
 	e.lmu.Unlock()
+	// 창 크기가 바뀌면 바로 지금 폭으로 다시 그린다
+	stopResize := onResize(func() {
+		e.lmu.Lock()
+		defer e.lmu.Unlock()
+		if e.repaint == nil {
+			return
+		}
+		// 커서 자리를 묻는다. 답(ESC[줄;칸R)은 글쇠처럼 들어와 handle 이 받는다. 답이 없는 터미널이면 잠시 뒤 그냥 그린다
+		asking = true
+		fmt.Fprint(e.out, "\033[6n")
+		time.AfterFunc(250*time.Millisecond, func() {
+			e.lmu.Lock()
+			defer e.lmu.Unlock()
+			if asking && e.repaint != nil {
+				asking = false
+				e.repaint()
+			}
+		})
+	})
+	defer stopResize()
 	defer func() {
 		e.lmu.Lock()
 		e.onInt, e.repaint, e.notice = nil, nil, ""
@@ -337,6 +458,13 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		if err != nil {
 			finish()
 			return string(buf), true, err
+		}
+		if row, ok := cursorReport(r, seq); ok { // 커서 자리를 물은 답이다. 글쇠가 아니다
+			if asking {
+				asking, atRow = false, row
+				draw()
+			}
+			return "", false, nil
 		}
 		if e.notice != "" { // 다른 글쇠를 누르면 Ctrl-C 안내를 거둔다
 			e.notice = ""
@@ -461,6 +589,22 @@ func (e *lineEditor) read(prompt string) (string, error) {
 	}
 }
 
+// cursorReport 는 커서 자리를 물은 답(ESC[줄;칸R)인지 보고 줄 번호를 돌려준다.
+func cursorReport(r rune, seq string) (int, bool) {
+	if r != 0x1b || len(seq) < 4 || seq[0] != '[' || seq[len(seq)-1] != 'R' {
+		return 0, false
+	}
+	row, _, ok := strings.Cut(seq[1:len(seq)-1], ";")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(row)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 // escape 는 ESC 뒤에 오는 글자들을 읽는다(예: "[A").
 func (e *lineEditor) escape() string {
 	b, err := e.in.ReadByte()
@@ -536,26 +680,66 @@ func (e *lineEditor) pickKeys(title string, pages []Page, current string, keys m
 			sel = i
 		}
 	}
-	w := cols()
-	drawn := 0
+	var dmu sync.Mutex // 창 크기가 바뀌어 다시 그리는 쪽과 글쇠를 받는 쪽이 함께 그린다
+	var drawn []int    // 지난번에 그린 줄마다의 칸 수. 창이 좁아지면 터미널이 다시 접으므로 지금 폭으로 줄 수를 센다
+	atRow, asking := 0, false
+	up := func(w int) int {
+		n := 0
+		for _, d := range drawn {
+			n += rowsAt(d, w)
+		}
+		if atRow > 0 && n > atRow-1 { // 화면 밖으로 밀려난 줄은 지울 수 없다
+			n = atRow - 1
+		}
+		return n
+	}
 	draw := func() {
+		dmu.Lock()
+		defer dmu.Unlock()
+		_, w := size()
 		var b strings.Builder
-		if drawn > 0 {
-			fmt.Fprintf(&b, "\033[%dA", drawn)
+		if n := up(w); n > 0 {
+			fmt.Fprintf(&b, "\033[%dA", n)
 		}
 		b.WriteString("\r\033[J")
 		lines := e.pickLines(title, pages, current, sel, w)
 		b.WriteString(strings.Join(lines, "\r\n") + "\r\n")
-		drawn = len(lines)
+		drawn, atRow = drawn[:0], 0
+		for _, l := range lines {
+			drawn = append(drawn, width(visible(l)))
+		}
 		fmt.Fprint(e.out, b.String())
 	}
 	// erase 는 그린 목록을 지운다. 고른 뒤에는 부른 쪽이 결과를 한 줄로 남긴다.
 	erase := func() {
-		if drawn > 0 {
-			fmt.Fprintf(e.out, "\033[%dA\r\033[J", drawn)
+		dmu.Lock()
+		defer dmu.Unlock()
+		_, w := size()
+		if n := up(w); n > 0 {
+			fmt.Fprintf(e.out, "\033[%dA\r\033[J", n)
 		}
+		drawn = nil
 	}
 	draw()
+	stopResize := onResize(func() {
+		dmu.Lock()
+		defer dmu.Unlock()
+		if drawn == nil {
+			return
+		}
+		asking = true
+		fmt.Fprint(e.out, "\033[6n") // 커서 자리를 묻는다. 답이 없으면 잠시 뒤 그냥 그린다
+		time.AfterFunc(250*time.Millisecond, func() {
+			dmu.Lock()
+			again := asking && drawn != nil
+			asking = false
+			dmu.Unlock()
+			if again {
+				draw()
+			}
+		})
+	})
+	defer stopResize()
 	for {
 		r, _, err := e.in.ReadRune()
 		if err != nil {
@@ -578,7 +762,18 @@ func (e *lineEditor) pickKeys(title string, pages []Page, current string, keys m
 		case 'j':
 			sel = min(len(pages)-1, sel+1)
 		case 0x1b:
-			switch e.escape() {
+			seq := e.escape()
+			if row, ok := cursorReport(r, seq); ok {
+				dmu.Lock()
+				again := asking
+				asking, atRow = false, row
+				dmu.Unlock()
+				if again {
+					draw()
+				}
+				continue
+			}
+			switch seq {
 			case "[A":
 				sel = max(0, sel-1)
 			case "[B":
@@ -614,14 +809,27 @@ func (e *lineEditor) pickLines(title string, pages []Page, current string, sel, 
 			mark = "* "
 		}
 		text := fitWidth(mark+p.Name, w-6)
-		if room := w - 6 - width(text) - 2; room > 10 && p.Info != "" {
+		room := w - 6 - width(text) - 2
+		if i == sel {
+			// 고른 줄은 자르지 않는다. 이름과 설명이 한 줄에 안 들면 설명을 아랫줄에 접어 보인다
+			var more []string
+			switch {
+			case p.Info == "":
+			case width(p.Info) <= room:
+				text += "  " + p.Info
+			default:
+				more = prose.Wrap(p.Info, w-9, "")
+			}
+			lines = append(lines, paint("\033[1;38;5;111m", "  ▸ "+text))
+			for _, m := range more {
+				lines = append(lines, paint("\033[2m", "        "+m))
+			}
+			continue
+		}
+		if room > 10 && p.Info != "" {
 			text += "  " + fitWidth(p.Info, room)
 		}
-		if i == sel {
-			lines = append(lines, paint("\033[1;38;5;111m", "  ▸ "+text))
-		} else {
-			lines = append(lines, "    "+text)
-		}
+		lines = append(lines, "    "+text)
 	}
 	if len(pages) > pickWindow {
 		lines = append(lines, paint("\033[2m", fmt.Sprintf("    %d개 가운데 %d번째", len(pages), sel+1)))

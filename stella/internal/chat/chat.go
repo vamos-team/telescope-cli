@@ -127,11 +127,16 @@ func (p *progress) start(text string) {
 
 // drawLocked 는 회전 줄을 그리고, 에이전트의 말이 있으면 그 아래 한 줄에 흐리게 보인다. 커서는 회전 줄 맨 앞에 둔다.
 func (p *progress) drawLocked(frame string) {
+	if p.live {
+		p.w = cols() // 창 크기가 바뀌어도 한 줄에 들게 그때마다 폭을 다시 읽는다
+	}
 	var b strings.Builder
 	b.WriteString("\r\033[J  " + p.st.accent + frame + p.st.reset + " " + p.label(time.Since(p.t0)))
 	if p.sub != "" {
-		b.WriteString("\r\n    " + p.st.dim + fitWidth(p.sub, max(10, p.w-8)) + p.st.reset + "\033[1A\r")
+		b.WriteString("\r\n    " + p.st.dim + fitWidth(p.sub, max(10, p.w-8)) + p.st.reset + "\033[1A")
 	}
+	// 커서는 늘 회전 줄 맨 앞에 둔다. 창이 좁아져 터미널이 줄을 다시 접어도 다음 그림이 그 줄 처음부터 지운다
+	b.WriteString("\r")
 	fmt.Fprint(p.out, b.String())
 }
 
@@ -209,7 +214,10 @@ func (p *progress) finishLocked() {
 		line = fmt.Sprintf("%s %s× %d%s", p.cur, p.st.dim, p.n, p.st.reset)
 	}
 	if p.live {
-		fmt.Fprintf(p.out, "\r\033[J  %s✓%s %s\n", p.st.ok, p.st.reset, line)
+		// 끝난 줄은 자르지 않고, 창이 좁으면 낱말 단위로 접어 글 첫머리에 맞춰 들인다
+		p.w = cols()
+		done := fmt.Sprintf("  %s✓%s %s", p.st.ok, p.st.reset, line)
+		fmt.Fprint(p.out, "\r\033[J"+strings.Join(prose.Wrap(done, p.w-1, "    "), "\r\n")+"\n")
 	} else {
 		fmt.Fprintf(p.out, "  ✓ %s\n", line)
 	}
