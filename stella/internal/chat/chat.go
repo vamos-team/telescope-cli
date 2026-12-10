@@ -40,6 +40,12 @@ type Session struct {
 	Pages func() (pages []Page, current string, err error)
 	// SetPage 는 작업할 페이지를 바꾸고 알릴 글을 돌려준다.
 	SetPage func(id string) (string, error)
+	// PageFacts 는 이름을 바꾸거나 지우기 전에 보일 페이지 정보다. nil 이면 /page 목록에서 이름을 바꾸거나 지우지 않는다.
+	PageFacts func(id string) (PageFacts, error)
+	// RenamePage 는 페이지 이름을 바꾸고 알릴 글을 돌려준다.
+	RenamePage func(id, name string) (string, error)
+	// DeletePage 는 페이지를 지우고(내 컴퓨터 페이지는 휴지통 폴더로 옮기고) 알릴 글을 돌려준다. 확인은 대화 화면이 먼저 받는다.
+	DeletePage func(id string) (string, error)
 	// Reports 는 보고서 폴더의 지난 보고서를 새것부터 돌려준다(ID 는 파일 경로). dir 은 그 폴더다. nil 이면 /reports 를 쓰지 않는다.
 	Reports func() (list []Page, dir string, err error)
 	// OpenFile 은 파일이나 폴더를 기본 프로그램으로 띄운다.
@@ -321,6 +327,12 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
                     내 컴퓨터 페이지는 카드 옮기기·잇기·정리, 재무제표 조회, 강조 표시를 브라우저에서 합니다
     /page           내 페이지 목록에서 ↑↓ 로 고릅니다
     /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
+                    목록에서 r 은 이름 바꾸기, d 는 지우기입니다
+    /page rename    페이지를 골라 이름을 바꿉니다 (/page rename 통신 처럼 바로 정할 수도 있습니다)
+    /page quarter 통신 2026년 3분기
+                    페이지의 기준 분기를 바꿉니다 (만든 사람만)
+    /page delete    페이지를 골라 지웁니다 (만든 사람만. 이름을 그대로 입력해 확인합니다.
+                    telescope 페이지는 되돌릴 수 없고, 내 컴퓨터 페이지는 휴지통 폴더로 옮깁니다)
     /new            새 페이지를 만듭니다 (telescope 페이지나 내 컴퓨터 페이지를 고릅니다.
                     telescope 페이지를 보던 중이면 그 페이지를 내 컴퓨터로 복사할 수도 있습니다)
     /new 이름       이름을 정한 채로 만듭니다
@@ -599,6 +611,16 @@ func (s *Session) Run(live bool) error {
 				continue
 			}
 		}
+		// /page rename, /page delete 는 대화 화면에서 확인을 받으며 한다(이름을 바꾸거나 지울 페이지를 고르고, 지울 때는 이름을 그대로 입력받는다).
+		if f := strings.Fields(line); len(f) >= 2 && s.managed() {
+			if c := strings.ToLower(f[0]); (c == "/page" || c == "/canvas") && pageAction(f[1]) != "" {
+				if s.pageCommand(ed, st, live, pageAction(f[1]), f[2:]) {
+					hasCanvas = s.refreshBox(st, live)
+				}
+				fmt.Fprintln(s.Out)
+				continue
+			}
+		}
 		// /page 만 치면 목록에서 방향키로 고른다. 번호나 이름을 붙이면 바로 바꾼다.
 		if l := strings.ToLower(line); (l == "/page" || l == "/canvas") && live && s.Pages != nil && s.SetPage != nil {
 			pages, cur, err := s.Pages()
@@ -612,9 +634,16 @@ func (s *Session) Run(live bool) error {
 				fmt.Fprintln(s.Out)
 				continue
 			}
-			i := ed.pick("작업할 페이지를 고릅니다", pages, cur)
+			i, act := ed.pickPage("작업할 페이지를 고릅니다", pages, cur, s.managed())
 			if i < 0 {
 				s.note(st, noteInfo, "바꾸지 않았습니다.")
+				fmt.Fprintln(s.Out)
+				continue
+			}
+			if act != "" {
+				if s.managePage(ed, st, live, act, pages[i].ID, "") {
+					hasCanvas = s.refreshBox(st, live)
+				}
 				fmt.Fprintln(s.Out)
 				continue
 			}

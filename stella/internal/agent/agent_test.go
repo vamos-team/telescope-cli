@@ -276,7 +276,7 @@ func settingsOf(t *testing.T, raw string) (hook, status string) {
 func TestCanvasNoteHasNoPage(t *testing.T) {
 	for _, one := range []bool{true, false} {
 		n := CanvasNote(one)
-		for _, w := range []string{"작업 중인 페이지: …", "/page", "/new", "거절"} {
+		for _, w := range []string{"작업 중인 페이지: …", "/page", "/new", "거절", "/page delete", "stella page rename", "직접 하지 말고"} {
 			if !strings.Contains(n, w) {
 				t.Fatalf("oneShot=%v: %q 가 없다", one, w)
 			}

@@ -85,6 +85,7 @@ func CanvasNote(oneShot bool) string {
 	b.WriteString("- open_canvas 로 다른 페이지를 열어 읽을 수는 있지만 작업 중인 페이지는 바뀌지 않습니다. 다른 페이지에 올려야 하면 사용자에게 /page 로 바꿔 달라고 알립니다.\n")
 	b.WriteString("- 새 페이지는 사용자가 /new 로 만듭니다. 작업 중인 페이지가 있으면 create_canvas 를 부르지 않고, 주제가 달라 보여도 먼저 만들지 않습니다. 새 페이지가 필요해 보이면 /new 를 안내합니다.\n")
 	b.WriteString("- 올리기 전에 open_canvas 로 이미 있는 카드를 확인하고, 같은 표나 문서를 다시 올리지 않습니다.\n")
+	b.WriteString("- 페이지 이름 바꾸기, 기준 분기 바꾸기, 페이지 지우기는 사용자만 합니다. 부탁받으면 직접 하지 말고 명령을 알려 줍니다: 대화 화면에서는 /page 목록에서 r(이름 바꾸기)·d(지우기), 또는 /page rename, /page quarter <번호> 2026년 3분기, /page delete. 대화 밖에서는 stella page rename <번호> <새 이름>, stella page quarter, stella page delete. 지우기는 만든 사람만 할 수 있고, telescope 페이지는 되돌릴 수 없으며 내 컴퓨터 페이지는 휴지통 폴더로 옮긴다고 함께 알립니다. 카드 하나를 지우는 일(remove_card)은 여기에 들지 않습니다.\n")
 	if oneShot {
 		b.WriteString("- 작업 중인 페이지가 없는데 페이지에 올려야 하면 list_canvases 로 내 페이지를 보고, 주제가 맞는 페이지가 하나 있으면 open_canvas 로 엽니다(그 페이지가 작업 중인 페이지가 됩니다). 없으면 create_canvas 에 where 를 telescope 로 넣어 만들고, 어느 페이지에 올렸는지 답의 첫 줄에 알립니다.\n")
 	} else {

@@ -98,7 +98,7 @@ type command struct{ name, args, desc string }
 var commands = []command{
 	{"/view", "", "터미널에서 페이지 보기 (카드 보기, 표·문서 찾아 올리기, 지우기)"},
 	{"/open", "통신", "작업 중인 페이지를 브라우저에서 열기. 이름의 일부나 번호를 붙이면 그 페이지로 바꾼 뒤 엽니다"},
-	{"/page", "통신", "작업할 페이지 고르기. 이름의 일부나 번호를 붙이면 바로 바꿉니다"},
+	{"/page", "통신", "작업할 페이지 고르기. 이름의 일부나 번호를 붙이면 바로 바꿉니다. 목록에서 r 은 이름 바꾸기, d 는 지우기"},
 	{"/new", "3분기 실적 검토", "새 페이지 만들기 (telescope 페이지나 내 컴퓨터 페이지. telescope 페이지를 보던 중이면 내 컴퓨터로 복사도 됩니다)"},
 	{"/report", "3사 수익성 비교", "페이지 내용으로 보고서 만들기 (그림과 표가 든 파일을 브라우저에 띄웁니다)"},
 	{"/reports", "", "지난 보고서를 목록에서 골라 브라우저로 열기 (\"/reports 폴더\"는 보고서 폴더를 엽니다)"},
@@ -501,9 +501,33 @@ func (e *lineEditor) pickWith(title string, pages []Page, current, hint string) 
 	return e.pickRaw(title, pages, current)
 }
 
+// pageKeys 는 페이지 목록에서 고른 페이지에 바로 할 일을 정하는 글쇠다(한글 자판에서 같은 자리의 글자도 받는다).
+var pageKeys = map[rune]string{'r': "rename", 'R': "rename", 'ㄱ': "rename", 'd': "delete", 'D': "delete", 'ㅇ': "delete"}
+
+// manageHint 는 이름 바꾸기와 지우기를 할 수 있는 페이지 목록 아래의 안내다.
+const manageHint = "↑↓ 고르기 · Enter 정하기 · r 이름 바꾸기 · d 지우기 · q 그만두기"
+
+// pickPage 는 페이지 목록에서 하나를 고른다. manage 가 참이면 r(이름 바꾸기), d(지우기)로도 고르고 그 일을 act 로 돌려준다.
+// Enter 로 고르면 act 는 빈 글이다.
+func (e *lineEditor) pickPage(title string, pages []Page, current string, manage bool) (int, string) {
+	if !manage {
+		return e.pick(title, pages, current), ""
+	}
+	old := e.hint
+	e.hint = manageHint
+	defer func() { e.hint = old }()
+	return e.pickKeys(title, pages, current, pageKeys)
+}
+
 func (e *lineEditor) pickRaw(title string, pages []Page, current string) int {
+	i, _ := e.pickKeys(title, pages, current, nil)
+	return i
+}
+
+// pickKeys 는 목록을 보여 주고 방향키로 하나를 고르게 한다. keys 의 글쇠를 누르면 그 줄을 고르고 그 글쇠의 일을 돌려준다.
+func (e *lineEditor) pickKeys(title string, pages []Page, current string, keys map[rune]string) (int, string) {
 	if !e.raw() {
-		return -1
+		return -1, ""
 	}
 	defer e.restore()
 	sel := 0
@@ -536,15 +560,19 @@ func (e *lineEditor) pickRaw(title string, pages []Page, current string) int {
 		r, _, err := e.in.ReadRune()
 		if err != nil {
 			erase()
-			return -1
+			return -1, ""
+		}
+		if act, ok := keys[r]; ok {
+			erase()
+			return sel, act
 		}
 		switch r {
 		case '\r', '\n':
 			erase()
-			return sel
+			return sel, ""
 		case 'q', 'Q', 'ㅂ', 0x04:
 			erase()
-			return -1
+			return -1, ""
 		case 'k':
 			sel = max(0, sel-1)
 		case 'j':

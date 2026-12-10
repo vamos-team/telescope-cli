@@ -105,6 +105,13 @@ telescope 페이지에 정리합니다.
   stella page 통신              이름의 일부나 번호로 작업할 페이지를 정합니다
   stella page none              작업 중인 페이지를 비웁니다
   stella page open              작업 중인 페이지를 브라우저에서 엽니다 (내 컴퓨터 페이지는 이 컴퓨터 안에서만 열림)
+  stella page rename 통신 "새 이름"
+                                페이지 이름을 바꿉니다 (빈칸이 든 이름은 따옴표로 감쌉니다)
+  stella page quarter 통신 2026년 3분기
+                                페이지의 기준 분기를 바꿉니다 (만든 사람만)
+  stella page delete 통신       페이지를 지웁니다 (만든 사람만. 이름을 그대로 입력해 확인합니다.
+                                telescope 페이지는 되돌릴 수 없고, 내 컴퓨터 페이지는 휴지통 폴더로 옮깁니다.
+                                터미널이 아닌 곳에서는 끝에 --yes 를 붙여야 지웁니다)
   stella view                   작업 중인 페이지를 터미널 화면으로 엽니다
   stella "…보고서로 만들어 줘"  그림과 표가 든 보고서 파일을 만들어 브라우저에 띄웁니다
   stella --page 통신 "질문"     그 페이지로 바꿔서 질문합니다
@@ -740,6 +747,9 @@ func runPage(args []string) error {
 	if err != nil {
 		return err
 	}
+	if ok, err := managePage(cfg, list, args); ok {
+		return err
+	}
 	if len(args) == 0 {
 		if len(list) == 0 {
 			fmt.Println("아직 페이지가 없습니다. stella 에서 \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
@@ -1041,6 +1051,7 @@ func runChat(o chatOpts) error {
 			return auth.Logout(c)
 		},
 	}
+	chatPages(sess)
 	if !dialog {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
