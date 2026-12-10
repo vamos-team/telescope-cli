@@ -4,6 +4,8 @@ package chat
 import (
 	"regexp"
 	"strings"
+
+	"stella/internal/prose"
 )
 
 // 색. 터미널이 아니면 모두 빈 글이다. warn 은 오류와 주의(주황)이고, 로고 별의 노랑은 장식에만 쓴다.
@@ -181,8 +183,16 @@ func Render(md string, color bool) string { return RenderWidth(md, color, 0) }
 // RenderWidth 는 Render 와 같되, 표의 너비를 limit 칸 안에 맞춘다. limit 이 0 이면 줄이지 않는다.
 func RenderWidth(md string, color bool, limit int) string {
 	st := newStyle(color)
+	// 뜻을 바꾸지 않는 범위에서 다듬고, "1조 732억원"처럼 줄이 바뀌면 안 되는 묶음은 묶는다(표는 건드리지 않는다)
+	md = prose.Bind(prose.Tidy(md))
 	lines := strings.Split(strings.TrimRight(md, "\n"), "\n")
 	var out []string
+	// add 는 한 줄을 터미널 폭에 맞춰 낱말 단위로 나눠 넣는다. hang 은 둘째 줄부터 앞에 붙일 들여쓰기다
+	add := func(line, hang string) {
+		for _, w := range prose.Wrap(line, limit, hang) {
+			out = append(out, strings.ReplaceAll(w, prose.NBSP, " ")) // 나눈 뒤에는 보통 빈칸으로 돌려 복사해도 깨지지 않게 한다
+		}
+	}
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
 		t := strings.TrimSpace(l)
@@ -198,20 +208,21 @@ func RenderWidth(md string, color bool, limit int) string {
 		}
 		switch {
 		case strings.HasPrefix(t, "#"):
-			out = append(out, st.bold+st.accent+strings.TrimSpace(strings.TrimLeft(t, "#"))+st.reset)
+			add(st.bold+st.accent+strings.TrimSpace(strings.TrimLeft(t, "#"))+st.reset, "")
 		case t == "---" || t == "***":
 			out = append(out, st.dim+strings.Repeat("─", 40)+st.reset)
 		case strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* "):
 			indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-			out = append(out, indent+st.dim+"•"+st.reset+" "+st.inline(t[2:]))
+			add(indent+st.dim+"•"+st.reset+" "+st.inline(t[2:]), indent+"  ")
 		case olRe.MatchString(l):
 			m := olRe.FindStringSubmatch(l)
-			out = append(out, m[1]+st.dim+m[2]+"."+st.reset+" "+st.inline(m[3]))
+			add(m[1]+st.dim+m[2]+"."+st.reset+" "+st.inline(m[3]), m[1]+strings.Repeat(" ", len(m[2])+2))
 		case quoRe.MatchString(l):
 			m := quoRe.FindStringSubmatch(l)
-			out = append(out, m[1]+st.dim+"│ "+st.reset+st.inline(m[2]))
+			add(m[1]+st.dim+"│ "+st.reset+st.inline(m[2]), m[1]+st.dim+"│ "+st.reset)
 		default:
-			out = append(out, st.inline(l))
+			indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
+			add(st.inline(l), indent)
 		}
 	}
 	return strings.Join(out, "\n")

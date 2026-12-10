@@ -10,6 +10,8 @@ import (
 	"html/template"
 	"regexp"
 	"strings"
+
+	"stella/internal/prose"
 )
 
 // Doc 는 보고서 한 편이다.
@@ -132,7 +134,7 @@ var (
 // inline 은 글 한 줄을 안전한 HTML 로 바꾼다. ==구절== 은 칠하고, **낱말** 은 굵게 하고, [[이름]] 은 그 이름의 근거로 가는 고리가 된다.
 // refs 에 없는 이름은 missing 에 적는다.
 func inline(text string, refs map[string]int, missing *[]string) template.HTML {
-	out := html.EscapeString(text)
+	out := html.EscapeString(prose.Bind(text)) // "1조 732억원" 같은 묶음은 줄이 바뀌어도 떨어지지 않게 한다
 	out = reMark.ReplaceAllString(out, `<mark>$1</mark>`)
 	out = reBold.ReplaceAllString(out, `<strong>$1</strong>`)
 	out = strings.ReplaceAll(out, "**", "") // 짝이 맞지 않는 기호는 걷어 낸다
@@ -211,16 +213,17 @@ var page = template.Must(template.New("report").Funcs(template.FuncMap{
 <style>
 :root { --ink:#1f2933; --sub:#5f6b7a; --line:#e3e7ec; --soft:#f5f7f9; --accent:#4f7cac; }
 * { box-sizing: border-box; }
-body { margin:0; background:#eef1f4; color:var(--ink); font:16px/1.75 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break:keep-all; }
+body { margin:0; background:#eef1f4; color:var(--ink); font:16px/1.75 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break:keep-all; overflow-wrap:break-word; }
 main { max-width:860px; margin:32px auto; background:#fff; padding:56px 64px 48px; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
 header { border-bottom:2px solid var(--ink); padding-bottom:20px; margin-bottom:28px; }
-h1 { font-size:28px; line-height:1.35; margin:0 0 10px; letter-spacing:-.3px; }
+h1 { font-size:28px; line-height:1.35; margin:0 0 10px; letter-spacing:-.3px; text-wrap:balance; }
 .meta { color:var(--sub); font-size:13px; }
 .flag { display:inline-block; margin-top:10px; padding:2px 10px; border:1px solid #c9a15a; color:#8a6418; background:#fdf6e7; border-radius:3px; font-size:12.5px; }
 .lead { margin:0 0 32px; padding:16px 20px; background:var(--soft); border-left:4px solid var(--accent); font-size:17px; }
 .lead p { margin:0 0 6px; } .lead p:last-child { margin:0; }
 h2 { font-size:20px; margin:40px 0 12px; padding-bottom:6px; border-bottom:1px solid var(--line); }
 h2 .no { color:var(--accent); margin-right:8px; }
+p, li, .lead { text-wrap:pretty; } h2, h3 { text-wrap:balance; }
 p { margin:0 0 12px; }
 strong { font-weight:700; color:#16202b; }
 ul { margin:0 0 14px; padding-left:22px; } li { margin:2px 0; }
