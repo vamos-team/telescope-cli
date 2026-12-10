@@ -112,6 +112,27 @@ func typeText(m *model, s string) {
 	}
 }
 
+func TestListFollowsChainsFromMemo(t *testing.T) {
+	m, _ := open(t)
+	// 웹 카드 구성처럼 메모 → 표 → 문서로 한 줄기로 이으면 줄기 끝의 카드도 그 메모 아래에 묶는다.
+	// 웹 AI 카드에서는 더 따라가지 않는다.
+	m.cards["ai"] = &card{id: "ai", kind: "analyst_view", text: "의견"}
+	m.order = append(m.order, "ai")
+	m.links = append(m.links, link{id: "l2", a: "t1", b: "d1"}, link{id: "l3", a: "d1", b: "ai"}, link{id: "l4", a: "ai", b: "d2"})
+	m.build()
+	var got []string
+	for _, r := range m.rows {
+		if r.head != "" {
+			got = append(got, "#"+r.head)
+		} else {
+			got = append(got, strings.Repeat(">", r.indent)+r.cardID)
+		}
+	}
+	if strings.Join(got, " ") != "m1 >t1 >d1 >ai #메모에 이어지지 않은 카드 d2" {
+		t.Fatalf("줄기 묶음 = %v", got)
+	}
+}
+
 func TestListGroupsCardsUnderMemo(t *testing.T) {
 	m, _ := open(t)
 	var got []string
@@ -238,7 +259,7 @@ func TestAskAboutCard(t *testing.T) {
 	m, _ := open(t)
 	keys(m, "down", "a")
 	typeText(m, "왜 늘었나요")
-	if !strings.Contains(screen(m, 100, 12), "이 카드로 질문: 왜 늘었나요") {
+	if s := screen(m, 100, 12); !strings.Contains(s, "에 묻기: 왜 늘었나요") || !strings.Contains(s, "Enter 대화에서 답 받기(이 화면은 닫힙니다)") {
 		t.Error("입력 줄이 보이지 않는다")
 	}
 	keys(m, "enter")
@@ -339,5 +360,55 @@ func TestHighlights(t *testing.T) {
 		if strings.Contains(l, "\033") {
 			t.Errorf("색이 없어야 하는 줄 = %q", l)
 		}
+	}
+}
+
+func TestFileCardLines(t *testing.T) {
+	f := map[string]any{"content": "## 시트: 손익\n항목\t2026\n매출\t43500\n마케팅비\t7830\n"}
+	got := strings.Join(fileLines(f, 2, 3, 60, false), "\n")
+	if !strings.Contains(got, "   2 항목  2026") || !strings.Contains(got, "   3 매출  43500") || strings.Contains(got, "마케팅비") {
+		t.Errorf("줄 범위:\n%s", got)
+	}
+	if got := strings.Join(fileLines(f, 9, 0, 60, false), ""); !strings.Contains(got, "이제 4줄") {
+		t.Errorf("범위 밖: %s", got)
+	}
+	if got := strings.Join(fileLines(map[string]any{"error": "없음"}, 0, 0, 60, false), ""); !strings.Contains(got, "읽지 못했습니다") {
+		t.Errorf("오류: %s", got)
+	}
+	if LineRange(2, 4) != " (2~4줄)" || LineRange(0, 0) != "" || LineRange(3, 0) != " (3줄부터)" {
+		t.Error("LineRange")
+	}
+}
+
+func TestPerShareRowsKeepUnit(t *testing.T) {
+	for _, l := range []string{"기본주당순이익", "희석 주당 이익", "EPS", "발행주식수", "유통 주식 수", "부채비율(%)", "유효이자율"} {
+		if !perShare(l) {
+			t.Errorf("%q 는 단위를 바꾸지 않을 행입니다", l)
+		}
+	}
+	for _, l := range []string{"영업수익", "보통주 당기순이익", "지배기업 소유주 당기순이익", "환율변동효과", "우선주당기순이익"} {
+		if perShare(l) {
+			t.Errorf("%q 는 금액 행입니다", l)
+		}
+	}
+}
+
+// 도장(#763)은 이름으로 보이고, 반응 표시라 근거가 아니라고 알린다.
+func TestStampCard(t *testing.T) {
+	m, _ := open(t)
+	m.cards["s1"] = &card{id: "s1", kind: "stamp", stamp: "수정 필요"}
+	m.order = append(m.order, "s1")
+	m.build()
+	if KindOf("stamp").Name != "도장" || m.title(m.cards["s1"]) != "수정 필요" {
+		t.Fatalf("도장 이름 = %q, %q", KindOf("stamp").Name, m.title(m.cards["s1"]))
+	}
+	for i, r := range m.rows {
+		if r.cardID == "s1" {
+			m.sel = i
+		}
+	}
+	got := strings.Join(m.detailLines(80), "\n")
+	if !strings.Contains(got, "도장  수정 필요") || !strings.Contains(got, "반응 도장") {
+		t.Errorf("도장 내용 = %s", got)
 	}
 }

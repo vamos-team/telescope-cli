@@ -72,7 +72,7 @@ func shareEnv(t *testing.T) (*shareServer, *User, func(name, args string) (map[s
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	c := api.New(srv.URL, func() (string, error) { return "test-token", nil })
-	tools := Tools(c, func() string { return "9" }, func(string) error { return nil })
+	tools := Tools(c, Local{}, func() string { return "9" }, func(string) error { return nil })
 	call := func(name, args string) (map[string]any, error) {
 		for _, tl := range tools {
 			if tl.Name == name {
@@ -88,7 +88,7 @@ func shareEnv(t *testing.T) (*shareServer, *User, func(name, args string) (map[s
 		t.Fatalf("도구 없음: %s", name)
 		return nil, nil
 	}
-	return f, ForUser(c), call
+	return f, ForUser(c, Local{}), call
 }
 
 func TestFindPeopleHidesEmployeeNo(t *testing.T) {

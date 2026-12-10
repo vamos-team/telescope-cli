@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"stella/internal/agent"
+	"stella/internal/view"
 )
 
 // Session 은 대화 화면이 바깥에서 받아 쓰는 것들이다.
@@ -39,6 +40,10 @@ type Session struct {
 	Pages func() (pages []Page, current string, err error)
 	// SetPage 는 작업할 페이지를 바꾸고 알릴 글을 돌려준다.
 	SetPage func(id string) (string, error)
+	// Reports 는 보고서 폴더의 지난 보고서를 새것부터 돌려준다(ID 는 파일 경로). dir 은 그 폴더다. nil 이면 /reports 를 쓰지 않는다.
+	Reports func() (list []Page, dir string, err error)
+	// OpenFile 은 파일이나 폴더를 기본 프로그램으로 띄운다.
+	OpenFile func(path string) error
 	// Home 은 첫 화면에 보일 정보를 모아 준다. nil 이면 페이지 이름만 보인다.
 	Home func() Home
 	// View 는 페이지 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
@@ -47,10 +52,13 @@ type Session struct {
 	Account func() Account
 	// Login 은 사번과 비밀번호로 로그인하고 알릴 글을 돌려준다. nil 이면 대화 안에서 로그인할 수 없다.
 	Login func(employee, password string) (string, error)
+	// LoginIssue 는 로그인 오류를 가른다. 비밀번호가 틀렸으면 bad, 서버에 닿지 못했으면 offline 이다. nil 이면 다시 묻지 않는다.
+	LoginIssue func(error) (bad, offline bool)
 	// SetFolder 는 폴더를 정하고 알릴 글을 돌려준다. kind 는 internal(사내 자료) 또는 report(보고서 저장), dir 이 none 이면 지운다.
 	SetFolder func(kind, dir string) (string, error)
 	// NewPage 는 새 페이지를 만들어 작업 중인 페이지로 정하고 알릴 글을 돌려준다.
-	NewPage func(name string) (string, error)
+	// local 이면 내 컴퓨터 페이지를 만들고, from 이 있으면 그 페이지의 카드와 연결을 복사해 온다.
+	NewPage func(name string, local bool, from string) (string, error)
 	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
 	Cites func(ctx context.Context, cites []Cite) []Evidence
 
@@ -61,21 +69,33 @@ var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "�
 
 // progress 는 지금 하는 일 한 줄을 제자리에서 돌리며 보여 준다.
 type progress struct {
-	mu   sync.Mutex
-	out  io.Writer
-	st   style
-	live bool // 제자리 갱신을 쓸 수 있는가(터미널)
-	cur  string
-	n    int
-	stop chan struct{}
-	done chan struct{}
+	mu        sync.Mutex
+	out       io.Writer
+	st        style
+	live      bool // 제자리에서 도는 표시를 쓰는가(터미널)
+	still     bool // 돌리지 않고 시작한 일을 한 줄로만 알리는가(움직임을 끈 터미널)
+	stoppable bool // Ctrl-C 로 멈출 수 있는가
+	w         int  // 터미널의 가로 칸 수
+	cur       string
+	sub       string // 회전 줄 아래에 흐리게 덮어쓰는 에이전트의 말
+	n         int
+	t0        time.Time
+	stop      chan struct{}
+	done      chan struct{}
 }
 
 func (p *progress) start(text string) {
-	p.cur = text
+	p.cur, p.t0 = text, time.Now()
+	if p.w <= 0 {
+		p.w = 80
+	}
+	if p.still {
+		fmt.Fprintf(p.out, "  %s· %s%s\n", p.st.dim, text, p.st.reset)
+	}
 	if !p.live {
 		return
 	}
+	fmt.Fprint(p.out, "\033[?25l") // 도는 동안 커서를 숨긴다
 	p.stop, p.done = make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(p.done)
@@ -84,7 +104,7 @@ func (p *progress) start(text string) {
 		i := 0
 		for {
 			p.mu.Lock()
-			fmt.Fprintf(p.out, "\r\033[K  %s%s%s %s", p.st.accent, frames[i%len(frames)], p.st.reset, p.label())
+			p.drawLocked(frames[i%len(frames)])
 			p.mu.Unlock()
 			i++
 			select {
@@ -96,11 +116,56 @@ func (p *progress) start(text string) {
 	}()
 }
 
-func (p *progress) label() string {
-	if p.n > 1 {
-		return fmt.Sprintf("%s %s(%d번째)%s", p.cur, p.st.dim, p.n, p.st.reset)
+// drawLocked 는 회전 줄을 그리고, 에이전트의 말이 있으면 그 아래 한 줄에 흐리게 보인다. 커서는 회전 줄 맨 앞에 둔다.
+func (p *progress) drawLocked(frame string) {
+	var b strings.Builder
+	b.WriteString("\r\033[J  " + p.st.accent + frame + p.st.reset + " " + p.label(time.Since(p.t0)))
+	if p.sub != "" {
+		b.WriteString("\r\n    " + p.st.dim + fitWidth(p.sub, max(10, p.w-8)) + p.st.reset + "\033[1A\r")
 	}
-	return p.cur
+	fmt.Fprint(p.out, b.String())
+}
+
+// label 은 회전 표시 옆의 글이다. 3초가 지나면 걸린 시간을, 10초가 넘으면 멈추는 법을 붙인다.
+func (p *progress) label(el time.Duration) string {
+	var extra []string
+	if p.n > 1 {
+		extra = append(extra, fmt.Sprintf("(%d번째)", p.n))
+	}
+	if el >= 3*time.Second {
+		extra = append(extra, fmt.Sprintf("· %d초", int(el/time.Second)))
+	}
+	if el >= 10*time.Second && p.stoppable {
+		extra = append(extra, "· Ctrl-C 로 멈춥니다")
+	}
+	room := p.w - 5 // "  ⠋ " 과 끝의 한 칸
+	// 좁은 창에서는 하던 일의 이름을 남기고 덧붙인 말부터 뺀다.
+	for len(extra) > 0 && width(strings.Join(extra, " "))+1+min(width(p.cur), 12) > room {
+		extra = extra[:len(extra)-1]
+	}
+	tail := strings.Join(extra, " ")
+	if tail != "" {
+		room -= width(tail) + 1
+	}
+	text := fitWidth(p.cur, max(8, room))
+	if tail == "" {
+		return text
+	}
+	return text + " " + p.st.dim + tail + p.st.reset
+}
+
+// say 는 도구를 부르는 사이에 에이전트가 한 말의 첫 줄을 회전 줄 아래에 덮어쓴다. 끝나면 남기지 않는다.
+func (p *progress) say(text string) {
+	text = strings.TrimSpace(text)
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = strings.TrimSpace(text[:i])
+	}
+	if text == "" {
+		return
+	}
+	p.mu.Lock()
+	p.sub = plain(text)
+	p.mu.Unlock()
 }
 
 // step 은 새 일을 알린다. 앞의 일은 끝난 줄로 남긴다. 같은 일이 이어지면 횟수만 올린다.
@@ -124,23 +189,34 @@ func (p *progress) finishLocked() {
 		line = fmt.Sprintf("%s %s× %d%s", p.cur, p.st.dim, p.n, p.st.reset)
 	}
 	if p.live {
-		fmt.Fprintf(p.out, "\r\033[K  %s✓%s %s\n", p.st.ok, p.st.reset, line)
+		fmt.Fprintf(p.out, "\r\033[J  %s✓%s %s\n", p.st.ok, p.st.reset, line)
 	} else {
 		fmt.Fprintf(p.out, "  ✓ %s\n", line)
 	}
 }
 
+// end 는 표시를 멈추고, 하던 일을 끝난 줄로 남긴다.
 func (p *progress) end() {
 	if p.live && p.stop != nil {
 		close(p.stop)
 		<-p.done
+		p.stop = nil
 	}
 	p.mu.Lock()
 	p.finishLocked()
+	p.sub = ""
 	if p.live {
-		fmt.Fprint(p.out, "\r\033[K")
+		fmt.Fprint(p.out, "\r\033[J\033[?25h")
 	}
 	p.mu.Unlock()
+}
+
+// quit 는 표시를 멈추고 아무것도 남기지 않는다. 기다린 일의 결과는 부른 쪽이 따로 그린다.
+func (p *progress) quit() {
+	p.mu.Lock()
+	p.cur = ""
+	p.mu.Unlock()
+	p.end()
 }
 
 const thinking = "생각하고 있습니다"
@@ -158,8 +234,11 @@ func (s *Session) prompt(st style, live bool) string {
 }
 
 // footer 는 입력 칸 아래에 보이는 한 줄이다. 지금 어느 페이지에서 일하는지를 이름으로 알려 준다.
-func (s *Session) footer(st style, w int) string {
-	hint := "/ 명령"
+// hint 는 오른쪽 끝에 보일 안내다. 비면 "/ 명령"이다.
+func (s *Session) footer(st style, w int, hint string) string {
+	if hint == "" {
+		hint = "/ 명령"
+	}
 	if !s.account().LoggedIn {
 		return fmt.Sprintf("  %s로그인 전 · /login 으로 로그인합니다%s", st.dim, st.reset)
 	}
@@ -170,27 +249,60 @@ func (s *Session) footer(st style, w int) string {
 	if name == "" {
 		name = id + "번 페이지" // 이름을 아직 받지 못했을 때만 번호를 보인다
 	}
+	if localID(id) {
+		name += " (내 컴퓨터)"
+	}
 	left := "✦ " + fitWidth(name, max(8, w-6-width(hint)))
 	gap := max(2, w-3-width(left)-width(hint))
 	return fmt.Sprintf("  %s%s%s%s%s%s%s", st.accent, left, st.reset, st.dim, strings.Repeat(" ", gap), hint, st.reset)
 }
 
-func (s *Session) banner(st style, live bool) (hasCanvas bool) {
+// firstHint 는 첫 입력 전에만 보이는 번호 안내다. 예: "1–4 · / 명령"
+func firstHint(a Account, hasCanvas bool) string {
+	n := len(choices(a, hasCanvas))
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "1 · / 명령"
+	}
+	return fmt.Sprintf("1–%d · / 명령", n)
+}
+
+// loadHome 은 첫 화면과 페이지 상자에 쓸 정보를 모은다. 받는 동안 기다림을 보인다.
+func (s *Session) loadHome(st style, live bool, wait string) Home {
 	h := Home{}
 	if s.Home != nil {
+		p := s.spin(st, live, wait, false)
 		h = s.Home()
+		p.quit()
 	}
 	if h.Canvas == nil {
 		if id, name := s.Canvas(); id != "" {
 			h.Canvas = &CanvasInfo{ID: id, Name: name, With: -1}
 		}
 	}
-	w := 80
-	if live {
-		w = cols()
-	}
-	fmt.Fprint(s.Out, s.home(st, h, w))
+	return h
+}
+
+func (s *Session) banner(st style, live bool) (hasCanvas bool) {
+	h := s.loadHome(st, live, "telescope 에 연결하고 있습니다")
+	fmt.Fprint(s.Out, s.home(st, h, s.width(live)))
 	return h.Canvas != nil
+}
+
+// refreshBox 는 페이지를 바꾼 뒤 작업 중인 페이지의 상자만 다시 그린다.
+func (s *Session) refreshBox(st style, live bool) (hasCanvas bool) {
+	h := s.loadHome(st, live, "페이지를 읽고 있습니다")
+	fmt.Fprint(s.Out, s.pageBox(st, h, s.width(live)))
+	return h.Canvas != nil
+}
+
+func (s *Session) width(live bool) int {
+	if live {
+		return cols()
+	}
+	return 80
 }
 
 const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
@@ -203,14 +315,19 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
   / 를 치면 명령 목록이 뜹니다. ↑↓ 로 고르고 Enter 로 실행합니다.
 
   페이지
-    /view           페이지 화면을 엽니다 (카드 보기, 찾아서 올리기, 지우기)
+    /view           터미널에서 페이지를 봅니다 (카드 보기, 표·문서 찾아 올리기, 지우기)
+    /open           작업 중인 페이지를 브라우저에서 엽니다
+    /open 통신      이름의 일부나 번호로 그 페이지로 바꾼 뒤 엽니다
+                    내 컴퓨터 페이지는 카드 옮기기·잇기·정리, 재무제표 조회, 강조 표시를 브라우저에서 합니다
     /page           내 페이지 목록에서 ↑↓ 로 고릅니다
     /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
-    /new            새 페이지를 만들어 작업 중인 페이지로 정합니다
-    /new 이름       그 이름으로 바로 만듭니다
-    /share          이 페이지를 함께 쓰는 사람을 봅니다
+    /new            새 페이지를 만듭니다 (telescope 페이지나 내 컴퓨터 페이지를 고릅니다.
+                    telescope 페이지를 보던 중이면 그 페이지를 내 컴퓨터로 복사할 수도 있습니다)
+    /new 이름       이름을 정한 채로 만듭니다
+    /share          이 페이지를 함께 쓰는 사람을 봅니다 (telescope 페이지만)
     /report         페이지 내용으로 보고서를 만들어 브라우저에 띄웁니다
     /report 요청    원하는 방향을 붙입니다 (예: /report 3사 수익성 비교 중심으로)
+    /reports        지난 보고서를 목록에서 골라 브라우저로 엽니다 (/reports 폴더 는 보고서 폴더를 엽니다)
 
   대화
     /refresh        대화를 새로 시작합니다 (앞의 대화를 잊습니다. 페이지는 그대로입니다)
@@ -221,24 +338,33 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /login          로그인합니다 (다른 사번으로 바꿀 때도 씁니다)
     /folder         사내 자료 폴더와 보고서 저장 폴더를 목록에서 펼쳐 가며 고릅니다
     /folder 경로    사내 자료 폴더를 바로 정합니다 (none 을 넣으면 쓰지 않습니다)
-    /status         로그인과 연결 상태를 봅니다
+    /status         로그인, 연결, 폴더 상태를 봅니다
     /logout         로그아웃하고 끝냅니다
     /exit           끝냅니다 (exit 만 쳐도 됩니다)
 
-  페이지 화면에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
-  a 로 고른 카드에 대해 질문하고, t 로 표 전체에서 고른 행을 보고, d 로 지우고, q 로 돌아옵니다.
+  페이지 화면(/view)에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
+  a 로 고른 카드에 대해 질문하고, t 로 표 전체에서 고른 행을 보고, d 로 지우고,
+  o 로 브라우저에서 열고, q 로 돌아옵니다.
+
+  "근거가 되는 곳을 칠해 줘"라고 하면 stella 가 내 컴퓨터 페이지의 카드에 강조를 남깁니다.
+  브라우저 화면에서 펼친 카드의 강조 펜으로 직접 칠할 수도 있고, stella 는 그것도 읽습니다.
 
   답의 [1], [2] 는 근거 번호입니다. 답 아래 "근거"에 어느 표의 어느 계정, 어느 문서의 몇 쪽인지 나옵니다.
 
-  답을 기다리는 중에 Ctrl-C 를 누르면 멈춥니다.`
+  답을 기다리는 중에 Ctrl-C 를 누르면 멈춥니다.
+  입력 칸에서 Ctrl-C 를 누르면 친 글을 지웁니다. 빈 칸에서 2초 안에 두 번 누르면 끝냅니다.`
+
+// citeWait 는 근거를 확인하는 데 기다리는 시간이다.
+var citeWait = 15 * time.Second
 
 // turn 은 질문 하나를 보내고 답을 그린다. 돌려주는 값은 이어 갈 대화 번호.
 func (s *Session) turn(ctx context.Context, st style, text, resume string, live bool) (string, error) {
-	p := &progress{out: s.Out, st: st, live: live}
-	p.start(thinking)
+	p := s.spin(st, live, thinking, true)
 	res, err := s.Ask(ctx, text, resume, func(ev agent.Event) {
 		if ev.Tool != "" {
 			p.step(Activity(ev.Tool, ev.Input))
+		} else if ev.Text != "" {
+			p.say(ev.Text)
 		}
 	})
 	p.end()
@@ -247,51 +373,121 @@ func (s *Session) turn(ctx context.Context, st style, text, resume string, live 
 	}
 	fmt.Fprintln(s.Out)
 	text, cites := number(res.Text)
-	fmt.Fprintln(s.Out, Render(text, s.Color))
+	fmt.Fprintf(s.Out, "  %s✦ 답%s\n", st.accent, st.reset)
+	limit := 0 // 표가 터미널 폭을 넘지 않게 한다. 터미널이 아니면 줄이지 않는다
+	if live {
+		limit = cols() - 4
+	}
+	fmt.Fprintln(s.Out, indent(RenderWidth(text, s.Color, limit), "  "))
 	if len(cites) > 0 {
 		// 근거 번호를 계정 이름과 값, 문서와 쪽으로 풀어 답 아래에 붙인다. 풀지 못해도 번호는 그대로 보인다.
 		var found []Evidence
+		var late error
 		if s.Cites != nil {
-			found = s.Cites(ctx, cites)
+			cp := s.spin(st, live, "근거를 확인하고 있습니다", true)
+			cctx, cancel := context.WithTimeout(ctx, citeWait)
+			found = s.Cites(cctx, cites)
+			late = cctx.Err()
+			cancel()
+			cp.quit()
 		}
 		fmt.Fprintln(s.Out)
+		switch {
+		case late == nil:
+		case ctx.Err() != nil:
+			s.note(st, noteInfo, "근거 확인을 멈췄습니다. 확인하지 못한 근거는 번호로만 보입니다.")
+		default:
+			s.note(st, noteErr, "시간 안에 근거를 다 확인하지 못했습니다. 확인하지 못한 근거는 번호로만 보입니다.")
+		}
 		fmt.Fprintln(s.Out, strings.Join(evidenceLines(st, cites, found), "\n"))
 	}
 	if res.Model != "" && res.Model != s.shown {
 		s.shown = res.Model
-		fmt.Fprintf(s.Out, "%s답한 모델: %s%s\n", st.dim, res.Model, st.reset)
+		fmt.Fprintf(s.Out, "  %s· %s 모델이 답했습니다%s\n", st.dim, res.Model, st.reset)
 	}
 	fmt.Fprintln(s.Out)
 	return res.SessionID, nil
+}
+
+// indent 는 줄마다 앞에 pre 를 붙인다. 빈 줄은 그대로 둔다.
+func indent(text, pre string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		if l != "" {
+			lines[i] = pre + l
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Once 는 질문 하나에 답하고 끝낸다.
 func (s *Session) Once(ctx context.Context, text string, live bool) error {
 	st := newStyle(s.Color)
 	if id, name := s.Canvas(); id != "" {
-		fmt.Fprintf(s.Out, "%s[%s번 %s]%s\n", st.dim, id, name, st.reset)
+		fmt.Fprintf(s.Out, "%s[%s]%s\n", st.dim, pageLabel(id, name), st.reset)
 	}
-	_, err := s.turn(ctx, st, text, "", live)
+	_, err := s.turn(agent.WithQuestion(ctx, view.Question(text)), st, text, "", live)
 	return err
+}
+
+// quitWindow 는 Ctrl-C 를 두 번 눌러 끝낼 때, 두 번째를 기다리는 시간이다.
+const quitWindow = 2 * time.Second
+
+// interrupted 는 입력 칸에서 Ctrl-C 를 받았을 때 할 일을 정한다. 끝내야 하면 true 다.
+// 친 글이 있으면 지우고, 없으면 안내를 보이고 2초 안에 한 번 더 눌러야 끝낸다.
+func (s *Session) interrupted(ed *lineEditor, armed *time.Time, now time.Time) bool {
+	cleared, open, shown, seq := ed.interrupt("한 번 더 누르면 끝냅니다")
+	if !open {
+		return true // 입력 칸을 다시 그릴 수 없으면 예전처럼 바로 끝낸다
+	}
+	if cleared {
+		*armed = time.Time{}
+		return false
+	}
+	// 안내가 화면에 남아 있을 때만 끝낸다. 그 사이 글쇠를 눌러 안내가 걷혔으면 처음부터 다시 묻는다.
+	if shown && !armed.IsZero() && now.Sub(*armed) <= quitWindow {
+		return true
+	}
+	*armed = now
+	time.AfterFunc(quitWindow, func() { ed.clearNotice(seq) })
+	return false
 }
 
 // Run 은 대화 화면을 돈다.
 func (s *Session) Run(live bool) error {
 	st := newStyle(s.Color)
+	// 첫 화면을 그리는 동안(연결을 확인하는 표시가 커서를 감춘 동안)에도 Ctrl-C 를 받아야 한다.
+	// 기본 처리에 맡기면 프로그램이 바로 끝나 커서가 감춰진 채 남는다.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
 	hasCanvas := s.banner(st, live)
+	select {
+	case <-sig:
+		// 첫 화면을 기다리다 누른 Ctrl-C 는 끝내려는 뜻으로 본다. 돌던 표시는 이미 커서를 되돌려 놓았다.
+		fmt.Fprintf(s.Out, "\n  %s다음에 또 만나요.%s\n", st.dim, st.reset)
+		return nil
+	default:
+	}
 	first := true // 첫 화면의 번호는 첫 입력에서만 듣는다. 그 뒤의 "1" 은 에이전트에게 하는 대답일 수 있다
 	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out, color: s.Color}
 	defer ed.restore()
 	resume := ""
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	defer signal.Stop(sig)
 	for {
 		prompt := s.prompt(st, live)
-		ed.frame = func(w int) string { return s.footer(st, w) }
+		hint := ""
+		if first && s.account().LoggedIn {
+			hint = firstHint(s.account(), hasCanvas)
+		}
+		ed.frame = func(w int) string { return s.footer(st, w, hint) }
 		type lineRes struct {
 			text string
 			err  error
+		}
+		// 입력 칸을 열기 전에 눌린 Ctrl-C(로그인을 기다리는 중 등)는 버린다.
+		select {
+		case <-sig:
+		default:
 		}
 		ch := make(chan lineRes, 1)
 		go func() {
@@ -306,29 +502,42 @@ func (s *Session) Run(live bool) error {
 			ch <- lineRes{l, err}
 		}()
 		var line string
-		select {
-		case <-sig:
-			ed.restore()
-			fmt.Fprintln(s.Out, "\n다음에 또 만나요.")
-			return nil
-		case r := <-ch:
-			if r.err != nil && strings.TrimSpace(r.text) == "" {
-				fmt.Fprintln(s.Out)
+		var armed time.Time
+	wait:
+		for {
+			select {
+			case <-sig:
+				if live && !s.interrupted(ed, &armed, time.Now()) {
+					continue
+				}
+				ed.restore()
+				fmt.Fprintf(s.Out, "\n  %s다음에 또 만나요.%s\n", st.dim, st.reset)
 				return nil
+			case r := <-ch:
+				if r.err != nil && strings.TrimSpace(r.text) == "" {
+					fmt.Fprintln(s.Out)
+					return nil
+				}
+				line = strings.TrimSpace(r.text)
+				break wait
 			}
-			line = strings.TrimSpace(r.text)
 		}
 		if line == "" {
 			continue
 		}
+		if a := openAlias(line); a != line {
+			fmt.Fprintf(s.Out, "  %s→ %s%s\n", st.dim, a, st.reset)
+			line = a
+		}
 		if cmd := shortcut(line, s.account(), hasCanvas); cmd != "" && first {
+			fmt.Fprintf(s.Out, "  %s→ %s%s\n", st.dim, cmd, st.reset)
 			line = cmd
 		} else {
 			first = false
 		}
 		switch strings.ToLower(line) {
 		case "exit", "quit", "/exit", "/quit", "/q", "종료", "끝":
-			fmt.Fprintln(s.Out, "다음에 또 만나요.")
+			fmt.Fprintf(s.Out, "  %s다음에 또 만나요.%s\n", st.dim, st.reset)
 			return nil
 		case "/help", "/?", "?":
 			fmt.Fprintln(s.Out, help)
@@ -336,7 +545,7 @@ func (s *Session) Run(live bool) error {
 			continue
 		case "/refresh", "/clear", "/새로":
 			resume = ""
-			fmt.Fprintln(s.Out, "대화를 새로 시작합니다. 앞의 대화는 잊었고, 작업 중인 페이지는 그대로입니다.")
+			fmt.Fprintf(s.Out, "  %s── 새 대화 · 페이지는 그대로입니다 ──%s\n", st.dim, st.reset)
 			fmt.Fprintln(s.Out)
 			continue
 		}
@@ -360,12 +569,14 @@ func (s *Session) Run(live bool) error {
 				continue
 			}
 			if !s.account().LoggedIn && strings.ToLower(f[0]) != "/status" {
-				fmt.Fprintln(s.Out, "먼저 로그인이 필요합니다. /login 을 입력해 주세요.")
+				s.note(st, noteInfo, "먼저 로그인이 필요합니다. /login 을 입력해 주세요.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
 			if strings.ToLower(f[0]) == "/new" {
-				s.newPage(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))
+				if s.newPage(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0]))) {
+					hasCanvas = s.refreshBox(st, live)
+				}
 				fmt.Fprintln(s.Out)
 				continue
 			}
@@ -374,77 +585,86 @@ func (s *Session) Run(live bool) error {
 		if l := strings.ToLower(line); (l == "/page" || l == "/canvas") && live && s.Pages != nil && s.SetPage != nil {
 			pages, cur, err := s.Pages()
 			if err != nil {
-				fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+				s.note(st, noteErr, s.Explain(err))
+				fmt.Fprintln(s.Out)
 				continue
 			}
 			if len(pages) == 0 {
-				fmt.Fprintln(s.Out, "아직 페이지가 없습니다. \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
+				s.note(st, noteInfo, "아직 페이지가 없습니다. \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
 			i := ed.pick("작업할 페이지를 고릅니다", pages, cur)
 			if i < 0 {
-				fmt.Fprintln(s.Out, "바꾸지 않았습니다.")
+				s.note(st, noteInfo, "바꾸지 않았습니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
 			text, err := s.SetPage(pages[i].ID)
 			if err != nil {
-				text = s.Explain(err)
+				s.note(st, noteErr, s.Explain(err))
+			} else {
+				s.show(st, text)
+				if strings.HasPrefix(text, "✓ ") {
+					hasCanvas = s.refreshBox(st, live)
+				}
 			}
-			fmt.Fprintln(s.Out, text)
+			fmt.Fprintln(s.Out)
+			continue
+		}
+		if f := strings.Fields(strings.ToLower(line)); len(f) > 0 && (f[0] == "/reports" || f[0] == "/보고서목록") {
+			s.reports(ed, st, live, f[1:])
 			fmt.Fprintln(s.Out)
 			continue
 		}
 		if strings.ToLower(line) == "/logout" {
 			if s.Logout == nil {
-				fmt.Fprintln(s.Out, "여기서는 로그아웃할 수 없습니다. 대화 밖에서 stella logout 을 실행해 주세요.")
+				s.note(st, noteInfo, "여기서는 로그아웃할 수 없습니다. 대화 밖에서 stella logout 을 실행해 주세요.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
 			// 잘못 고른 것일 수 있으니 한 번 묻는다. 로그아웃하면 다시 쓸 때 비밀번호가 필요하다.
-			question := "  로그아웃할까요? 다시 쓰려면 사번과 비밀번호로 로그인해야 합니다. [y/N] "
-			var answer string
-			if live {
-				ed.frame = nil // 확인 질문은 감싸지 않는다
-				answer, _ = ed.read(question)
-			} else {
-				fmt.Fprint(s.Out, question)
-				answer, _ = ed.in.ReadString('\n')
-			}
-			if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" && a != "ㅛ" && a != "네" && a != "예" {
-				fmt.Fprintln(s.Out, "로그아웃하지 않았습니다.")
+			if !ed.confirm(live, "  로그아웃할까요? 다시 쓰려면 사번과 비밀번호로 로그인해야 합니다. [y/N] ") {
+				s.note(st, noteInfo, "로그아웃하지 않았습니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
 			if err := s.Logout(); err != nil {
-				fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+				s.note(st, noteErr, s.Explain(err))
+				fmt.Fprintln(s.Out)
 				continue
 			}
-			fmt.Fprintln(s.Out, "로그아웃했습니다. 다시 쓰려면 stella login 을 실행해 주세요.")
+			s.note(st, noteOK, "로그아웃했습니다. 다시 쓰려면 stella login 을 실행해 주세요.")
 			return nil
 		}
 		if l := strings.ToLower(line); l == "/view" || l == "/v" || l == "/보기" {
 			if s.View == nil || !live {
-				fmt.Fprintln(s.Out, "페이지 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다.")
+				s.note(st, noteInfo, "페이지 화면은 터미널에서 직접 실행했을 때만 열 수 있습니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
 			ask, err := s.View()
 			if err != nil {
-				fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+				s.note(st, noteErr, s.Explain(err))
+				fmt.Fprintln(s.Out)
 				continue
 			}
+			// 페이지 화면에서 카드를 올리거나 지웠을 수 있으니 다시 읽어 알린다.
+			h := s.loadHome(st, live, "페이지를 다시 읽고 있습니다")
+			hasCanvas = h.Canvas != nil
+			s.note(st, noteInfo, backText(h))
 			if ask == "" {
+				fmt.Fprintln(s.Out)
 				continue
 			}
 			// 화면에서 카드를 골라 적은 질문을 그대로 이어서 묻는다.
 			fmt.Fprintln(s.Out, prompt+ask)
 			line = ask
 		}
+		question := view.Question(line) // 질문 메모에는 사용자가 친 글만 적는다
 		// /report 는 에이전트에게 보고서를 부탁하는 말로 바꿔 보낸다.
 		if ask, ok := reportAsk(line); ok {
-			line = ask
+			line, question = ask, ""
 		}
 		if strings.HasPrefix(line, "/") {
 			parts := strings.Fields(line[1:])
@@ -452,9 +672,13 @@ func (s *Session) Run(live bool) error {
 				continue
 			}
 			if text, ok := s.Command(parts[0], parts[1:]); ok {
-				fmt.Fprintln(s.Out, text)
+				s.show(st, text)
+				// /page 통신 처럼 바로 바꿨으면 상자를 다시 보인다.
+				if c := strings.ToLower(parts[0]); (c == "page" || c == "canvas" || c == "open" || c == "열기") && len(parts) > 1 && strings.HasPrefix(text, "✓ ") {
+					hasCanvas = s.refreshBox(st, live)
+				}
 			} else {
-				fmt.Fprintf(s.Out, "모르는 명령입니다: /%s  (/help 로 쓸 수 있는 명령을 볼 수 있습니다)\n", parts[0])
+				s.note(st, noteErr, fmt.Sprintf("모르는 명령입니다: /%s  (/help 로 쓸 수 있는 명령을 봅니다)", parts[0]))
 			}
 			fmt.Fprintln(s.Out)
 			continue
@@ -468,7 +692,7 @@ func (s *Session) Run(live bool) error {
 			case <-stopped:
 			}
 		}()
-		id, err := s.turn(ctx, st, line, resume, live)
+		id, err := s.turn(agent.WithQuestion(ctx, question), st, line, resume, live)
 		close(stopped)
 		cancel()
 		if id != "" {
@@ -476,12 +700,26 @@ func (s *Session) Run(live bool) error {
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				fmt.Fprintf(s.Out, "%s멈췄습니다.%s\n\n", st.warn, st.reset)
-				continue
+				s.note(st, noteInfo, "멈췄습니다.")
+			} else {
+				s.note(st, noteErr, s.Explain(err))
 			}
-			fmt.Fprintf(s.Out, "%s%s%s\n\n", st.warn, s.Explain(err), st.reset)
+			fmt.Fprintln(s.Out)
 		}
 	}
+}
+
+// backText 는 페이지 화면에서 돌아왔을 때 보일 한 줄이다.
+func backText(h Home) string {
+	text := "페이지 화면에서 돌아왔습니다"
+	if c := h.Canvas; c != nil && h.Err == "" && c.Kinds != nil {
+		n := 0
+		for _, v := range c.Kinds {
+			n += v
+		}
+		text += fmt.Sprintf(" · 카드 %d장", n)
+	}
+	return text
 }
 
 // reportAsk 는 "/report 요청"을 에이전트에게 보낼 말로 바꾼다.
@@ -499,4 +737,73 @@ func reportAsk(line string) (string, bool) {
 		ask += " 요청: " + want
 	}
 	return ask, true
+}
+
+// localID 는 내 컴퓨터 페이지의 번호(L 과 16진수 8자리)인지 본다. canvas.IsLocal 과 같다.
+func localID(id string) bool {
+	if len(id) != 9 || id[0] != 'L' {
+		return false
+	}
+	for _, r := range id[1:] {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return false
+		}
+	}
+	return true
+}
+
+// pageLabel 은 페이지를 한 줄로 이른다. telescope 페이지는 번호와 이름, 내 컴퓨터 페이지는 있는 곳과 이름이다.
+func pageLabel(id, name string) string {
+	if localID(id) {
+		return name + " (내 컴퓨터)"
+	}
+	return id + "번 " + name
+}
+
+// reports 는 지난 보고서를 목록에서 골라 브라우저로 연다. "/reports 폴더" 는 보고서 폴더를 연다.
+// 파일을 띄우기만 하고 내용을 다시 읽어 작업하지 않는다.
+func (s *Session) reports(ed *lineEditor, st style, live bool, args []string) {
+	if s.Reports == nil || s.OpenFile == nil {
+		s.note(st, noteInfo, "여기서는 지난 보고서를 열 수 없습니다.")
+		return
+	}
+	list, dir, err := s.Reports()
+	if len(args) > 0 && (args[0] == "폴더" || args[0] == "folder") {
+		if dir == "" || s.OpenFile(dir) != nil {
+			s.note(st, noteErr, "보고서 폴더를 열지 못했습니다: "+dir)
+			return
+		}
+		s.note(st, noteOK, "보고서 폴더를 열었습니다: "+dir)
+		return
+	}
+	if err != nil {
+		s.note(st, noteErr, s.Explain(err))
+		return
+	}
+	if len(list) == 0 {
+		s.note(st, noteInfo, "아직 만든 보고서가 없습니다. /report 로 지금 페이지의 보고서를 만듭니다.")
+		return
+	}
+	if !live {
+		var b strings.Builder
+		b.WriteString("지난 보고서 (새것부터):")
+		for _, r := range list {
+			b.WriteString("\n  " + r.Name)
+			if r.Info != "" {
+				b.WriteString("  · " + r.Info)
+			}
+		}
+		s.note(st, noteInfo, b.String())
+		return
+	}
+	i := ed.pickWith("지난 보고서를 고릅니다 (새것부터)", list, "", "↑↓ 고르기 · Enter 열기 · q 그만두기")
+	if i < 0 {
+		s.note(st, noteInfo, "열지 않았습니다.")
+		return
+	}
+	if err := s.OpenFile(list[i].ID); err != nil {
+		s.note(st, noteErr, "보고서를 열지 못했습니다. 파일 위치: "+list[i].ID)
+		return
+	}
+	s.note(st, noteOK, "「"+list[i].Name+"」 보고서를 브라우저에서 열었습니다.")
 }

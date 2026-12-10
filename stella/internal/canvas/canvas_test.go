@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"stella/internal/api"
+	"stella/internal/picked"
 	"stella/internal/tool"
 )
 
@@ -29,6 +31,8 @@ type fake struct {
 	t          *testing.T
 	cards      []map[string]any
 	links      []map[string]any
+	applyLinks bool   // 받은 add_link 를 페이지에 남긴다
+	goneCard   string // applyLinks 일 때 이 카드에 닿는 선은 그사이 지워진 것처럼 건너뛴다
 	activities []map[string]any
 	lastSeq    int
 	posts      []map[string]any // 받은 이벤트 묶음
@@ -39,6 +43,13 @@ type fake struct {
 	ignore     bool // 이벤트를 반영하지 않은 것처럼 답한다(대상이 이미 없음)
 	noActs     bool // 활동 기록 요청을 실패시킨다
 	created    map[string]any
+	// 애널리스트 의견
+	analystStarts []map[string]any // 받은 시작 요청
+	jobStatus     []string         // 작업 조회마다 앞에서부터 하나씩 돌려준다(마지막 값은 계속)
+	analystResult map[string]any   // 실행 21 의 result
+	analystFail   string           // 시작 요청을 이 코드로 거절
+	analystCanvas int              // 실행 21 이 만들어진 페이지(0 이면 7)
+	jobFail       string           // 작업 조회를 이 코드로 거절
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +58,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer tok" {
 		f.t.Errorf("인증 헤더가 없습니다: %s", r.URL.Path)
 	}
-	if !strings.HasPrefix(r.URL.Path, "/api/v1/canvases") {
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/canvases") && !strings.HasPrefix(r.URL.Path, "/api/v1/documents/") &&
+		!strings.HasPrefix(r.URL.Path, "/api/v1/analyst-views") && !strings.HasPrefix(r.URL.Path, "/api/v1/jobs/") {
 		f.t.Errorf("공개 페이지 API 밖의 경로를 불렀습니다: %s", r.URL.Path)
 	}
 	write := func(status int, data any, code string) {
@@ -82,6 +94,15 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &body)
 		f.posts = append(f.posts, body)
+		if f.applyLinks {
+			evs, _ := body["events"].([]any)
+			for _, x := range evs {
+				ev, _ := x.(map[string]any)
+				if ev["type"] == "add_link" && ev["target"] != f.goneCard {
+					f.links = append(f.links, map[string]any{"id": ev["linkId"], "source": ev["source"], "target": ev["target"]})
+				}
+			}
+		}
 		if f.drop {
 			f.drop = false
 			if hj, ok := w.(http.Hijacker); ok {
@@ -107,12 +128,47 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.lastSeq++
 		write(200, map[string]any{"lastSeq": f.lastSeq, "firstChangedLayer": "L2_workspace", "textVersions": map[string]any{}}, "")
+	case r.Method == "POST" && r.URL.Path == "/api/v1/analyst-views":
+		var body map[string]any
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		f.analystStarts = append(f.analystStarts, body)
+		if f.analystFail != "" {
+			write(400, nil, f.analystFail)
+			return
+		}
+		write(202, map[string]any{"jobId": 31, "analystViewId": 21}, "")
+	case r.Method == "GET" && r.URL.Path == "/api/v1/jobs/31" && f.jobFail != "":
+		write(500, nil, f.jobFail)
+	case r.Method == "GET" && r.URL.Path == "/api/v1/jobs/31":
+		st := "RUNNING"
+		if len(f.jobStatus) > 0 {
+			st = f.jobStatus[0]
+			if len(f.jobStatus) > 1 {
+				f.jobStatus = f.jobStatus[1:]
+			}
+		}
+		msg := any(nil)
+		if st == "FAILED" {
+			msg = "모델 서버가 응답하지 않습니다"
+		}
+		write(200, map[string]any{"id": 31, "jobType": "ANALYST_VIEW", "status": st, "errorMessage": msg}, "")
+	case r.Method == "GET" && r.URL.Path == "/api/v1/analyst-views/21":
+		cv := 7
+		if f.analystCanvas != 0 {
+			cv = f.analystCanvas
+		}
+		write(200, map[string]any{"id": 21, "canvasId": cv, "jobId": 31, "status": "SUCCEEDED", "asOfDate": "2026-03-31", "company": "SKT",
+			"createdSource": "stela", "result": f.analystResult}, "")
+	case r.Method == "GET" && r.URL.Path == "/api/v1/documents/news:89e27b93c07f603a": // 적재된 기사
+		write(200, map[string]any{"id": "news:89e27b93c07f603a", "kind": "news", "title": "기사"}, "")
 	default:
 		write(404, nil, "C002")
 	}
 }
 
 type env struct {
+	local   Local
 	f       *fake
 	tools   map[string]tool.Tool
 	current string
@@ -124,11 +180,13 @@ func setup(t *testing.T) *env {
 	dir := t.TempDir()
 	old := cacheDir
 	cacheDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { cacheDir = old })
+	oldPicked := picked.Dir
+	picked.Dir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { cacheDir = old; picked.Dir = oldPicked })
 	f := &fake{t: t}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	e := &env{f: f, url: srv.URL}
+	e := &env{f: f, url: srv.URL, local: Local{Dir: filepath.Join(dir, "pages"), InternalDir: dir}}
 	e.reload()
 	return e
 }
@@ -137,7 +195,7 @@ func setup(t *testing.T) *env {
 func (e *env) reload() {
 	c := api.New(e.url, func() (string, error) { return "tok", nil })
 	e.tools = map[string]tool.Tool{}
-	for _, x := range Tools(c, func() string { return e.current }, func(id string) error { e.current = id; return nil }) {
+	for _, x := range Tools(c, e.local, func() string { return e.current }, func(id string) error { e.current = id; return nil }) {
 		e.tools[x.Name] = x
 	}
 }
@@ -185,8 +243,8 @@ func isV4(s string) bool {
 func TestToolShapes(t *testing.T) {
 	e := setup(t)
 	want := []string{"list_canvases", "create_canvas", "open_canvas", "add_table_card", "add_document_card", "add_dashboard_card",
-		"add_memo", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo",
-		"send_canvas_events", "canvas_changes", "find_people", "list_canvas_members", "share_canvas"}
+		"add_memo", "add_question_memo", "add_summary_memo", "add_internal_file_card", "add_calc_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo", "mark_card",
+		"send_canvas_events", "canvas_changes", "get_analyst_view", "start_analyst_view", "find_people", "list_canvas_members", "share_canvas"}
 	if len(e.tools) != len(want) {
 		t.Fatalf("도구 수 %d, 기대 %d", len(e.tools), len(want))
 	}
@@ -196,7 +254,7 @@ func TestToolShapes(t *testing.T) {
 			t.Errorf("도구 %s 의 모양이 올바르지 않습니다", n)
 		}
 	}
-	if !strings.Contains(e.tools["add_memo"].Description, "사내 자료의 내용은 메모에 적지 않습니다") {
+	if !strings.Contains(e.tools["add_memo"].Description, "사내 자료의 내용을 적지 않습니다") {
 		t.Error("add_memo 설명에 사내 자료 주의가 없습니다")
 	}
 }
@@ -275,6 +333,27 @@ func TestAddCardsPlacement(t *testing.T) {
 	e.run(t, "add_document_card", `{"doc_id":12}`)
 	if ev := e.lastEvents(t)[0]; ev["type"] != "add_doc" || ev["docId"] != "12" {
 		t.Errorf("문서 카드 이벤트 %v", ev)
+	}
+	// 적재되지 않은 기사(가짜 서버에서 404 C002)는 카드로 올리지 않는다.
+	n := len(e.f.posts)
+	if _, err := e.call("add_document_card", `{"doc_id":"news:00112233aabbccdd"}`); err == nil || !strings.Contains(err.Error(), "pick_live_news") {
+		t.Errorf("적재 전 기사 = %v", err)
+	}
+	// 고른 기사인데 이 서버에서는 아직 열리지 않으면(main 판) 다음 적재 뒤에 열린다고 알린다
+	picked.Remember("news:00112233aabbccdd")
+	if _, err := e.call("add_document_card", `{"doc_id":"news:00112233AABBCCDD"}`); err == nil || !strings.Contains(err.Error(), "다음 적재 뒤에") {
+		t.Errorf("고른 기사 = %v", err)
+	}
+	if _, err := e.call("add_document_card", `{"doc_id":"news:12"}`); err == nil || !strings.Contains(err.Error(), "16자리") {
+		t.Errorf("모양이 틀린 기사 번호 = %v", err)
+	}
+	if len(e.f.posts) != n {
+		t.Error("적재 전 기사 카드를 보냈습니다")
+	}
+	// 적재된 기사는 대문자로 넣어도 소문자 번호로 올린다.
+	e.run(t, "add_document_card", `{"doc_id":"NEWS:89E27B93C07F603A"}`)
+	if ev := e.lastEvents(t)[0]; ev["docId"] != "news:89e27b93c07f603a" {
+		t.Errorf("기사 카드 번호 = %v", ev["docId"])
 	}
 	e.run(t, "add_dashboard_card", `{"panel":"kpis"}`)
 	if ev := e.lastEvents(t)[0]; ev["type"] != "add_dash" || ev["panel"] != "kpis" {
@@ -610,5 +689,123 @@ func TestCanvasChangesIgnoresFieldsTheServerAdds(t *testing.T) {
 	out := e.run(t, "canvas_changes", `{}`)
 	if out["changed"] != true || !strings.Contains(fmt.Sprint(out["changes"]), "카드 내용 변경") {
 		t.Errorf("행이 바뀐 것을 알리지 않았습니다: %v", out)
+	}
+}
+
+// 웹 stella 의 AI 정리 카드(kind summary)는 알아보게 표시하고, 그 카드에 닿은 선의 메모와 정리 이벤트는 보내기 전에 막는다(#630).
+func TestWebSummaryCards(t *testing.T) {
+	e := setup(t)
+	e.current = "7"
+	e.f.cards = []map[string]any{{"id": cardA, "kind": "summary", "x": 0, "y": 0, "text": "정리 제목\n본문"}, {"id": cardB, "kind": "table", "x": 500, "y": 0}}
+	e.f.links = []map[string]any{{"id": linkL, "source": cardA, "target": cardB, "memo": nil, "memoVersion": 0}}
+	out := e.run(t, "open_canvas", `{}`)
+	if c := out["cards"].([]any)[0].(map[string]any); c["note"] == nil || c["kind"] != "summary" {
+		t.Errorf("정리 카드 = %v", c)
+	}
+	n := len(e.f.posts)
+	if _, err := e.call("link_cards", `{"source_card_id":"`+cardB+`","target_card_id":"`+cardA+`","memo":"근거"}`); err == nil || !strings.Contains(err.Error(), "AI 정리") {
+		t.Errorf("정리 카드 선 메모: %v", err)
+	}
+	if _, err := e.call("update_memo", `{"target_id":"`+linkL+`","text":"근거"}`); err == nil {
+		t.Error("정리 카드에 닿은 선의 메모를 막지 않았습니다")
+	}
+	for _, typ := range []string{"add_summary", "update_summary"} {
+		if _, err := e.call("send_canvas_events", `{"events":[{"type":"`+typ+`","cardId":"`+cardA+`"}]}`); err == nil {
+			t.Errorf("%s 를 막지 않았습니다", typ)
+		}
+	}
+	if len(e.f.posts) != n {
+		t.Errorf("막아야 할 요청을 보냈습니다: %d건", len(e.f.posts)-n)
+	}
+	// 메모 없이 잇기와 선 메모 지우기는 된다. 웹 AI 카드의 근거 선을 바꾸면 "근거 바뀜" 안내가 붙는다.
+	// 이미 근거 선으로 이어진 두 카드를 다시 이어도 웹의 근거는 그대로라 안내하지 않는다.
+	if out := e.run(t, "link_cards", `{"source_card_id":"`+cardB+`","target_card_id":"`+cardA+`"}`); out["note"] != nil {
+		t.Errorf("겹친 잇기에 안내가 붙었습니다: %v", out)
+	}
+	e.run(t, "update_memo", `{"target_id":"`+linkL+`","text":""}`)
+	if out := e.run(t, "unlink_cards", `{"link_id":"`+linkL+`"}`); !strings.Contains(fmt.Sprint(out["note"]), "근거 바뀜") {
+		t.Errorf("끊기 안내가 없습니다: %v", out)
+	}
+	// 근거 카드의 카드 메모를 고치면 웹은 근거 바뀜을 보인다.
+	if out := e.run(t, "update_memo", `{"target_id":"`+cardB+`","text":"주의"}`); !strings.Contains(fmt.Sprint(out["note"]), "근거 바뀜") {
+		t.Errorf("카드 메모 안내가 없습니다: %v", out)
+	}
+	// 선이 없을 때 새로 이으면 근거가 바뀐다. 웹 AI 카드 자신을 지울 때는 안내하지 않는다.
+	e.f.links = nil
+	if out := e.run(t, "link_cards", `{"source_card_id":"`+cardB+`","target_card_id":"`+cardA+`"}`); !strings.Contains(fmt.Sprint(out["note"]), "근거 바뀜") {
+		t.Errorf("잇기 안내가 없습니다: %v", out)
+	}
+	if out := e.run(t, "remove_card", `{"card_id":"`+cardA+`"}`); out["note"] != nil {
+		t.Errorf("웹 AI 카드를 지울 때 안내가 붙었습니다: %v", out)
+	}
+}
+
+// 애널리스트 Agent 카드(kind analyst_view, #657)도 웹 AI 카드로 다룬다.
+func TestWebAnalystCards(t *testing.T) {
+	e := setup(t)
+	e.current = "7"
+	e.f.cards = []map[string]any{{"id": cardA, "kind": "analyst_view", "analystViewRunId": 3, "x": 0, "y": 0, "text": "SKT 보유 의견"}, {"id": cardB, "kind": "table", "x": 500, "y": 0}}
+	e.f.links = []map[string]any{{"id": linkL, "source": cardB, "target": cardA, "memo": nil, "memoVersion": 0}}
+	out := e.run(t, "open_canvas", `{}`)
+	if c := out["cards"].([]any)[0].(map[string]any); !strings.Contains(fmt.Sprint(c["note"]), "애널리스트") {
+		t.Errorf("의견 카드 = %v", c)
+	}
+	n := len(e.f.posts)
+	if _, err := e.call("link_cards", `{"source_card_id":"`+cardB+`","target_card_id":"`+cardA+`","memo":"근거"}`); err == nil {
+		t.Error("의견 카드에 닿은 선의 메모를 막지 않았습니다")
+	}
+	if _, err := e.call("update_memo", `{"target_id":"`+linkL+`","text":"근거"}`); err == nil {
+		t.Error("의견 카드에 닿은 선의 메모를 막지 않았습니다")
+	}
+	for _, typ := range []string{"add_analyst_view", "update_analyst_view"} {
+		if _, err := e.call("send_canvas_events", `{"events":[{"type":"`+typ+`","cardId":"`+cardA+`"}]}`); err == nil {
+			t.Errorf("%s 를 막지 않았습니다", typ)
+		}
+	}
+	if len(e.f.posts) != n {
+		t.Errorf("막아야 할 요청을 보냈습니다: %d건", len(e.f.posts)-n)
+	}
+	// 근거 카드를 지우면 안내가 붙는다. 이어지지 않은 카드는 안내가 없다.
+	if out := e.run(t, "remove_card", `{"card_id":"`+cardB+`"}`); !strings.Contains(fmt.Sprint(out["note"]), "근거 바뀜") {
+		t.Errorf("지우기 안내가 없습니다: %v", out)
+	}
+	// 웹에서 의견 카드를 다시 만들면 사용자의 메모 수정이 아니라 웹 AI 카드를 다시 만든 것으로 알린다.
+	e.run(t, "canvas_changes", `{}`)
+	e.f.cards[0]["text"] = "SKT 매수 의견"
+	ch := strings.Join(toStrings(e.run(t, "canvas_changes", `{}`)["changes"]), "\n")
+	if !strings.Contains(ch, "웹 AI 카드 다시 만듦") || strings.Contains(ch, "메모 수정") {
+		t.Errorf("다시 만듦 알림 = %s", ch)
+	}
+}
+
+// evidenceNote 는 웹 화면의 근거 범위 규칙(summaryCard.ts)을 따른다.
+func TestEvidenceNoteFollowsWebRules(t *testing.T) {
+	memo := "메모"
+	d := &detail{
+		Cards: []map[string]any{
+			{"id": "S", "kind": "summary"}, {"id": "V", "kind": "analyst_view"},
+			{"id": "C", "kind": "compare", "sources": []any{"T"}}, {"id": "T", "kind": "table"}, {"id": "M", "kind": "memo"}, {"id": "X", "kind": "doc"},
+		},
+		Links: []link{{ID: "l1", Source: "C", Target: "S"}, {ID: "l2", Source: "X", Target: "S", Memo: &memo}, {ID: "l3", Source: "S", Target: "V"}},
+	}
+	for _, c := range []struct {
+		op, a, b string
+		want     bool
+	}{
+		{"remove", "T", "", true},   // 근거인 비교 카드의 원본 표
+		{"remove", "X", "", false},  // 메모 있는 선은 근거가 아니다
+		{"remove", "S", "", false},  // 웹 AI 카드 자신
+		{"link", "S", "V", false},   // AI 카드끼리는 근거가 아니다
+		{"link", "M", "T", false},   // 범위 밖 카드와의 선
+		{"link", "C", "T", true},    // 근거 범위 안의 두 카드를 잇는 선
+		{"link", "M", "V", true},    // 새 근거
+		{"unlink", "l1", "", true},  // 근거 선
+		{"unlink", "l3", "", false}, // AI 카드끼리의 선
+		{"memo", "T", "", true},     // 근거 범위 카드의 카드 메모
+		{"memo", "X", "", false},
+	} {
+		if got := evidenceNote(d, c.op, c.a, c.b) != ""; got != c.want {
+			t.Errorf("%s %s %s = %v, 기대 %v", c.op, c.a, c.b, got, c.want)
+		}
 	}
 }

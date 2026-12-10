@@ -10,13 +10,14 @@ import (
 	"sync"
 
 	"stella/internal/api"
+	"stella/internal/picked"
 )
 
 // Ref 는 답에 붙은 근거 하나다. Table 이 있으면 공시 표의 칸(Row 는 행 번호 r, Col 은 값 열의 순서), 없으면 문서의 대목이다.
 type Ref struct {
 	Table    string
 	Row, Col int
-	Doc      int64
+	Doc      string // 문서 번호. 뉴스는 "news:기사번호"
 	Unit     string
 }
 
@@ -46,16 +47,20 @@ func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
 		err error
 	}
 	type doc struct {
-		Company string `json:"company"`
-		Title   string `json:"title"`
-		err     error
+		Company   string   `json:"company"`
+		Title     string   `json:"title"`
+		Kind      string   `json:"kind"`
+		Publisher string   `json:"publisher"`
+		Date      flexDate `json:"date"`
+		Pending   bool     `json:"pending"` // 고른 뒤 아직 적재되지 않은 기사(#768)
+		err       error
 	}
 	type unit struct {
 		Title string `json:"title"`
 		Page  *int   `json:"page"`
 		err   error
 	}
-	tables, docs, units := map[string]*table{}, map[int64]*doc{}, map[string]*unit{}
+	tables, docs, units := map[string]*table{}, map[string]*doc{}, map[string]*unit{}
 	for _, r := range refs {
 		if r.Table != "" {
 			tables[r.Table] = &table{}
@@ -63,7 +68,7 @@ func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
 		}
 		docs[r.Doc] = &doc{}
 		if r.Unit != "" {
-			units[fmt.Sprintf("%d/%s", r.Doc, r.Unit)] = &unit{}
+			units[r.Doc+"/"+r.Unit] = &unit{}
 		}
 	}
 	var wg sync.WaitGroup
@@ -81,7 +86,7 @@ func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
 		run(func() { t.err = s.get(ctx, "/api/v1/filings/tables/"+url.PathEscape(id), nil, t) })
 	}
 	for id, d := range docs {
-		run(func() { d.err = s.get(ctx, "/api/v1/documents/"+strconv.FormatInt(id, 10), nil, d) })
+		run(func() { d.err = s.get(ctx, "/api/v1/documents/"+docRef{s: id}.path(), nil, d) })
 	}
 	for key, u := range units {
 		id, name, _ := strings.Cut(key, "/")
@@ -94,18 +99,36 @@ func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
 		if r.Table == "" {
 			d := docs[r.Doc]
 			if d.err != nil {
-				out[i] = Proof{Text: fmt.Sprintf("문서 %d번을 telescope에서 확인하지 못했습니다", r.Doc)}
+				text := fmt.Sprintf("문서 %s번을 telescope에서 확인하지 못했습니다", r.Doc)
+				if (docRef{s: r.Doc}).news() && strings.Contains(d.err.Error(), "(C002)") {
+					text = fmt.Sprintf("기사 %s는 아직 telescope에 적재되지 않아 확인하지 못했습니다", r.Doc)
+					if picked.Has(r.Doc) {
+						text = fmt.Sprintf("기사 %s는 골랐지만 이 telescope 서버에서는 다음 적재 뒤에 열려 아직 확인하지 못했습니다", r.Doc)
+					}
+				}
+				out[i] = Proof{Text: text}
+				continue
+			}
+			if (docRef{s: r.Doc}).news() || d.Kind == "news" {
+				name := strings.TrimSpace("뉴스 · " + d.Publisher + " " + d.Title)
+				if d.Date != "" {
+					name += " (" + string(d.Date) + ")"
+				}
+				if d.Pending {
+					name += " · 적재 전"
+				}
+				out[i] = Proof{Text: name, OK: true}
 				continue
 			}
 			name := strings.TrimSpace(d.Company + " " + d.Title)
 			if name == "" {
-				name = fmt.Sprintf("문서 %d", r.Doc)
+				name = "문서 " + r.Doc
 			}
 			if r.Unit == "" {
 				out[i] = Proof{Text: name, OK: true}
 				continue
 			}
-			u := units[fmt.Sprintf("%d/%s", r.Doc, r.Unit)]
+			u := units[r.Doc+"/"+r.Unit]
 			switch {
 			case u.err != nil:
 				out[i] = Proof{Text: fmt.Sprintf("%s · %s 대목을 확인하지 못했습니다", name, r.Unit)}

@@ -6,14 +6,14 @@ import (
 	"strings"
 )
 
-// 색. 터미널이 아니면 모두 빈 글이다.
+// 색. 터미널이 아니면 모두 빈 글이다. warn 은 오류와 주의(주황)이고, 로고 별의 노랑은 장식에만 쓴다.
 type style struct{ bold, dim, accent, ok, warn, mark, reset string }
 
 func newStyle(color bool) style {
 	if !color {
 		return style{}
 	}
-	return style{bold: "\033[1m", dim: "\033[2m", accent: "\033[38;5;111m", ok: "\033[38;5;151m", warn: "\033[38;5;222m", mark: "\033[48;5;229m\033[38;5;16m", reset: "\033[0m"}
+	return style{bold: "\033[1m", dim: "\033[2m", accent: "\033[38;5;111m", ok: "\033[38;5;151m", warn: "\033[38;5;209m", mark: "\033[48;5;229m\033[38;5;16m", reset: "\033[0m"}
 }
 
 // width 는 화면에서 차지하는 칸 수다. 한글과 한자, 전각 문자는 두 칸.
@@ -37,6 +37,8 @@ var (
 	codeRe = regexp.MustCompile("`([^`\n]+)`")
 	sepRe  = regexp.MustCompile(`^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$`)
 	numRe  = regexp.MustCompile(`^[\s*]*[-−+△(]?[0-9][0-9,.\s]*`)
+	olRe   = regexp.MustCompile(`^(\s*)([0-9]{1,3})\.\s+(.*)$`)
+	quoRe  = regexp.MustCompile(`^(\s*)>\s?(.*)$`)
 )
 
 func plain(s string) string {
@@ -67,7 +69,9 @@ func cells(line string) []string {
 	return parts
 }
 
-func (st style) table(rows [][]string) []string {
+// table 은 표를 그린다. limit 이 0 보다 크면 표의 전체 너비를 그 안에 맞춘다.
+// 줄일 때는 첫 열(계정 이름)부터 줄이고, 숫자 열은 자르지 않는다.
+func (st style) table(rows [][]string, limit int) []string {
 	n := 0
 	for _, r := range rows {
 		if len(r) > n {
@@ -82,6 +86,7 @@ func (st style) table(rows [][]string) []string {
 			}
 		}
 	}
+	shrink(w, numericCols(rows, n), limit)
 	line := func(l, m, r string) string {
 		var b strings.Builder
 		b.WriteString(st.dim + l)
@@ -104,7 +109,10 @@ func (st style) table(rows [][]string) []string {
 			if i < len(r) {
 				c = r[i]
 			}
-			pad := strings.Repeat(" ", w[i]-width(plain(c)))
+			if width(plain(c)) > w[i] {
+				c = fitWidth(plain(c), w[i])
+			}
+			pad := strings.Repeat(" ", max(0, w[i]-width(plain(c))))
 			text := st.inline(c)
 			if ri == 0 {
 				text = st.bold + plain(c) + st.reset
@@ -124,8 +132,54 @@ func (st style) table(rows [][]string) []string {
 	return append(out, line("└", "┴", "┘"))
 }
 
+// numericCols 는 본문 칸이 모두 숫자인 열이다. 첫 열은 계정 이름이라 넣지 않는다.
+func numericCols(rows [][]string, n int) []bool {
+	num := make([]bool, n)
+	for i := 1; i < n; i++ {
+		seen := false
+		num[i] = true
+		for _, r := range rows[1:] {
+			if i >= len(r) || strings.TrimSpace(plain(r[i])) == "" {
+				continue
+			}
+			seen = true
+			if !numRe.MatchString(plain(r[i])) {
+				num[i] = false
+				break
+			}
+		}
+		num[i] = num[i] && seen
+	}
+	return num
+}
+
+// shrink 는 표의 전체 너비가 limit 를 넘으면 열 너비를 줄인다. 숫자 열은 그대로 두고, 열마다 4칸까지만 줄인다.
+func shrink(w []int, num []bool, limit int) {
+	if limit <= 0 {
+		return
+	}
+	total := 1
+	for _, x := range w {
+		total += x + 3 // 칸의 앞뒤 한 칸씩과 세로선
+	}
+	for i := range w {
+		if total <= limit {
+			return
+		}
+		if num[i] || w[i] <= 4 {
+			continue
+		}
+		cut := min(total-limit, w[i]-4)
+		w[i] -= cut
+		total -= cut
+	}
+}
+
 // Render 는 에이전트의 답(가벼운 마크다운)을 터미널에 맞게 그린다.
-func Render(md string, color bool) string {
+func Render(md string, color bool) string { return RenderWidth(md, color, 0) }
+
+// RenderWidth 는 Render 와 같되, 표의 너비를 limit 칸 안에 맞춘다. limit 이 0 이면 줄이지 않는다.
+func RenderWidth(md string, color bool, limit int) string {
 	st := newStyle(color)
 	lines := strings.Split(strings.TrimRight(md, "\n"), "\n")
 	var out []string
@@ -139,7 +193,7 @@ func Render(md string, color bool) string {
 				rows = append(rows, cells(lines[i]))
 			}
 			i--
-			out = append(out, st.table(rows)...)
+			out = append(out, st.table(rows, limit)...)
 			continue
 		}
 		switch {
@@ -150,6 +204,12 @@ func Render(md string, color bool) string {
 		case strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* "):
 			indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
 			out = append(out, indent+st.dim+"•"+st.reset+" "+st.inline(t[2:]))
+		case olRe.MatchString(l):
+			m := olRe.FindStringSubmatch(l)
+			out = append(out, m[1]+st.dim+m[2]+"."+st.reset+" "+st.inline(m[3]))
+		case quoRe.MatchString(l):
+			m := quoRe.FindStringSubmatch(l)
+			out = append(out, m[1]+st.dim+"│ "+st.reset+st.inline(m[2]))
 		default:
 			out = append(out, st.inline(l))
 		}

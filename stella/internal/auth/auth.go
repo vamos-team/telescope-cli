@@ -290,13 +290,17 @@ func renew(cfg *config.Config, rejected string) (string, error) {
 	defer cancel()
 	err = noRedirect(cfg.Server, 30*time.Second).Do(ctx, http.MethodPost, "/api/v1/auth/refresh", nil, map[string]string{"refreshToken": rt}, &res)
 	if err != nil {
-		if api.IsCode(err, "A011") {
-			// 유지 기한이 지났거나 서버에서 지워졌다. 쓸 수 없는 값은 남기지 않고, 유지된다고 보이지도 않게 한다.
+		if api.IsCode(err, "A011") || api.IsCode(err, "A007") || api.IsCode(err, "A008") || api.IsCode(err, "A009") {
+			// 유지 기한이 지났거나 서버에서 지워졌다. 계정을 쓸 수 없게 된 때(A007~A009)도 서버가 유지 값을 지운다.
+			// 쓸 수 없는 값은 남기지 않고, 유지된다고 보이지도 않게 한다.
 			if v, gerr := keychain.Get(keepName); gerr == nil && v == rt {
 				_ = keychain.Delete(keepName)
 			}
 			saveTimes(cfg, cfg.ExpiresAt, 0)
-			return "", ErrExpired
+			if api.IsCode(err, "A011") {
+				return "", ErrExpired
+			}
+			return "", err // 계정 상태는 Explain 이 그대로 알린다
 		}
 		return "", err
 	}

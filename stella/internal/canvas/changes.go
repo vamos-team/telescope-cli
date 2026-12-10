@@ -3,6 +3,7 @@ package canvas
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,26 @@ var cacheDir = os.UserCacheDir
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
+// snapPath 는 마지막으로 읽은 상태를 둘 파일이다. 내 컴퓨터 페이지는 메모에 사내 자료가 들어갈 수 있어
+// 캐시 폴더가 아니라 페이지 파일 옆에 둔다.
+func (s *svc) snapPath(id string) (string, error) {
+	if IsLocal(id) {
+		if s.local.Dir == "" {
+			return "", errors.New(errNoLocal)
+		}
+		return filepath.Join(s.local.Dir, id+".seen.json"), nil
+	}
+	return cachePath(id)
+}
+
+// origin 은 상태를 읽어 온 곳이다. 다른 서버의 같은 번호와 섞이지 않게 한다.
+func (s *svc) origin(id string) string {
+	if IsLocal(id) {
+		return "local"
+	}
+	return s.c.BaseURL
+}
+
 func cachePath(id string) (string, error) {
 	dir, err := cacheDir()
 	if err != nil {
@@ -57,7 +78,7 @@ func cachePath(id string) (string, error) {
 // contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
 // 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
 // 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
-var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources"}
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks", "spec", "stamp"}
 
 // propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
 func propsOf(c map[string]any) string {
@@ -96,6 +117,15 @@ func snapshotOf(id string, d *detail) *snapshot {
 		if label == "" {
 			label = str(c, "panel")
 		}
+		if label == "" {
+			label = str(c, "path")
+		}
+		if label == "" && str(c, "kind") == "calc" {
+			label = str(c, "title")
+		}
+		if label == "" && IsStamp(str(c, "kind")) {
+			label = "\"" + StampName(str(c, "stamp")) + "\""
+		}
 		s.Cards[strings.ToLower(str(c, "id"))] = snapCard{Kind: str(c, "kind"), X: num(c, "x"), Y: num(c, "y"), Label: label,
 			Text: str(c, "text"), Memo: str(c, "memo"), Props: props, By: personOf(c["createdBy"])}
 	}
@@ -111,11 +141,11 @@ func snapshotOf(id string, d *detail) *snapshot {
 
 // remember 는 읽은 상태를 메모리와 파일에 둔다. 파일 쓰기 실패는 넘어간다(메모리에는 남는다).
 func (s *svc) remember(snap *snapshot) {
-	snap.Server = s.c.BaseURL
+	snap.Server = s.origin(snap.CanvasID)
 	s.mu.Lock()
 	s.seen[snap.CanvasID] = snap
 	s.mu.Unlock()
-	p, err := cachePath(snap.CanvasID)
+	p, err := s.snapPath(snap.CanvasID)
 	if err != nil {
 		return
 	}
@@ -137,7 +167,7 @@ func (s *svc) recall(id string) *snapshot {
 	if snap != nil {
 		return snap
 	}
-	p, err := cachePath(id)
+	p, err := s.snapPath(id)
 	if err != nil {
 		return nil
 	}
@@ -146,7 +176,7 @@ func (s *svc) recall(id string) *snapshot {
 		return nil
 	}
 	snap = &snapshot{}
-	if json.Unmarshal(b, snap) != nil || snap.CanvasID != id || snap.Server != s.c.BaseURL {
+	if json.Unmarshal(b, snap) != nil || snap.CanvasID != id || snap.Server != s.origin(id) {
 		return nil
 	}
 	if snap.Cards == nil {
@@ -189,6 +219,12 @@ func (s *svc) applyOwn(id string, events []event) {
 			snap.Cards[cid] = snapCard{Kind: "dash", X: x, Y: y, Label: str(e, "panel"), Props: ownProps}
 		case "add_memo":
 			snap.Cards[cid] = snapCard{Kind: "memo", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
+		case "add_analyst_view":
+			snap.Cards[cid] = snapCard{Kind: "analyst_view", X: x, Y: y, Text: str(e, "text"), Props: ownProps}
+		case "add_file":
+			snap.Cards[cid] = snapCard{Kind: "file", X: x, Y: y, Label: str(e, "path"), Props: ownProps}
+		case "add_calc":
+			snap.Cards[cid] = snapCard{Kind: "calc", X: x, Y: y, Label: str(e, "title"), Props: ownProps}
 		case "create_compare":
 			kind := "compare"
 			if str(e, "view") == "chart" {
@@ -213,7 +249,7 @@ func (s *svc) applyOwn(id string, events []event) {
 				}
 				snap.Cards[cid] = c
 			}
-		case "add_rows", "remove_row", "select_period", "sort_card", "edit_cell", "revert_card":
+		case "add_rows", "remove_row", "select_period", "sort_card", "edit_cell", "revert_card", "set_marks":
 			if c, ok := snap.Cards[cid]; ok {
 				c.Props = ownProps
 				snap.Cards[cid] = c
@@ -260,7 +296,8 @@ func (s *svc) applyOwn(id string, events []event) {
 const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
-	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드"}
+	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드", "calc": "계산 카드",
+	"summary": "웹 AI 정리 카드", "analyst_view": "애널리스트 의견 카드(모델 기반 참고 의견)", "stamp": "도장"}
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]
@@ -391,25 +428,38 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 
 	lines := []string{}
 	add := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
+	var moves, moved []string // 자리가 바뀐 카드. 많으면 좌표 없이 어떤 카드인지만 한 줄로 줄인다(정리 단추로 한꺼번에 옮긴 경우 등)
 
 	for _, cid := range sortedKeys(cur.Cards) {
 		c := cur.Cards[cid]
 		o, had := old.Cards[cid]
 		if !had {
 			line := "카드 추가: " + describe(cid, c) + " " + pos(c.X, c.Y) + by(c.By)
+			if IsStamp(c.Kind) {
+				// 도장은 활동 로그에 남지 않아(#779) 찍은 사람은 카드의 createdBy 로만 안다
+				line = "도장 찍음: " + describe(cid, c) + " " + pos(c.X, c.Y) + by(c.By) + "\n  사용자의 반응 표시입니다. 근거가 아니니 가까운 카드를 다시 살펴볼 신호로만 읽습니다."
+			}
 			if c.Kind == "memo" && c.Text != "" {
 				line += "\n  글: " + cut(c.Text, maxText)
 			}
 			if c.Memo != "" {
 				line += "\n  카드 메모: " + cut(c.Memo, maxText)
 			}
+			var p map[string]any
+			if json.Unmarshal([]byte(c.Props), &p) == nil && p["marks"] != nil {
+				line += "\n  강조: " + marksLine(p["marks"])
+			}
 			lines = append(lines, line)
 			continue
 		}
 		if o.X != c.X || o.Y != c.Y {
-			add("카드 이동: %s %s → %s", describe(cid, c), pos(o.X, o.Y), pos(c.X, c.Y))
+			moves = append(moves, fmt.Sprintf("카드 이동: %s %s → %s", describe(cid, c), pos(o.X, o.Y), pos(c.X, c.Y)))
+			moved = append(moved, describe(cid, c))
 		}
-		if o.Text != c.Text {
+		if o.Text != c.Text && IsWebAI(c.Kind) {
+			// 웹 화면에서 AI 카드를 다시 만든 것이다. 사용자가 쓴 글이 아니다.
+			add("웹 AI 카드 다시 만듦: %s%s\n  새 제목: %s (근거로 쓰지 않습니다)", describe(cid, c), by(who(cid, "")), cut(c.Text, maxText))
+		} else if o.Text != c.Text {
 			add("메모 수정: %s%s\n  새 글: %s", describe(cid, c), by(who(cid, "메모를 고침")), cut(c.Text, maxText))
 		}
 		if o.Memo != c.Memo {
@@ -427,8 +477,21 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 			if c.Kind == "compare" || c.Kind == "chart" {
 				what = "원본 표 목록"
 			}
-			add("카드 내용 변경: %s (%s이 달라졌습니다)%s", describe(cid, c), what, by(who(cid, "")))
+			if old, now, ok := splitMarks(sameForm(o.Props), c.Props); ok && old != now {
+				add("강조 변경: %s%s\n  지금 강조: %s", describe(cid, c), by(who(cid, "")), now)
+			} else {
+				add("카드 내용 변경: %s (%s이 달라졌습니다)%s", describe(cid, c), what, by(who(cid, "")))
+			}
 		}
+	}
+	if len(moves) >= manyMoves {
+		list := moved
+		if len(list) > maxMovedList {
+			list = append(list[:maxMovedList:maxMovedList], fmt.Sprintf("외 %d장", len(moved)-maxMovedList))
+		}
+		add("카드 %d장의 자리가 바뀌었습니다(내용은 그대로입니다. 새 자리는 open_canvas 로 볼 수 있습니다): %s", len(moves), strings.Join(list, ", "))
+	} else {
+		lines = append(lines, moves...)
 	}
 	for _, cid := range sortedKeys(old.Cards) {
 		if _, ok := cur.Cards[cid]; !ok {
@@ -501,4 +564,53 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(ks)
 	return ks
+}
+
+// splitMarks 는 두 props 가 강조(marks)만 다른지 보고, 그렇다면 앞뒤 강조를 한 줄씩 돌려준다.
+func splitMarks(a, b string) (string, string, bool) {
+	var x, y map[string]any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return "", "", false
+	}
+	mx, my := x["marks"], y["marks"]
+	delete(x, "marks")
+	delete(y, "marks")
+	bx, _ := json.Marshal(x)
+	by, _ := json.Marshal(y)
+	if string(bx) != string(by) {
+		return "", "", false
+	}
+	return marksLine(mx), marksLine(my), true
+}
+
+// marksLine 은 강조 목록을 사람이 읽을 한 줄로 만든다.
+func marksLine(v any) string {
+	xs, _ := v.([]any)
+	if len(xs) == 0 {
+		return "없음"
+	}
+	style := map[string]string{"mark": "형광펜", "bold": "굵게"}
+	var parts []string
+	for i, x := range xs {
+		if i == 12 {
+			parts = append(parts, fmt.Sprintf("외 %d개", len(xs)-i))
+			break
+		}
+		m, _ := x.(map[string]any)
+		what := ""
+		switch {
+		case m["row"] != nil:
+			what = fmt.Sprintf("행 r=%v", m["row"])
+		case m["line"] != nil:
+			what = fmt.Sprintf("%v번째 줄", m["line"])
+		default:
+			what = fmt.Sprintf("%q", cut(str(m, "text"), 40))
+		}
+		who := "사용자"
+		if str(m, "by") == "stella" {
+			who = "에이전트"
+		}
+		parts = append(parts, fmt.Sprintf("%s(%s, %s)", what, style[str(m, "style")], who))
+	}
+	return strings.Join(parts, ", ")
 }

@@ -90,12 +90,13 @@ func Tools(c *api.Client) []tool.Tool {
 		},
 		{
 			Name: "list_documents",
-			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적)의 목록을 보거나 제목과 회사로 찾습니다. 본문 내용으로는 찾지 않습니다. " +
-				"kind 로 종류를, company 로 회사를, q 로 제목의 낱말을 좁힙니다. 아무것도 넣지 않으면 전체를 발행일 최신순으로 돌려줍니다. " +
-				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)입니다. " +
-				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 페이지에 문서 카드를 올릴 때도 이 documentId 를 씁니다.",
+			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적, 뉴스)의 목록을 보거나 제목과 회사로 찾습니다. 본문 내용으로는 찾지 않습니다. " +
+				"kind 로 종류를, company 로 회사를, q 로 제목의 낱말을 좁힙니다. 공시 원문, IR 자료, 잠정실적이 먼저 나오고 뉴스는 그 뒤에 붙으므로, 뉴스를 보려면 kind 에 news 를 넣습니다. " +
+				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)이고, 공시 원문은 자동 요약의 첫 문장(summaryPreview)이 붙을 수 있습니다. 자동 요약은 문서를 고르는 데만 씁니다. " +
+				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 페이지에 문서 카드를 올릴 때도 이 documentId 를 씁니다. " +
+				"뉴스(kind news)는 documentId 가 news: 로 시작하고, 요약과 원문 주소만 있어 본문을 읽지 못합니다. 뉴스는 검색어 낱말이 제목, 요약, 본문 가운데 어디엔가 모두 들어간 기사 가운데 최신 50건까지 나오고(어디서 맞았는지는 why), company 는 SKT, SKB, KT, LGU+ 표기만 맞습니다. 뉴스 검색어는 10낱말, 200자까지입니다. 뉴스는 흐름을 보는 데만 쓰고 숫자는 공시와 IR 자료로 확인합니다.",
 			Schema: tool.Object(map[string]any{
-				"kind":    tool.Prop("string", "문서 종류입니다. dart(공시 원문), ir(IR 자료), prelim(잠정실적) 가운데 고르며 쉼표로 여러 개를 넣을 수 있습니다. 비우면 전체입니다."),
+				"kind":    tool.Prop("string", "문서 종류입니다. dart(공시 원문), ir(IR 자료), prelim(잠정실적), news(뉴스) 가운데 고르며 쉼표로 여러 개를 넣을 수 있습니다. 비우면 전체입니다."),
 				"company": tool.Prop("string", "회사 이름입니다. 이 도구의 결과에 나오는 company 값과 똑같은 표기만 맞습니다. 표기를 모르면 비우고 q 에 회사 이름을 넣어 찾습니다."),
 				"q":       tool.Prop("string", "검색어입니다. 회사 이름이나 제목의 낱말을 넣습니다(예: \"1분기 실적\")."),
 				"offset":  tool.Prop("integer", "몇 번째 문서부터 돌려받을지입니다(0부터). 기본 0입니다."),
@@ -103,14 +104,16 @@ func Tools(c *api.Client) []tool.Tool {
 			}),
 			Run: s.listDocuments,
 		},
+		searchLiveNewsTool(s),
+		pickLiveNewsTool(s),
 		{
 			Name: "get_document",
 			Description: "문서 번호로 문서 하나의 정보를 읽습니다. " +
 				"documentId 는 list_documents 결과의 documentId 입니다. " +
-				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. " +
+				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. 공시 원문과 사용자가 telescope 에 올린 문서(uploaded)의 요약과 수치는 telescope 가 모델로 만든 자동 요약(summaryNote 가 붙고, 새 판에는 summaryVersion 도 붙음)이라 근거로 인용하지 않고 원문이나 공시 표로 확인합니다. 뉴스는 언론사(publisher), 발행일, 요약, 원문 주소만 있고, pick_live_news 로 고른 뒤 아직 적재되지 않은 기사에는 pending 이 붙습니다. " +
 				"본문은 list_document_units 와 get_document_unit 으로 읽습니다.",
 			Schema: tool.Object(map[string]any{
-				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"documentId": tool.Prop("string", docIDHelp),
 			}, "documentId"),
 			Run: s.getDocument,
 		},
@@ -121,7 +124,7 @@ func Tools(c *api.Client) []tool.Tool {
 				"결과는 단위마다 번호(unitId), 제목, 쪽 번호(page, 공시는 없음)입니다. 사용자가 올린 문서는 빈 목록입니다. " +
 				"읽고 싶은 단위를 골라 get_document_unit 에 documentId 와 unitId 를 넣어 본문을 읽습니다.",
 			Schema: tool.Object(map[string]any{
-				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"documentId": tool.Prop("string", docIDHelp),
 				"offset":     tool.Prop("integer", "몇 번째 단위부터 돌려받을지입니다(0부터). 기본 0입니다."),
 				"limit":      tool.Prop("integer", fmt.Sprintf("돌려받을 단위의 수입니다. 기본 %d, 최대 %d입니다.", defUnits, maxUnits)),
 			}, "documentId"),
@@ -134,7 +137,7 @@ func Tools(c *api.Client) []tool.Tool {
 				"결과는 제목, 쪽 번호, 본문(text), 본문에 나오는 표 번호(tableIds)입니다. 본문의 표 자리에는 표 번호와 제목만 있으므로, 표의 내용은 tableIds 의 번호 가운데 \"#\"이 있는 것은 get_document_table 로, 없는 것은 get_filing_table 로 읽습니다. " +
 				"본문이 길면 일부만 돌려주고 truncated 와 nextStartChar 로 알려 주므로, 이어서 읽으려면 startChar 에 nextStartChar 를 넣어 다시 부릅니다.",
 			Schema: tool.Object(map[string]any{
-				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"documentId": tool.Prop("string", docIDHelp),
 				"unitId":     tool.Prop("string", "단위 번호입니다. s12 나 p3 같은 모양입니다."),
 				"startChar":  tool.Prop("integer", "본문의 몇 번째 글자부터 돌려받을지입니다(0부터). 기본 0입니다."),
 				"maxChars":   tool.Prop("integer", fmt.Sprintf("돌려받을 본문의 글자 수입니다. 기본 %d, 최대 %d입니다.", defChars, maxChars)),
@@ -143,7 +146,7 @@ func Tools(c *api.Client) []tool.Tool {
 		},
 		{
 			Name: "search_documents",
-			Description: "telescope에 적재된 모든 문서(공시 원문, IR 자료, 잠정실적)에서 질문과 뜻이 가까운 대목을 찾습니다. 낱말이 달라도 뜻이 가까우면 찾으므로, 어떤 내용이 어느 문서 어디에 있는지 모를 때 가장 먼저 씁니다. " +
+			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적)에서 질문과 뜻이 가까운 대목을 찾습니다. 뉴스는 여기서 찾지 않으니 list_documents 에 kind news 와 낱말을 넣어 제목으로 찾습니다. 낱말이 달라도 뜻이 가까우면 찾으므로, 어떤 내용이 어느 문서 어디에 있는지 모를 때 가장 먼저 씁니다. " +
 				"q 에는 찾는 내용을 평소 말이나 핵심 낱말로 넣습니다. company 로 한 회사의 문서만 볼 수 있습니다. " +
 				"결과는 대목마다 문서 번호(documentId), 회사, 문서 종류, 분기(period), 단위 번호(unitId), 쪽이나 절, 그 대목의 글(text), 딸린 표 번호(tableIds)입니다. " +
 				"이어서 할 일: 대목의 앞뒤를 읽으려면 documentId 와 unitId 로 get_document_unit 을 부릅니다. tableIds 의 번호 가운데 \"#\"이 있는 것은 get_document_table 로, 없는 것은 get_filing_table 로 표를 읽습니다. " +
@@ -164,7 +167,7 @@ func Tools(c *api.Client) []tool.Tool {
 				"documentId 는 list_documents 결과의 documentId 입니다. 여러 문서를 한 번에 찾지는 못하므로 문서마다 부릅니다. " +
 				"결과는 낱말이 나온 단위마다 번호(unitId), 쪽 번호나 절 제목, 맞은 줄(lines), 그 단위의 표 번호(tableIds, 표가 많으면 수만 tableCount 로)입니다. 맞은 줄은 일부이므로 내용은 get_document_unit 으로 그 단위를 읽어 확인합니다.",
 			Schema: tool.Object(map[string]any{
-				"documentId": tool.Prop("integer", "문서 번호입니다."),
+				"documentId": tool.Prop("string", docIDHelp),
 				"q":          tool.Prop("string", "찾을 낱말입니다. 쉼표로 여러 개를 넣으면 하나라도 나오는 곳을 찾습니다."),
 			}, "documentId", "q"),
 			Run: s.findInDocument,
@@ -183,7 +186,7 @@ func Tools(c *api.Client) []tool.Tool {
 				"metrics 에는 지표 이름을 넣습니다. 자주 쓰는 것은 rev(매출), op(영업이익), ni(당기순이익), A(자산총계), L(부채총계), E(자본총계), cfo(영업활동 현금흐름), capex(유형자산 취득)이고, 전체 목록과 분기 값이 있는지는 list_metric_keys 로 확인합니다. " +
 				"companies 를 비우면 SKT, KT, LGU+ 세 회사만 돌려줍니다(SK브로드밴드는 이름을 넣어야 나옵니다). 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
 				"결과는 값 목록(지표 metric, 회사, 연결·별도 구분 basis(consolidated 는 연결, separate 는 별도), 기간, 값, 단위, tableId)과 값이 없는 칸의 사유(missing)입니다. " +
-				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다.",
+				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다. 계산으로 낸 값(예: 4분기 = 연간 - 3분기 누적)은 tableId 가 없고 derived.inputs 에 계산에 쓴 값과 그 근거 표 번호가 있습니다.",
 			Schema: tool.Object(map[string]any{
 				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 SKT, KT, LGU+ 입니다."),
 				"metrics":   tool.Prop("string", "지표 이름 목록입니다. 쉼표로 구분합니다(예: \"rev,op\"). 비우면 전체입니다."),
@@ -197,7 +200,12 @@ func Tools(c *api.Client) []tool.Tool {
 	}
 }
 
-type svc struct{ c *api.Client }
+type svc struct {
+	c *api.Client
+
+	mu   sync.Mutex
+	live map[string]livePick // 실시간 검색에서 본 기사(번호 → 고르기에 보낼 값). 고르기(pick_live_news)가 쓴다
+}
 
 func (s *svc) get(ctx context.Context, path string, q url.Values, out any) error {
 	return translate(s.c.Do(ctx, http.MethodGet, path, q, nil, out))
@@ -239,6 +247,9 @@ func translate(err error) error {
 		msg = "로그인이 필요하거나 만료되었습니다. stella login 을 실행해 주세요"
 	case "A004", "K001":
 		msg = "이 자료를 볼 권한이 없습니다"
+	case "A007", "A008", "A009":
+		// 계정 상태 문제는 다시 해도 풀리지 않는다(#590 뒤로 모든 보호 API가 이 코드를 낸다).
+		msg = "telescope 계정을 지금 쓸 수 없습니다: " + strings.TrimRight(e.Message, ".") + ". 다시 시도하지 말고 사용자에게 이 내용을 알려 주세요"
 	default:
 		switch {
 		case e.Message != "":
@@ -298,6 +309,74 @@ func (f flexInt) offset() int {
 	}
 	return int(f.v)
 }
+
+const docIDHelp = "문서 번호입니다. 공시와 IR 자료는 숫자(예: 12), 뉴스는 news: 로 시작하는 글(예: news:89e27b93c07f603a)입니다."
+
+// docRef 는 문서 번호다. 공시와 IR 자료는 양의 정수, 뉴스는 "news:" 뒤에 16자리 16진수다(#611).
+// 숫자와 글 모두 받는다. 서버가 준 값은 그대로 두고, 사용자가 넣은 값은 check 로 확인한다.
+type docRef struct {
+	s string
+}
+
+var newsIDRe = regexp.MustCompile(`^news:[0-9a-f]{16}$`)
+
+func (d *docRef) UnmarshalJSON(b []byte) error {
+	t := strings.TrimSpace(string(b))
+	if t == "null" {
+		return nil
+	}
+	var str string
+	if json.Unmarshal(b, &str) == nil {
+		t = str
+	}
+	t = strings.TrimSpace(t)
+	if fl, err := strconv.ParseFloat(t, 64); err == nil && fl == float64(int64(fl)) && !strings.ContainsAny(t, "eE") {
+		t = strconv.FormatInt(int64(fl), 10)
+	}
+	d.s = t
+	return nil
+}
+
+func (d docRef) MarshalJSON() ([]byte, error) { return json.Marshal(d.value()) }
+
+// news 는 뉴스 기사인지 알려 준다.
+func (d docRef) news() bool { return strings.HasPrefix(strings.ToLower(d.s), "news:") }
+
+// check 는 사용자가 넣은 번호가 쓸 수 있는 모양인지 본다.
+func (d docRef) check() error {
+	if d.s == "" {
+		return errors.New("documentId 값을 넣어 주세요")
+	}
+	if d.news() {
+		if !newsIDRe.MatchString(strings.ToLower(d.s)) {
+			return fmt.Errorf("뉴스 문서 번호는 news: 뒤에 16자리 영문·숫자가 붙은 모양입니다: %s", d.s)
+		}
+		return nil
+	}
+	if n, err := strconv.ParseInt(d.s, 10, 64); err != nil || n <= 0 {
+		return fmt.Errorf("문서 번호는 양의 정수이거나 news: 로 시작하는 뉴스 번호여야 합니다: %s", d.s)
+	}
+	return nil
+}
+
+// value 는 결과에 싣는 모양이다. 숫자 번호는 숫자로, 뉴스 번호는 글로 낸다.
+func (d docRef) value() any {
+	if n, err := strconv.ParseInt(d.s, 10, 64); err == nil {
+		return n
+	}
+	return d.s
+}
+
+// path 는 주소에 넣는 모양이다.
+func (d docRef) path() string {
+	if d.news() {
+		return url.PathEscape(strings.ToLower(d.s))
+	}
+	return url.PathEscape(d.s)
+}
+
+// newsNote 는 뉴스에서 본문을 읽으려 할 때 알리는 말이다.
+const newsNote = "뉴스 기사는 telescope에 요약과 원문 주소만 있고 본문 단위가 없어 이 도구로 읽지 못합니다. get_document 로 요약을 보고, 숫자는 공시와 IR 자료로 확인해 주세요."
 
 func parse(args json.RawMessage, into any) error {
 	if len(bytes.TrimSpace(args)) == 0 {
@@ -596,7 +675,7 @@ func (s *svc) getDocumentTable(ctx context.Context, args json.RawMessage) (any, 
 // ---- 문서 ----
 
 type serverDoc struct {
-	ID          json.Number     `json:"id"`
+	ID          docRef          `json:"id"`
 	Kind        string          `json:"kind"`
 	Company     string          `json:"company"`
 	Title       string          `json:"title"`
@@ -608,23 +687,52 @@ type serverDoc struct {
 	URL         string          `json:"url"`
 	Uploaded    bool            `json:"uploaded"`
 	DocumentKey string          `json:"documentKey"`
+	// SummaryVersion 은 요약을 만든 프롬프트와 모델이다(#784, 예: dart-summary-1:모델). 요약이 없거나 이 칸을 모르는 판이면 비어 있다.
+	SummaryVersion string `json:"summaryVersion"`
+	// Pending 은 고른 뒤 아직 적재되지 않은 뉴스 기사라는 표시다(#768). 고른 원본으로 열어 준 것이다.
+	Pending bool `json:"pending"`
+}
+
+// AutoSummaryNote 는 공시 원문의 요약에 붙이는 말이다. telescope 가 적재할 때 모델로 만든 요약이라(#645) 원문과 구분한다.
+const AutoSummaryNote = "이 요약은 telescope 가 적재할 때 모델로 만든 자동 요약입니다. 문서를 고르는 데만 쓰고, 숫자와 사실은 list_document_units 와 get_document_unit 으로 원문을 읽거나 공시 표로 확인한 뒤 근거를 다세요."
+
+// UploadSummaryNote 는 사용자가 telescope 에 올린 문서(kind internal)의 요약과 수치에 붙이는 말이다(#787, #791).
+// 자료 준비 때 모델이 원문을 요약하고 표 칸을 읽어 낸 것이고, 업로드 문서는 원문 단위가 없어 대조할 수 없다.
+const UploadSummaryNote = "이 요약과 수치(figures)는 사용자가 telescope 에 올린 자료를 모델이 요약하고 읽어 낸 자동 요약입니다. 업로드 문서는 원문 단위가 없어 대조할 수 없으니 사실로 인용하지 말고, 문서를 고르는 데만 쓰며, 숫자는 공시 표로 확인한 뒤 근거를 다세요."
+
+// autoSummary 는 요약이 telescope 가 모델로 만든 자동 요약인지 본다. 새 판은 summaryVersion 으로 알리고(#784),
+// 이 칸이 없는 옛 판은 공시 원문(dart)과 업로드 문서(자료 준비 때 모델이 만든 결과)에만 자동 요약이 있다.
+func (d serverDoc) autoSummary() bool {
+	return d.Summary != "" && (d.SummaryVersion != "" || d.Kind == "dart" || d.Uploaded)
+}
+
+// hasItems 는 JSON 목록이 비어 있지 않은지 본다.
+func hasItems(raw json.RawMessage) bool {
+	var xs []json.RawMessage
+	return json.Unmarshal(raw, &xs) == nil && len(xs) > 0
+}
+
+// autoPreview 는 문서 목록에 붙일 자동 요약의 첫 문장이다. 문서를 열기 전에 고르기 쉽게 한다.
+func (d serverDoc) autoPreview() string {
+	if !d.autoSummary() {
+		return ""
+	}
+	for _, l := range strings.Split(d.Summary, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return clip(l, 120)
+		}
+	}
+	return ""
 }
 
 // card 는 목록과 단건이 함께 쓰는 문서의 추린 모양이다.
 func (d serverDoc) card() map[string]any {
-	out := map[string]any{"documentId": docID(d.ID), "kind": d.Kind, "company": d.Company, "title": d.Title}
+	out := map[string]any{"documentId": d.ID.value(), "kind": d.Kind, "company": d.Company, "title": d.Title}
 	putStr(out, "publisher", d.Publisher)
 	putStr(out, "date", string(d.Date))
 	putStr(out, "url", d.URL)
 	putStr(out, "documentKey", d.DocumentKey)
 	return out
-}
-
-func docID(n json.Number) any {
-	if v, err := n.Int64(); err == nil {
-		return v
-	}
-	return n.String()
 }
 
 func (s *svc) listDocuments(ctx context.Context, args json.RawMessage) (any, error) {
@@ -645,8 +753,17 @@ func (s *svc) listDocuments(ctx context.Context, args json.RawMessage) (any, err
 	if v := strings.TrimSpace(in.Company); v != "" {
 		q.Set("company", v)
 	}
+	var note string
 	if v := strings.TrimSpace(in.Q); v != "" {
 		q.Set("q", v)
+		// telescope 는 종류를 정하지 않으면 뉴스도 함께 찾는데, 뉴스 검색어는 10낱말·200자까지라 넘으면 목록 전체가 실패한다.
+		if k := q.Get("kind"); (k == "" || strings.Contains(k, "news")) && (len(strings.Fields(v)) > 10 || len([]rune(v)) > 200) {
+			if k == "news" {
+				return nil, errors.New("뉴스 검색어는 10낱말, 200자까지입니다. 낱말을 줄여 다시 불러 주세요")
+			}
+			q.Set("kind", "dart,ir,prelim")
+			note = "검색어가 길어 뉴스는 빼고 찾았습니다(뉴스 검색어는 10낱말, 200자까지). "
+		}
 	}
 	var items []struct {
 		Doc serverDoc `json:"doc"`
@@ -660,6 +777,9 @@ func (s *svc) listDocuments(ctx context.Context, args json.RawMessage) (any, err
 	docs := make([]map[string]any, 0, hi-lo)
 	for _, it := range items[lo:hi] {
 		c := it.Doc.card()
+		if p := it.Doc.autoPreview(); p != "" {
+			c["summaryPreview"] = p
+		}
 		putStr(c, "why", it.Why)
 		docs = append(docs, c)
 	}
@@ -670,6 +790,10 @@ func (s *svc) listDocuments(ctx context.Context, args json.RawMessage) (any, err
 	}
 	if total == 0 {
 		out["note"] = "맞는 문서가 없습니다. 조건을 줄여 다시 찾아 보세요. 조건이 없는데도 비어 있다면 telescope에 적재된 문서가 아직 없는 것입니다."
+	}
+	if note != "" {
+		n, _ := out["note"].(string)
+		out["note"] = strings.TrimSpace(note + n)
 	}
 	return out, nil
 }
@@ -698,29 +822,47 @@ func kinds(raw json.RawMessage) string {
 
 func (s *svc) getDocument(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
-		DocumentID flexInt `json:"documentId"`
+		DocumentID docRef `json:"documentId"`
 	}
 	if err := parse(args, &in); err != nil {
 		return nil, err
 	}
-	if !in.DocumentID.set || in.DocumentID.v <= 0 {
-		return nil, errors.New("documentId 값을 넣어 주세요")
-	}
-	var d serverDoc
-	if err := s.get(ctx, "/api/v1/documents/"+strconv.FormatInt(in.DocumentID.v, 10), nil, &d); err != nil {
+	if err := in.DocumentID.check(); err != nil {
 		return nil, err
 	}
-	if d.ID == "" {
-		d.ID = json.Number(strconv.FormatInt(in.DocumentID.v, 10))
+	var d serverDoc
+	if err := s.get(ctx, "/api/v1/documents/"+in.DocumentID.path(), nil, &d); err != nil {
+		return nil, err
+	}
+	if d.ID.s == "" {
+		d.ID = in.DocumentID
 	}
 	out := d.card()
-	out["uploaded"] = d.Uploaded
+	if d.ID.news() || d.Kind == "news" {
+		out["note"] = "뉴스 기사입니다. telescope에는 요약과 원문 주소만 있고 본문은 없습니다. 흐름을 보는 데만 쓰고, 숫자는 공시와 IR 자료로 확인해 주세요."
+		if d.Pending {
+			// 고른 뒤 아직 적재되지 않은 기사다(#768). 근거 번호와 카드로 쓸 수 있지만, 적재되면 요약이 바뀔 수 있다.
+			out["pending"] = true
+			out["note"] = "고른 뒤 아직 적재되지 않은 뉴스 기사입니다(적재 전). 근거 번호와 카드로 쓸 수 있지만, 요약은 네이버 설명이고 본문은 없습니다. 흐름을 보는 데만 쓰고, 숫자는 공시와 IR 자료로 확인해 주세요."
+		}
+	} else {
+		out["uploaded"] = d.Uploaded
+	}
 	if d.Summary != "" {
 		out["summary"] = clip(d.Summary, maxSummary)
 		if len([]rune(d.Summary)) > maxSummary {
 			out["summaryTruncated"] = true
 		}
+		if d.autoSummary() && !d.Uploaded {
+			out["summaryNote"] = AutoSummaryNote
+		}
 	}
+	// 업로드 문서의 요약과 수치는 어느 판이든(summaryVersion 이 없는 main 과 #785 전에 만든 결과 포함) 모델이 만든 것이다.
+	// 요약 없이 수치만 있어도 붙인다.
+	if d.Uploaded && (d.Summary != "" || hasItems(d.Figures)) {
+		out["summaryNote"] = UploadSummaryNote
+	}
+	putStr(out, "summaryVersion", d.SummaryVersion)
 	putList(out, "figures", d.Figures, 40)
 	putList(out, "tags", d.Tags, 40)
 	return out, nil
@@ -741,15 +883,18 @@ func putList(out map[string]any, key string, raw json.RawMessage, max int) {
 
 func (s *svc) listDocumentUnits(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
-		DocumentID flexInt `json:"documentId"`
+		DocumentID docRef  `json:"documentId"`
 		Offset     flexInt `json:"offset"`
 		Limit      flexInt `json:"limit"`
 	}
 	if err := parse(args, &in); err != nil {
 		return nil, err
 	}
-	if !in.DocumentID.set || in.DocumentID.v <= 0 {
-		return nil, errors.New("documentId 값을 넣어 주세요")
+	if err := in.DocumentID.check(); err != nil {
+		return nil, err
+	}
+	if in.DocumentID.news() {
+		return map[string]any{"documentId": in.DocumentID.value(), "total": 0, "offset": 0, "units": []any{}, "truncated": false, "note": newsNote}, nil
 	}
 	var units []struct {
 		UnitID  string `json:"unitId"`
@@ -757,7 +902,7 @@ func (s *svc) listDocumentUnits(ctx context.Context, args json.RawMessage) (any,
 		Page    *int   `json:"page,omitempty"`
 		Preview string `json:"preview,omitempty"`
 	}
-	if err := s.get(ctx, fmt.Sprintf("/api/v1/documents/%d/units", in.DocumentID.v), nil, &units); err != nil {
+	if err := s.get(ctx, "/api/v1/documents/"+in.DocumentID.path()+"/units", nil, &units); err != nil {
 		return nil, err
 	}
 	total := len(units)
@@ -766,7 +911,7 @@ func (s *svc) listDocumentUnits(ctx context.Context, args json.RawMessage) (any,
 	for i := range page {
 		page[i].Preview = clip(page[i].Preview, 120)
 	}
-	out := map[string]any{"documentId": in.DocumentID.v, "total": total, "offset": lo, "units": page, "truncated": hi < total}
+	out := map[string]any{"documentId": in.DocumentID.value(), "total": total, "offset": lo, "units": page, "truncated": hi < total}
 	if len(page) == 0 {
 		out["units"] = []any{}
 	}
@@ -782,7 +927,7 @@ func (s *svc) listDocumentUnits(ctx context.Context, args json.RawMessage) (any,
 
 func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
-		DocumentID flexInt `json:"documentId"`
+		DocumentID docRef  `json:"documentId"`
 		UnitID     string  `json:"unitId"`
 		StartChar  flexInt `json:"startChar"`
 		MaxChars   flexInt `json:"maxChars"`
@@ -790,8 +935,11 @@ func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, e
 	if err := parse(args, &in); err != nil {
 		return nil, err
 	}
-	if !in.DocumentID.set || in.DocumentID.v <= 0 {
-		return nil, errors.New("documentId 값을 넣어 주세요")
+	if err := in.DocumentID.check(); err != nil {
+		return nil, err
+	}
+	if in.DocumentID.news() {
+		return nil, errors.New(newsNote)
 	}
 	unit := strings.TrimSpace(in.UnitID)
 	if err := need("unitId", unit); err != nil {
@@ -804,7 +952,7 @@ func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, e
 		Text     string   `json:"text"`
 		TableIDs []string `json:"tableIds"`
 	}
-	path := fmt.Sprintf("/api/v1/documents/%d/units/%s", in.DocumentID.v, url.PathEscape(unit))
+	path := "/api/v1/documents/" + in.DocumentID.path() + "/units/" + url.PathEscape(unit)
 	if err := s.get(ctx, path, nil, &u); err != nil {
 		return nil, err
 	}
@@ -819,7 +967,7 @@ func (s *svc) getDocumentUnit(ctx context.Context, args json.RawMessage) (any, e
 		u.TableIDs = []string{}
 	}
 	out := map[string]any{
-		"documentId": in.DocumentID.v, "unitId": u.UnitID, "title": u.Title,
+		"documentId": in.DocumentID.value(), "unitId": u.UnitID, "title": u.Title,
 		"text": string(r[lo:hi]), "tableIds": u.TableIDs,
 		"totalChars": total, "startChar": lo, "truncated": hi < total,
 	}
@@ -859,14 +1007,14 @@ const (
 
 func (s *svc) findInDocument(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
-		DocumentID flexInt `json:"documentId"`
-		Q          string  `json:"q"`
+		DocumentID docRef `json:"documentId"`
+		Q          string `json:"q"`
 	}
 	if err := parse(args, &in); err != nil {
 		return nil, err
 	}
-	if !in.DocumentID.set || in.DocumentID.v <= 0 {
-		return nil, errors.New("documentId 값을 넣어 주세요")
+	if err := in.DocumentID.check(); err != nil {
+		return nil, err
 	}
 	var words []string
 	for _, w := range strings.FieldsFunc(in.Q, func(r rune) bool { return r == ',' || r == '\n' }) {
@@ -877,15 +1025,18 @@ func (s *svc) findInDocument(ctx context.Context, args json.RawMessage) (any, er
 	if len(words) == 0 {
 		return nil, errors.New("q 에 찾을 낱말을 넣어 주세요")
 	}
+	if in.DocumentID.news() {
+		return map[string]any{"documentId": in.DocumentID.value(), "words": words, "searchedUnits": 0, "hits": []any{}, "note": newsNote}, nil
+	}
 	var units []struct {
 		UnitID string `json:"unitId"`
 		Title  string `json:"title"`
 		Page   *int   `json:"page"`
 	}
-	if err := s.get(ctx, fmt.Sprintf("/api/v1/documents/%d/units", in.DocumentID.v), nil, &units); err != nil {
+	if err := s.get(ctx, "/api/v1/documents/"+in.DocumentID.path()+"/units", nil, &units); err != nil {
 		return nil, err
 	}
-	out := map[string]any{"documentId": in.DocumentID.v, "words": words, "searchedUnits": len(units)}
+	out := map[string]any{"documentId": in.DocumentID.value(), "words": words, "searchedUnits": len(units)}
 	if len(units) == 0 {
 		out["hits"] = []any{}
 		out["note"] = "이 문서에는 읽을 수 있는 본문 단위가 없습니다. 사용자가 올린 문서는 본문 단위를 제공하지 않습니다."
@@ -913,7 +1064,7 @@ func (s *svc) findInDocument(ctx context.Context, args json.RawMessage) (any, er
 					Text     string   `json:"text"`
 					TableIDs []string `json:"tableIds"`
 				}
-				path := fmt.Sprintf("/api/v1/documents/%d/units/%s", in.DocumentID.v, url.PathEscape(units[i].UnitID))
+				path := "/api/v1/documents/" + in.DocumentID.path() + "/units/" + url.PathEscape(units[i].UnitID)
 				if err := s.get(ctx, path, nil, &u); err != nil {
 					res[i].err = err
 					continue
@@ -1202,6 +1353,27 @@ func (s *svc) listMetricKeys(ctx context.Context, _ json.RawMessage) (any, error
 
 // ---- 주요 지표 ----
 
+// metricIDs 는 값이 오는 지표 이름을 쉼표 글로 돌려준다.
+func (s *svc) metricIDs(ctx context.Context) (string, error) {
+	var keys []struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
+	}
+	if err := s.get(ctx, "/api/v1/financials/metrics/keys", nil, &keys); err != nil {
+		return "", err
+	}
+	var ids []string
+	for _, k := range keys {
+		if k.ID != "" && k.Kind != "none" {
+			ids = append(ids, k.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return "", errors.New("telescope에서 지표 이름 목록을 받지 못했습니다. metrics 에 지표 이름을 넣어 다시 불러 주세요")
+	}
+	return strings.Join(ids, ","), nil
+}
+
 func (s *svc) getDashboard(ctx context.Context, args json.RawMessage) (any, error) {
 	var in struct {
 		Companies string  `json:"companies"`
@@ -1223,16 +1395,35 @@ func (s *svc) getDashboard(ctx context.Context, args json.RawMessage) (any, erro
 	if in.From != "" && in.To != "" && periodBound(in.From, true) > periodBound(in.To, false) {
 		return nil, errors.New("from 이 to 보다 뒤입니다. 기간의 순서를 확인해 주세요")
 	}
+	// 터미널 도구용 공개 조회(#540)는 회사와 지표를 꼭 받는다. 비었으면 웹 화면의 대시보드처럼 세 회사와 모든 지표로 채운다.
+	companies, metrics := csv(in.Companies), csv(in.Metrics)
+	if companies == "" {
+		companies = "SKT,KT,LGU+"
+	}
+	if metrics == "" {
+		all, err := s.metricIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		metrics = all
+	}
 	q := url.Values{}
 	// 서버는 빈 항목이 든 쉼표 목록을 받지 않는다.
-	for _, p := range [][2]string{{"companies", csv(in.Companies)}, {"metrics", csv(in.Metrics)}, {"from", in.From}, {"to", in.To}} {
+	for _, p := range [][2]string{{"companies", companies}, {"metrics", metrics}, {"from", in.From}, {"to", in.To}} {
 		if p[1] != "" {
 			q.Set(p[0], p[1])
 		}
 	}
+	// derived 는 계산으로 낸 값(예: 4분기 = 연간 - 3분기 누적)이다. inputs 에 계산에 쓴 값과 근거 표 번호가 있다.
 	type derived struct {
-		Op   string `json:"op,omitempty"`
-		Expr string `json:"expr,omitempty"`
+		Op     string `json:"op,omitempty"`
+		Expr   string `json:"expr,omitempty"`
+		Inputs []struct {
+			Role    string       `json:"role,omitempty"`
+			TableID string       `json:"tableId,omitempty"`
+			Period  string       `json:"period,omitempty"`
+			Value   *json.Number `json:"value,omitempty"`
+		} `json:"inputs,omitempty"`
 	}
 	var d struct {
 		Values []struct {
@@ -1255,9 +1446,9 @@ func (s *svc) getDashboard(ctx context.Context, args json.RawMessage) (any, erro
 		} `json:"missing"`
 		Dataset *dataset `json:"dataset"`
 	}
-	if err := s.get(ctx, "/api/v1/dashboard", q, &d); err != nil {
+	if err := s.get(ctx, "/api/v1/financials/metrics", q, &d); err != nil {
 		if strings.HasSuffix(err.Error(), "(C001)") {
-			return nil, fmt.Errorf("입력값이 올바르지 않습니다. 회사 표기와 지표 이름이 telescope에 있는 것인지 확인해 주세요. companies 를 비우고 부르면 쓸 수 있는 회사 표기를 볼 수 있습니다 (C001)")
+			return nil, fmt.Errorf("입력값이 올바르지 않습니다. 회사 표기(SKT, KT, LGU+, SK브로드밴드)와 지표 이름이 telescope에 있는 것인지 확인해 주세요. 지표 이름은 list_metric_keys 로 봅니다 (C001)")
 		}
 		return nil, err
 	}

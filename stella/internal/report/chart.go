@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -35,6 +36,8 @@ type Series struct {
 	Axis      string  `json:"axis"`   // left, right
 	Highlight bool    `json:"highlight"`
 	Points    []Point `json:"points"`
+	// Color 는 계열 색을 정해 둘 때만 쓴다(계산 그림은 회사마다 한 색). 비면 순서대로 palette 를 쓴다.
+	Color string `json:"color,omitempty"`
 }
 
 type Point struct {
@@ -187,7 +190,12 @@ func drawXY(sp *Spec) string {
 			left = append(left, s)
 		}
 	}
-	col := func(s Series) string { return colorOf(idx[s.Name+"\x00"+s.Company]) }
+	col := func(s Series) string {
+		if s.Color != "" {
+			return s.Color
+		}
+		return colorOf(idx[s.Name+"\x00"+s.Company])
+	}
 	leftAll := values(append(append([]Series{}, bars...), left...))
 	rightAll := values(right)
 	if n == 0 || len(leftAll)+len(rightAll) == 0 {
@@ -375,6 +383,9 @@ type Card struct {
 }
 
 // Cards 는 요약 지표 그림(kpis)을 카드 묶음으로 바꾼다. 마지막 값이 대표값이고, 바로 앞 값과의 차이를 함께 적는다.
+// yearRe 는 연간 기간 이름("2025", "2025년")이다.
+var yearRe = regexp.MustCompile(`^\d{4}년?$`)
+
 func Cards(sp *Spec) []Card {
 	var out []Card
 	for _, s := range sp.Series {
@@ -399,11 +410,15 @@ func Cards(sp *Spec) []Card {
 		if last > 0 && s.Points[last-1].Value != nil {
 			prev := *s.Points[last-1].Value
 			c.Up = v >= prev
+			vs := "전기 대비"
+			if yearRe.MatchString(c.Period) { // 연간 값이면 한 해 앞과 견준 것이다
+				vs = "전년 대비"
+			}
 			switch {
 			case s.Format == "percent":
-				c.Change = fmt.Sprintf("전기 대비 %+.1f%%p", v-prev)
+				c.Change = fmt.Sprintf("%s %+.1f%%p", vs, v-prev)
 			case prev > 0:
-				c.Change = fmt.Sprintf("전기 대비 %+.1f%%", (v-prev)/prev*100)
+				c.Change = fmt.Sprintf("%s %+.1f%%", vs, (v-prev)/prev*100)
 			}
 		}
 		out = append(out, c)

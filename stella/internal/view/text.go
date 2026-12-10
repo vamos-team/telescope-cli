@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"stella/internal/report"
 )
 
 // runeW 는 글자 하나가 터미널에서 차지하는 칸 수다. 한글과 한자는 두 칸이다.
@@ -128,6 +130,9 @@ func scale(unit string, vals []float64) (div float64, label string) {
 	}
 	return 1, unit
 }
+
+// perShare 는 단위를 바꾸지 않을 행(주당 금액, 주식 수, 비율)인지 본다. 규칙은 보고서 쪽과 같다.
+func perShare(label string) bool { return report.KeepUnit(label) }
 
 // number 는 값 하나를 적는다. 소수가 있는 값(비율 등)은 소수 둘째 자리까지 적는다.
 func number(v, div float64) string {

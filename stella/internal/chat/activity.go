@@ -40,6 +40,10 @@ func Activity(tool string, in map[string]any) string {
 		return "문서 안의 표를 읽습니다"
 	case "list_documents":
 		return with("telescope에서 문서를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
+	case "search_live_news":
+		return with("네이버에서 적재 전 최신 뉴스를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
+	case "pick_live_news":
+		return "근거로 쓸 기사를 골라 telescope 에 남깁니다"
 	case "get_document":
 		return "문서 정보를 확인합니다"
 	case "list_document_units":
@@ -56,6 +60,10 @@ func Activity(tool string, in map[string]any) string {
 		return with("문서 안에서 찾습니다", arg(in, "q"))
 	case "get_dashboard":
 		return with("주요 지표를 받습니다", strings.TrimSpace(arg(in, "companies")+" "+arg(in, "metrics")))
+	case "calculate":
+		return with("계산합니다", arg(in, "title"))
+	case "add_calc_card":
+		return "계산 카드를 페이지에 올립니다"
 	case "find_people":
 		return with("사람을 찾습니다", arg(in, "q"))
 	case "list_canvas_members":
@@ -68,7 +76,12 @@ func Activity(tool string, in map[string]any) string {
 	case "list_canvases":
 		return "페이지 목록을 봅니다"
 	case "create_canvas":
+		if arg(in, "where") == "local" {
+			return with("내 컴퓨터 페이지를 만듭니다", arg(in, "name"))
+		}
 		return with("새 페이지를 만듭니다", arg(in, "name"))
+	case "add_internal_file_card":
+		return with("내 컴퓨터 페이지에 사내 자료를 올립니다", arg(in, "path"))
 	case "open_canvas":
 		return "페이지를 읽습니다"
 	case "add_table_card":
@@ -79,6 +92,14 @@ func Activity(tool string, in map[string]any) string {
 		return "페이지에 차트를 올립니다"
 	case "add_memo":
 		return "페이지에 메모를 남깁니다"
+	case "get_analyst_view", "get_analyst_insight":
+		return "예측모델의 애널리스트 의견을 읽습니다"
+	case "start_analyst_view":
+		return "telescope 에서 애널리스트 의견을 만듭니다(1~2분)"
+	case "add_question_memo":
+		return "질문의 주제를 메모로 남기고 시작 카드와 잇습니다"
+	case "add_summary_memo":
+		return with("고른 카드를 요약 메모로 정리하고 잇습니다", arg(in, "title"))
 	case "create_compare_card":
 		return "비교 카드를 만듭니다"
 	case "link_cards":
@@ -91,6 +112,8 @@ func Activity(tool string, in map[string]any) string {
 		return "카드를 지웁니다"
 	case "update_memo":
 		return "메모를 고칩니다"
+	case "mark_card":
+		return "카드에 근거와 눈여겨볼 곳을 칠해 둡니다"
 	case "send_canvas_events":
 		return "페이지를 고칩니다"
 	case "canvas_changes":

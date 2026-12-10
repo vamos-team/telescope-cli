@@ -35,7 +35,7 @@ func choices(a Account, hasCanvas bool) []choice {
 	}
 	var out []choice
 	if hasCanvas {
-		out = append(out, choice{"페이지 화면 열기", "/view"}, choice{"다른 페이지로 바꾸기", "/page"})
+		out = append(out, choice{"브라우저에서 페이지 열기", "/open"}, choice{"터미널에서 페이지 보기", "/view"}, choice{"다른 페이지로 바꾸기", "/page"})
 	} else {
 		out = append(out, choice{"내 페이지에서 고르기", "/page"})
 	}
@@ -114,29 +114,49 @@ func (s *Session) ask(ed *lineEditor, live bool, label, def string) (string, boo
 	return line, true
 }
 
-// login 은 대화 안에서 사번과 비밀번호를 받아 로그인한다.
+// loginTries 는 비밀번호가 틀렸을 때 다시 묻는 것까지 합친 횟수다.
+const loginTries = 3
+
+// login 은 대화 안에서 사번과 비밀번호를 받아 로그인한다. 비밀번호가 틀리면 사번은 두고 비밀번호만 다시 묻는다.
 func (s *Session) login(ed *lineEditor, st style, live bool) bool {
 	if s.Login == nil {
-		fmt.Fprintln(s.Out, "여기서는 로그인할 수 없습니다. 대화 밖에서 stella login 을 실행해 주세요.")
+		s.note(st, noteInfo, "여기서는 로그인할 수 없습니다. 대화 밖에서 stella login 을 실행해 주세요.")
 		return false
 	}
 	emp, ok := s.ask(ed, live, "사번", s.account().Employee)
 	if !ok || emp == "" {
-		fmt.Fprintln(s.Out, "로그인하지 않았습니다.")
+		s.note(st, noteInfo, "로그인하지 않았습니다.")
 		return false
 	}
-	pw, ok := ed.secret("  비밀번호: ")
-	if !ok || pw == "" {
-		fmt.Fprintln(s.Out, "로그인하지 않았습니다.")
-		return false
+	for try := 1; ; try++ {
+		label := "  비밀번호: "
+		if try > 1 {
+			label = "  비밀번호를 다시 입력해 주세요 (Enter 만 치면 그만둡니다): "
+		}
+		pw, ok := ed.secret(label)
+		if !ok || pw == "" {
+			s.note(st, noteInfo, "로그인하지 않았습니다.")
+			return false
+		}
+		p := s.spin(st, live, "로그인하고 있습니다", false)
+		text, err := s.Login(emp, pw)
+		p.quit()
+		if err == nil {
+			s.show(st, text)
+			return true
+		}
+		s.note(st, noteErr, s.Explain(err))
+		bad, offline := false, false
+		if s.LoginIssue != nil {
+			bad, offline = s.LoginIssue(err)
+		}
+		if offline {
+			s.note(st, noteInfo, "연결 상태는 /status 로 확인합니다.")
+		}
+		if !bad || try >= loginTries {
+			return false
+		}
 	}
-	text, err := s.Login(emp, pw)
-	if err != nil {
-		fmt.Fprintf(s.Out, "%s%s%s\n", st.warn, s.Explain(err), st.reset)
-		return false
-	}
-	fmt.Fprintln(s.Out, text)
-	return true
 }
 
 // short 는 홈 폴더를 ~ 로 줄여 적는다.
@@ -188,16 +208,16 @@ var folderKinds = []struct{ key, name, about string }{
 // folder 는 폴더를 정한다. 적은 경로가 있으면 사내 자료 폴더로 바로 정하고, 없으면 목록에서 펼쳐 가며 고른다.
 func (s *Session) folder(ed *lineEditor, st style, live bool, arg string) {
 	if s.SetFolder == nil {
-		fmt.Fprintln(s.Out, "여기서는 폴더를 정할 수 없습니다.")
+		s.note(st, noteInfo, "여기서는 폴더를 정할 수 없습니다.")
 		return
 	}
 	set := func(kind, dir string) {
 		text, err := s.SetFolder(kind, dir)
 		if err != nil {
-			fmt.Fprintf(s.Out, "%s%s%s\n", st.warn, s.Explain(err), st.reset)
+			s.note(st, noteErr, s.Explain(err))
 			return
 		}
-		fmt.Fprintln(s.Out, text)
+		s.show(st, text)
 	}
 	if arg != "" {
 		set("internal", arg)
@@ -211,9 +231,9 @@ func (s *Session) folder(ed *lineEditor, st style, live bool, arg string) {
 			if v == "" {
 				v = "정하지 않음"
 			}
-			fmt.Fprintf(s.Out, "%s: %s\n", k.name, short(v))
+			fmt.Fprintf(s.Out, "  %s: %s\n", k.name, short(v))
 		}
-		fmt.Fprintln(s.Out, "사내 자료 폴더는 /folder <경로> 로 정합니다. 쓰지 않으려면 /folder none 을 입력합니다.")
+		s.note(st, noteInfo, "사내 자료 폴더는 /folder <경로> 로 정합니다. 쓰지 않으려면 /folder none 을 입력합니다.")
 		return
 	}
 	// 어떤 폴더를 정할지 고른다.
@@ -229,7 +249,7 @@ func (s *Session) folder(ed *lineEditor, st style, live bool, arg string) {
 	defer func() { ed.hint = "" }()
 	ki := ed.pick("어떤 폴더를 정할까요?", kinds, "")
 	if ki < 0 {
-		fmt.Fprintln(s.Out, "바꾸지 않았습니다.")
+		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return
 	}
 	kind := folderKinds[ki]
@@ -265,7 +285,7 @@ func (s *Session) folder(ed *lineEditor, st style, live bool, arg string) {
 	}
 	i := ed.pick(kind.name+"를 고릅니다. "+kind.about+". 어디에서 찾을까요?", start, now[kind.key])
 	if i < 0 {
-		fmt.Fprintln(s.Out, "바꾸지 않았습니다.")
+		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return
 	}
 	if start[i].ID == "none" {
@@ -286,7 +306,7 @@ func (s *Session) folder(ed *lineEditor, st style, live bool, arg string) {
 		i := ed.pick(short(dir), items, "")
 		switch {
 		case i < 0:
-			fmt.Fprintln(s.Out, "바꾸지 않았습니다.")
+			s.note(st, noteInfo, "바꾸지 않았습니다.")
 			return
 		case items[i].ID == "\x00here":
 			set(kind.key, dir)
@@ -299,23 +319,58 @@ func (s *Session) folder(ed *lineEditor, st style, live bool, arg string) {
 	}
 }
 
-// newPage 는 새 페이지를 만들고 작업 중인 페이지로 정한다.
-func (s *Session) newPage(ed *lineEditor, st style, live bool, name string) {
+// newPage 는 새 페이지를 만들고 작업 중인 페이지로 정한다. 만들었으면 true 다.
+func (s *Session) newPage(ed *lineEditor, st style, live bool, name string) bool {
 	if s.NewPage == nil {
-		fmt.Fprintln(s.Out, "여기서는 페이지를 만들 수 없습니다. \"새 페이지를 만들어 줘\"라고 말해 보세요.")
-		return
+		s.note(st, noteInfo, "여기서는 페이지를 만들 수 없습니다. \"새 페이지를 만들어 줘\"라고 말해 보세요.")
+		return false
 	}
 	if name == "" {
 		var ok bool
 		if name, ok = s.ask(ed, live, "새 페이지 이름", ""); !ok || name == "" {
-			fmt.Fprintln(s.Out, "만들지 않았습니다.")
-			return
+			s.note(st, noteInfo, "만들지 않았습니다.")
+			return false
 		}
 	}
-	text, err := s.NewPage(name)
-	if err != nil {
-		fmt.Fprintf(s.Out, "%s%s%s\n", st.warn, s.Explain(err), st.reset)
-		return
+	local, from := false, ""
+	if live {
+		opts := []Page{
+			{ID: "telescope", Name: "telescope 페이지", Info: "서버에 저장되고 웹 화면에서도 보입니다. 사내 자료는 올리지 않습니다"},
+			{ID: "local", Name: "내 컴퓨터 페이지", Info: "이 컴퓨터에만 저장됩니다. 사내 자료를 메모와 카드로 올릴 수 있습니다"},
+		}
+		if id, nm := s.Canvas(); id != "" && !localID(id) {
+			opts = append(opts, Page{ID: "copy:" + id, Name: "지금 페이지를 내 컴퓨터로 복사", Info: "「" + nm + "」의 카드와 연결을 가져와 시작합니다. 원래 페이지는 그대로입니다"})
+		}
+		ed.hint = "↑↓ 고르기 · Enter 정하기 · q 그만두기"
+		i := ed.pick("어디에 만들까요?", opts, "")
+		ed.hint = ""
+		if i < 0 {
+			s.note(st, noteInfo, "만들지 않았습니다.")
+			return false
+		}
+		local = opts[i].ID != "telescope"
+		from, _ = strings.CutPrefix(opts[i].ID, "copy:")
+		if from == opts[i].ID {
+			from = ""
+		}
 	}
-	fmt.Fprintln(s.Out, text)
+	p := s.spin(st, live, "페이지를 만들고 있습니다", false)
+	text, err := s.NewPage(name, local, from)
+	p.quit()
+	if err != nil {
+		s.note(st, noteErr, s.Explain(err))
+		return false
+	}
+	s.show(st, text)
+	return true
+}
+
+// openAlias 는 터미널 명령 모양("stella page open")이나 / 를 빠뜨린 "page open" 을 /open 으로 바꾼다.
+// 질문으로 에이전트에게 넘기면 페이지를 읽기만 하고 열지 못하기 때문이다. 다른 글은 그대로 둔다.
+func openAlias(line string) string {
+	switch strings.ToLower(strings.Join(strings.Fields(line), " ")) {
+	case "page open", "stella page open", "/page open", "/open":
+		return "/open"
+	}
+	return line
 }

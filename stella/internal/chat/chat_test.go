@@ -50,7 +50,7 @@ func TestRunKeepsConversationAndHandlesCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "대화를 새로 시작합니다", "답: 둘째 질문"} {
+	for _, want := range []string{"7  시험 페이지", "▀█✦█✦█▀", "  시험 페이지 › ", "✓ 페이지를 읽습니다", "답: 첫 질문", "페이지 목록", "새 대화 · 페이지는 그대로입니다", "답: 둘째 질문"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q 가 화면에 없습니다:\n%s", want, text)
 		}
@@ -98,7 +98,7 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 	var asked, cmds []string
 	views := 0
 	s := &Session{
-		Version: "t", User: "가나", In: strings.NewReader("2\n질문\n1\nexit\n"), Out: &out,
+		Version: "t", User: "가나", In: strings.NewReader("3\n질문\n1\nexit\n"), Out: &out,
 		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(_ context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
 			asked = append(asked, prompt)
@@ -111,7 +111,7 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 	if err := s.Run(false); err != nil {
 		t.Fatal(err)
 	}
-	// 첫 입력의 2 는 /page 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
+	// 첫 입력의 3 은 /page 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
 	if len(cmds) != 1 || cmds[0] != "page" || len(asked) != 2 || asked[1] != "1" || views != 0 {
 		t.Errorf("명령 %v, 질문 %v, 화면 %d", cmds, asked, views)
 	}
@@ -182,13 +182,13 @@ func TestLogoutAsksFirst(t *testing.T) {
 func TestFooterShowsCanvasName(t *testing.T) {
 	s := &Session{Canvas: func() (string, string) { return "177", "통신 3사 2025년 유출 사고 영향 분석 (SKT 중심)" }}
 	for _, w := range []int{120, 80, 40} {
-		f := s.footer(newStyle(false), w)
+		f := s.footer(newStyle(false), w, "")
 		if width(f) > w || !strings.Contains(f, "✦ 통신 3사") || strings.Contains(f, "177") || !strings.HasSuffix(f, "/ 명령") {
 			t.Errorf("너비 %d (%d칸): %q", w, width(f), f)
 		}
 	}
 	s.Canvas = func() (string, string) { return "", "" }
-	if f := s.footer(newStyle(false), 80); !strings.Contains(f, "페이지 없음") {
+	if f := s.footer(newStyle(false), 80, ""); !strings.Contains(f, "페이지 없음") {
 		t.Errorf("페이지가 없을 때: %q", f)
 	}
 	e := &lineEditor{}
@@ -216,7 +216,7 @@ func TestCitesBecomeNumbers(t *testing.T) {
 	md := "영업이익은 ==1조 732억 원==입니다 [20260101000001:D320000#r12c0]. 전년은 1조 8,234억 원입니다 [20260101000001:D320000#r12c1][doc:20#p11].\n" +
 		"| 계정 | 값 |\n|---|---|\n| 영업이익 [20260101000001:D320000#r12c0] | 10,732 |\n다시 [doc:20#p11], 문서 전체 [doc:7]. 그냥 [참고] 는 그대로."
 	text, cites := number(md)
-	want := []Cite{{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 1}, {Doc: 20, Unit: "p11"}, {Doc: 7}}
+	want := []Cite{{Table: "20260101000001:D320000", Row: 12, Col: 0}, {Table: "20260101000001:D320000", Row: 12, Col: 1}, {Doc: "20", Unit: "p11"}, {Doc: "7"}}
 	if len(cites) != len(want) {
 		t.Fatalf("근거 = %+v", cites)
 	}
@@ -280,7 +280,10 @@ func TestLoginFolderAndNewPageInsideChat(t *testing.T) {
 			acct.Dir = dir
 			return "✓ 사내 자료 폴더를 정했습니다: " + dir, nil
 		},
-		NewPage: func(name string) (string, error) {
+		NewPage: func(name string, local bool, from string) (string, error) {
+			if local || from != "" {
+				t.Errorf("터미널이 아닐 때는 telescope 페이지로 만들어야 합니다: %v %q", local, from)
+			}
 			pages = append(pages, name)
 			return "✓ 새 페이지를 만들었습니다: " + name, nil
 		},
@@ -293,7 +296,7 @@ func TestLoginFolderAndNewPageInsideChat(t *testing.T) {
 		"로그인이 필요합니다", "1  로그인하기", "2  사내 자료 폴더 정하기", "먼저 로그인이 필요합니다. /login 을 입력해 주세요.",
 		"✓ 사내 자료 폴더를 정했습니다: /자료/폴더", "사번 [0001]: ", "비밀번호: ", "✓ 가나 님, 로그인되었습니다.", "가나 님",
 		"✓ 새 페이지를 만들었습니다: 3분기 검토", "새 페이지 이름: ", "✓ 새 페이지를 만들었습니다: 이름으로 만든 페이지",
-		"답: 첫 질문", "대화를 새로 시작합니다", "답: 둘째 질문",
+		"답: 첫 질문", "새 대화 · 페이지는 그대로입니다", "답: 둘째 질문",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("화면에 %q 가 없음", want)
@@ -323,11 +326,52 @@ func TestChoicesFollowState(t *testing.T) {
 	}{
 		{"1", out, false, "/login"}, {"2", out, false, "/folder"}, {"3", out, false, ""},
 		{"1", in, false, "/page"}, {"2", in, false, "/new"}, {"3", in, false, "/folder"},
-		{"1", in, true, "/view"}, {"2", in, true, "/page"}, {"3", in, true, "/new"}, {"4", in, true, "/folder"},
+		{"1", in, true, "/open"}, {"2", in, true, "/view"}, {"3", in, true, "/page"}, {"4", in, true, "/new"}, {"5", in, true, "/folder"},
 		{"3", Account{LoggedIn: true, Dir: "/자료"}, false, ""}, {"12", in, true, ""}, {"질문", in, true, ""},
 	} {
 		if got := shortcut(c.line, c.a, c.canvas); got != c.want {
 			t.Errorf("shortcut(%q, 로그인 %v, 페이지 %v) = %q, 원하는 값 %q", c.line, c.a.LoggedIn, c.canvas, got, c.want)
+		}
+	}
+}
+
+func TestReportsListAndFolder(t *testing.T) {
+	var out bytes.Buffer
+	var opened []string
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("/reports\n/reports 폴더\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "7", "시험 페이지" },
+		Ask: func(context.Context, string, string, func(agent.Event)) (agent.Result, error) {
+			t.Error("모델을 부르면 안 됩니다")
+			return agent.Result{}, nil
+		},
+		Explain: func(err error) string { return err.Error() },
+		Reports: func() ([]Page, string, error) {
+			return []Page{{ID: "/r/a.html", Name: "3사 비교", Info: "12월 9일 · 사내 자료 포함"}}, "/r", nil
+		},
+		OpenFile: func(p string) error { opened = append(opened, p); return nil },
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"지난 보고서 (새것부터)", "3사 비교  · 12월 9일 · 사내 자료 포함", "보고서 폴더를 열었습니다: /r"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q 가 없습니다:\n%s", want, got)
+		}
+	}
+	if len(opened) != 1 || opened[0] != "/r" {
+		t.Errorf("연 것 %v", opened)
+	}
+}
+
+func TestOpenAlias(t *testing.T) {
+	for in, want := range map[string]string{
+		"page open": "/open", "Page Open": "/open", "stella page open": "/open", "/page open": "/open",
+		"/page  open": "/open", "/open": "/open", "/page": "/page", "페이지 열어 줘": "페이지 열어 줘", "open": "open",
+	} {
+		if got := openAlias(in); got != want {
+			t.Errorf("openAlias(%q) = %q, 원하는 값 %q", in, got, want)
 		}
 	}
 }
@@ -347,5 +391,37 @@ func TestSubdirsSkipsHiddenAndCountsFiles(t *testing.T) {
 	names, files := subdirs(dir)
 	if strings.Join(names, ",") != "가,나" || files != 2 {
 		t.Errorf("폴더 %v, 파일 %d", names, files)
+	}
+}
+
+func TestNumberNewsCite(t *testing.T) {
+	out, list := number("요금 인하 기사가 났습니다 [news:89e27b93c07f603a]. 매출은 [doc:20#p11]")
+	if out != "요금 인하 기사가 났습니다[1]. 매출은[2]" || len(list) != 2 || list[0].Doc != "news:89e27b93c07f603a" || list[1].Doc != "20" || list[1].Unit != "p11" {
+		t.Errorf("%q %+v", out, list)
+	}
+}
+
+func TestQuestionReachesAgentWithoutStellaWording(t *testing.T) {
+	var out bytes.Buffer
+	var qs, prompts []string
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("/view\nSKT 이익이 왜 줄었어\n/report 3사 비교\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "7", "시험 페이지" },
+		Ask: func(ctx context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
+			qs, prompts = append(qs, agent.QuestionOf(ctx)), append(prompts, prompt)
+			return agent.Result{Text: "답"}, nil
+		},
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		View: func() (string, error) {
+			return "페이지의 공시 표 카드 「손익」(card_id 1111)를 기준으로 답해 주세요.\n질문: 왜 줄었어?", nil
+		},
+	}
+	if err := s.Run(true); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"왜 줄었어?", "SKT 이익이 왜 줄었어", ""}
+	if strings.Join(qs, "|") != strings.Join(want, "|") || !strings.Contains(prompts[0], "card_id 1111") {
+		t.Errorf("질문 %q, 보낸 글 %q", qs, prompts)
 	}
 }
