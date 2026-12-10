@@ -105,11 +105,12 @@ func Tools(c *api.Client) []tool.Tool {
 			Run: s.listDocuments,
 		},
 		searchLiveNewsTool(s),
+		pickLiveNewsTool(s),
 		{
 			Name: "get_document",
 			Description: "문서 번호로 문서 하나의 정보를 읽습니다. " +
 				"documentId 는 list_documents 결과의 documentId 입니다. " +
-				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. 공시 원문의 요약은 telescope 가 적재할 때 모델로 만든 자동 요약(summaryNote 가 붙음)이라 근거로 인용하지 않고 원문으로 확인합니다. 뉴스는 언론사(publisher), 발행일, 요약, 원문 주소만 있습니다. " +
+				"결과는 종류, 회사, 제목, 출처, 발행일, 요약, 수치 목록, 태그, 원문 주소, 사용자가 올린 문서인지(uploaded), 문서 키(documentKey)입니다. 공시와 IR 자료는 요약이 비어 있을 수 있습니다. 공시 원문과 사용자가 telescope 에 올린 문서(uploaded)의 요약과 수치는 telescope 가 모델로 만든 자동 요약(summaryNote 가 붙고, 새 판에는 summaryVersion 도 붙음)이라 근거로 인용하지 않고 원문이나 공시 표로 확인합니다. 뉴스는 언론사(publisher), 발행일, 요약, 원문 주소만 있고, pick_live_news 로 고른 뒤 아직 적재되지 않은 기사에는 pending 이 붙습니다. " +
 				"본문은 list_document_units 와 get_document_unit 으로 읽습니다.",
 			Schema: tool.Object(map[string]any{
 				"documentId": tool.Prop("string", docIDHelp),
@@ -199,7 +200,12 @@ func Tools(c *api.Client) []tool.Tool {
 	}
 }
 
-type svc struct{ c *api.Client }
+type svc struct {
+	c *api.Client
+
+	mu   sync.Mutex
+	live map[string]livePick // 실시간 검색에서 본 기사(번호 → 고르기에 보낼 값). 고르기(pick_live_news)가 쓴다
+}
 
 func (s *svc) get(ctx context.Context, path string, q url.Values, out any) error {
 	return translate(s.c.Do(ctx, http.MethodGet, path, q, nil, out))
@@ -681,14 +687,34 @@ type serverDoc struct {
 	URL         string          `json:"url"`
 	Uploaded    bool            `json:"uploaded"`
 	DocumentKey string          `json:"documentKey"`
+	// SummaryVersion 은 요약을 만든 프롬프트와 모델이다(#784, 예: dart-summary-1:모델). 요약이 없거나 이 칸을 모르는 판이면 비어 있다.
+	SummaryVersion string `json:"summaryVersion"`
+	// Pending 은 고른 뒤 아직 적재되지 않은 뉴스 기사라는 표시다(#768). 고른 원본으로 열어 준 것이다.
+	Pending bool `json:"pending"`
 }
 
 // AutoSummaryNote 는 공시 원문의 요약에 붙이는 말이다. telescope 가 적재할 때 모델로 만든 요약이라(#645) 원문과 구분한다.
 const AutoSummaryNote = "이 요약은 telescope 가 적재할 때 모델로 만든 자동 요약입니다. 문서를 고르는 데만 쓰고, 숫자와 사실은 list_document_units 와 get_document_unit 으로 원문을 읽거나 공시 표로 확인한 뒤 근거를 다세요."
 
-// autoPreview 는 공시 원문 목록에 붙일 자동 요약의 첫 문장이다. 문서를 열기 전에 고르기 쉽게 한다.
+// UploadSummaryNote 는 사용자가 telescope 에 올린 문서(kind internal)의 요약과 수치에 붙이는 말이다(#787, #791).
+// 자료 준비 때 모델이 원문을 요약하고 표 칸을 읽어 낸 것이고, 업로드 문서는 원문 단위가 없어 대조할 수 없다.
+const UploadSummaryNote = "이 요약과 수치(figures)는 사용자가 telescope 에 올린 자료를 모델이 요약하고 읽어 낸 자동 요약입니다. 업로드 문서는 원문 단위가 없어 대조할 수 없으니 사실로 인용하지 말고, 문서를 고르는 데만 쓰며, 숫자는 공시 표로 확인한 뒤 근거를 다세요."
+
+// autoSummary 는 요약이 telescope 가 모델로 만든 자동 요약인지 본다. 새 판은 summaryVersion 으로 알리고(#784),
+// 이 칸이 없는 옛 판은 공시 원문(dart)과 업로드 문서(자료 준비 때 모델이 만든 결과)에만 자동 요약이 있다.
+func (d serverDoc) autoSummary() bool {
+	return d.Summary != "" && (d.SummaryVersion != "" || d.Kind == "dart" || d.Uploaded)
+}
+
+// hasItems 는 JSON 목록이 비어 있지 않은지 본다.
+func hasItems(raw json.RawMessage) bool {
+	var xs []json.RawMessage
+	return json.Unmarshal(raw, &xs) == nil && len(xs) > 0
+}
+
+// autoPreview 는 문서 목록에 붙일 자동 요약의 첫 문장이다. 문서를 열기 전에 고르기 쉽게 한다.
 func (d serverDoc) autoPreview() string {
-	if d.Kind != "dart" {
+	if !d.autoSummary() {
 		return ""
 	}
 	for _, l := range strings.Split(d.Summary, "\n") {
@@ -814,6 +840,11 @@ func (s *svc) getDocument(ctx context.Context, args json.RawMessage) (any, error
 	out := d.card()
 	if d.ID.news() || d.Kind == "news" {
 		out["note"] = "뉴스 기사입니다. telescope에는 요약과 원문 주소만 있고 본문은 없습니다. 흐름을 보는 데만 쓰고, 숫자는 공시와 IR 자료로 확인해 주세요."
+		if d.Pending {
+			// 고른 뒤 아직 적재되지 않은 기사다(#768). 근거 번호와 카드로 쓸 수 있지만, 적재되면 요약이 바뀔 수 있다.
+			out["pending"] = true
+			out["note"] = "고른 뒤 아직 적재되지 않은 뉴스 기사입니다(적재 전). 근거 번호와 카드로 쓸 수 있지만, 요약은 네이버 설명이고 본문은 없습니다. 흐름을 보는 데만 쓰고, 숫자는 공시와 IR 자료로 확인해 주세요."
+		}
 	} else {
 		out["uploaded"] = d.Uploaded
 	}
@@ -822,10 +853,16 @@ func (s *svc) getDocument(ctx context.Context, args json.RawMessage) (any, error
 		if len([]rune(d.Summary)) > maxSummary {
 			out["summaryTruncated"] = true
 		}
-		if d.Kind == "dart" {
+		if d.autoSummary() && !d.Uploaded {
 			out["summaryNote"] = AutoSummaryNote
 		}
 	}
+	// 업로드 문서의 요약과 수치는 어느 판이든(summaryVersion 이 없는 main 과 #785 전에 만든 결과 포함) 모델이 만든 것이다.
+	// 요약 없이 수치만 있어도 붙인다.
+	if d.Uploaded && (d.Summary != "" || hasItems(d.Figures)) {
+		out["summaryNote"] = UploadSummaryNote
+	}
+	putStr(out, "summaryVersion", d.SummaryVersion)
 	putList(out, "figures", d.Figures, 40)
 	putList(out, "tags", d.Tags, 40)
 	return out, nil

@@ -78,7 +78,7 @@ func cachePath(id string) (string, error) {
 // contentProps 는 카드의 내용으로 견주는 필드다(행, 열, 고른 기간, 고친 값, 정렬, 원본 목록 등).
 // 아는 필드만 본다. 서버가 카드에 새 칸을 더해도(만든 곳 createdSource, 카드 구성 번호 cardPlanRunId 등)
 // 내용이 바뀐 것으로 잘못 알리지 않게 하기 위해서다.
-var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks", "spec"}
+var contentProps = []string{"tableId", "docId", "panel", "rows", "cols", "vcol", "edits", "sort", "sources", "path", "from", "to", "marks", "spec", "stamp"}
 
 // propsOf 는 카드에서 내용 필드만 골라 한 줄로 만든다. 값이 없는 필드는 뺀다.
 func propsOf(c map[string]any) string {
@@ -122,6 +122,9 @@ func snapshotOf(id string, d *detail) *snapshot {
 		}
 		if label == "" && str(c, "kind") == "calc" {
 			label = str(c, "title")
+		}
+		if label == "" && IsStamp(str(c, "kind")) {
+			label = "\"" + StampName(str(c, "stamp")) + "\""
 		}
 		s.Cards[strings.ToLower(str(c, "id"))] = snapCard{Kind: str(c, "kind"), X: num(c, "x"), Y: num(c, "y"), Label: label,
 			Text: str(c, "text"), Memo: str(c, "memo"), Props: props, By: personOf(c["createdBy"])}
@@ -294,7 +297,7 @@ const ownProps = "?"
 
 var kindName = map[string]string{"table": "공시 표 카드", "doc": "자료 카드", "dash": "대시보드 카드",
 	"memo": "메모 카드", "compare": "비교 카드", "chart": "시각화 카드", "file": "사내 자료 카드", "calc": "계산 카드",
-	"summary": "웹 AI 정리 카드", "analyst_view": "애널리스트 의견 카드(모델 기반 참고 의견)"}
+	"summary": "웹 AI 정리 카드", "analyst_view": "애널리스트 의견 카드(모델 기반 참고 의견)", "stamp": "도장"}
 
 func describe(id string, c snapCard) string {
 	name := kindName[c.Kind]
@@ -432,6 +435,10 @@ func (s *svc) changes(ctx context.Context, raw json.RawMessage) (any, error) {
 		o, had := old.Cards[cid]
 		if !had {
 			line := "카드 추가: " + describe(cid, c) + " " + pos(c.X, c.Y) + by(c.By)
+			if IsStamp(c.Kind) {
+				// 도장은 활동 로그에 남지 않아(#779) 찍은 사람은 카드의 createdBy 로만 안다
+				line = "도장 찍음: " + describe(cid, c) + " " + pos(c.X, c.Y) + by(c.By) + "\n  사용자의 반응 표시입니다. 근거가 아니니 가까운 카드를 다시 살펴볼 신호로만 읽습니다."
+			}
 			if c.Kind == "memo" && c.Text != "" {
 				line += "\n  글: " + cut(c.Text, maxText)
 			}

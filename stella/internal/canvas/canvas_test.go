@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"stella/internal/api"
+	"stella/internal/picked"
 	"stella/internal/tool"
 )
 
@@ -179,7 +180,9 @@ func setup(t *testing.T) *env {
 	dir := t.TempDir()
 	old := cacheDir
 	cacheDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { cacheDir = old })
+	oldPicked := picked.Dir
+	picked.Dir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { cacheDir = old; picked.Dir = oldPicked })
 	f := &fake{t: t}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -240,7 +243,7 @@ func isV4(s string) bool {
 func TestToolShapes(t *testing.T) {
 	e := setup(t)
 	want := []string{"list_canvases", "create_canvas", "open_canvas", "add_table_card", "add_document_card", "add_dashboard_card",
-		"add_memo", "add_question_memo", "add_internal_file_card", "add_calc_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo", "mark_card",
+		"add_memo", "add_question_memo", "add_summary_memo", "add_internal_file_card", "add_calc_card", "create_compare_card", "link_cards", "unlink_cards", "move_card", "remove_card", "update_memo", "mark_card",
 		"send_canvas_events", "canvas_changes", "get_analyst_view", "start_analyst_view", "find_people", "list_canvas_members", "share_canvas"}
 	if len(e.tools) != len(want) {
 		t.Fatalf("도구 수 %d, 기대 %d", len(e.tools), len(want))
@@ -333,8 +336,13 @@ func TestAddCardsPlacement(t *testing.T) {
 	}
 	// 적재되지 않은 기사(가짜 서버에서 404 C002)는 카드로 올리지 않는다.
 	n := len(e.f.posts)
-	if _, err := e.call("add_document_card", `{"doc_id":"news:00112233aabbccdd"}`); err == nil || !strings.Contains(err.Error(), "적재되지 않은 기사") {
+	if _, err := e.call("add_document_card", `{"doc_id":"news:00112233aabbccdd"}`); err == nil || !strings.Contains(err.Error(), "pick_live_news") {
 		t.Errorf("적재 전 기사 = %v", err)
+	}
+	// 고른 기사인데 이 서버에서는 아직 열리지 않으면(main 판) 다음 적재 뒤에 열린다고 알린다
+	picked.Remember("news:00112233aabbccdd")
+	if _, err := e.call("add_document_card", `{"doc_id":"news:00112233AABBCCDD"}`); err == nil || !strings.Contains(err.Error(), "다음 적재 뒤에") {
+		t.Errorf("고른 기사 = %v", err)
 	}
 	if _, err := e.call("add_document_card", `{"doc_id":"news:12"}`); err == nil || !strings.Contains(err.Error(), "16자리") {
 		t.Errorf("모양이 틀린 기사 번호 = %v", err)

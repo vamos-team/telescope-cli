@@ -392,3 +392,23 @@ func TestPerShareRowsKeepUnit(t *testing.T) {
 		}
 	}
 }
+
+// 도장(#763)은 이름으로 보이고, 반응 표시라 근거가 아니라고 알린다.
+func TestStampCard(t *testing.T) {
+	m, _ := open(t)
+	m.cards["s1"] = &card{id: "s1", kind: "stamp", stamp: "수정 필요"}
+	m.order = append(m.order, "s1")
+	m.build()
+	if KindOf("stamp").Name != "도장" || m.title(m.cards["s1"]) != "수정 필요" {
+		t.Fatalf("도장 이름 = %q, %q", KindOf("stamp").Name, m.title(m.cards["s1"]))
+	}
+	for i, r := range m.rows {
+		if r.cardID == "s1" {
+			m.sel = i
+		}
+	}
+	got := strings.Join(m.detailLines(80), "\n")
+	if !strings.Contains(got, "도장  수정 필요") || !strings.Contains(got, "반응 도장") {
+		t.Errorf("도장 내용 = %s", got)
+	}
+}

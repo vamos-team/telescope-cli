@@ -168,7 +168,13 @@ func (l Local) create(name, quarter string, from *detail) (*detail, error) {
 		if d.Meta.Quarter == "" {
 			d.Meta.Quarter = from.Meta.Quarter
 		}
+		skipped := map[string]bool{}
 		for _, c := range from.Cards {
+			if IsStamp(str(c, "kind")) {
+				// 도장은 telescope 웹 화면의 반응 표시라 내 컴퓨터 페이지에는 가져오지 않는다
+				skipped[strings.ToLower(str(c, "id"))] = true
+				continue
+			}
 			if e, ok := c["edits"].(map[string]any); (ok && len(e) > 0) || c["sort"] != nil {
 				d.Warnings = append(d.Warnings, "표 카드의 고친 값과 정렬은 복사하지 않았습니다: "+str(c, "tableId"))
 			}
@@ -184,7 +190,13 @@ func (l Local) create(name, quarter string, from *detail) (*detail, error) {
 			}
 			d.Cards = append(d.Cards, n)
 		}
+		if len(skipped) > 0 {
+			d.Warnings = append(d.Warnings, fmt.Sprintf("도장 %d개는 telescope 웹 화면의 반응 표시라 복사하지 않았습니다.", len(skipped)))
+		}
 		for _, x := range from.Links {
+			if skipped[strings.ToLower(x.Source)] || skipped[strings.ToLower(x.Target)] {
+				continue
+			}
 			d.Links = append(d.Links, link{ID: x.ID, Source: x.Source, Target: x.Target, Memo: x.Memo})
 		}
 	}

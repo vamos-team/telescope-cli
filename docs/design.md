@@ -31,14 +31,14 @@
 
 | 묶음 | 도구 |
 |---|---|
-| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `search_live_news`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard`, `get_analyst_insight`, `calculate` |
-| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `add_question_memo`, `add_internal_file_card`(내 컴퓨터 페이지만), `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `mark_card`·`add_calc_card`(내 컴퓨터 페이지만), `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas`, `get_analyst_view`, `start_analyst_view` |
+| 조회 | `search_filing_tables`, `get_filing_table`, `list_filing_tables`, `get_document_table`, `list_documents`, `search_live_news`, `pick_live_news`, `get_document`, `list_document_units`, `get_document_unit`, `search_documents`, `find_in_document`, `list_metric_keys`, `get_dashboard`, `get_analyst_insight`, `calculate` |
+| 페이지 | `list_canvases`, `create_canvas`, `open_canvas`, `add_table_card`, `add_document_card`, `add_dashboard_card`, `add_memo`, `add_question_memo`, `add_summary_memo`, `add_internal_file_card`(내 컴퓨터 페이지만), `create_compare_card`, `link_cards`, `unlink_cards`, `move_card`, `remove_card`, `update_memo`, `mark_card`·`add_calc_card`(내 컴퓨터 페이지만), `send_canvas_events`, `canvas_changes`, `find_people`, `list_canvas_members`, `share_canvas`, `get_analyst_view`, `start_analyst_view` |
 | 보고서 | `write_report` |
 | 사내 자료 | `list_internal_files`, `read_internal_file`, `search_internal_files` (폴더를 정했을 때만) |
 
 ## 작업 중인 페이지
 
-stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 페이지에 올리고, 새 페이지는 사용자가 분명히 말했을 때만 만듭니다. 질문에서 시작한 분석을 올릴 때는 telescope 웹의 AI 카드 구성처럼 묶음 맨 앞에 질문 메모를 둡니다. 첫 줄은 에이전트가 질문을 줄인 주제(비슷한 질문끼리 묶여 보이게 하려는 것이라 AI 글을 사용자 메모로 남기지 않는 규칙의 예외로 둡니다)이고, 그 아래는 사용자가 친 질문을 도구가 그대로 붙이며, 메모는 사용자 이름으로 남고 시작 카드와 이어집니다. `stella page`, `/page`로 바꿉니다.
+stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메모는 그 페이지에 올리고, 새 페이지는 사용자가 분명히 말했을 때만 만듭니다. 질문에서 시작한 분석을 올릴 때는 telescope 웹의 AI 카드 구성처럼 묶음 맨 앞에 질문 메모를 둡니다. 첫 줄은 에이전트가 질문을 줄인 주제(비슷한 질문끼리 묶여 보이게 하려는 것이라 AI 글을 사용자 메모로 남기지 않는 규칙의 예외로 둡니다)이고, 그 아래는 사용자가 친 질문을 도구가 그대로 붙이며, 메모는 사용자 이름으로 남고 시작 카드와 이어집니다. 고른 카드를 "정리해 줘", "요약해 줘"라고 하면 에이전트가 카드를 읽고 쓴 요약을 `add_summary_memo`로 붙입니다. 모양은 웹 AI 요약 카드와 같게(제목, 회사별로 한 줄에 사실 하나, "AI 해석", 근거 카드 수와 기준 분기) 도구가 짜고, 첫 줄의 "stella 요약"으로 사용자가 쓴 메모와 가리며, 근거 카드와 선으로 잇습니다. 웹 화면의 도장(`stamp`, 반응 표시)은 이름만 보이고 근거로 쓰거나 잇거나 메모를 달지 않으며, stella는 찍지 않고 내 컴퓨터 페이지로 복사하지도 않습니다. `stella page`, `/page`로 바꿉니다.
 
 페이지는 두 가지입니다. **telescope 페이지**(번호가 숫자)는 서버에 있고 함께 씁니다. 사내 자료는 올리지 않습니다. **내 컴퓨터 페이지**(번호가 L로 시작)는 설정 폴더 아래 `pages/`에 파일 하나로 두고 서버로 보내지 않습니다. 사내 자료를 메모와 사내 자료 카드(파일 경로와 줄 범위만 담고 내용은 볼 때마다 읽음)로 올릴 수 있습니다. 공시 표와 문서 카드는 번호만 담아 telescope에서 읽습니다. 서버 페이지에서 한 번 복사해 올 수 있고, 거꾸로 올리지는 않습니다. 공유, 표 정렬과 칸 값 고치기는 telescope 페이지에서만 됩니다. 브라우저로 열면 telescope 페이지는 telescope 웹 화면이, 내 컴퓨터 페이지는 위의 브라우저 화면이 열립니다. 내 컴퓨터 페이지를 바탕으로 만든 보고서에는 늘 "사내 자료 포함"이 붙습니다.
 
@@ -48,7 +48,7 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 - 에이전트의 행동을 코드로 묶는 장치 (단계, 번호표, 주장 장부, 멈춤 기준)
 - 내 컴퓨터 페이지의 브라우저 화면 말고는 자체 웹 화면을 두지 않습니다. 내 컴퓨터 페이지는 사내 자료를 담기 위한 것만 두고, telescope 페이지와 맞추거나 함께 쓰는 기능은 만들지 않습니다. 보고서 파일은 내보낸 결과물일 뿐이고, stella가 다시 읽어 작업하지 않습니다
 - telescope의 DB나 내부 경로에 직접 붙기
-- telescope 웹 화면의 AI(AI 정리 `/api/v1/summaries`, 카드 구성 `/api/v1/card-plans`, 검토 `/api/v1/analyses`) 경로 부르기. AI 정리 카드(`summary`)는 페이지에 적힌 글만 "웹 AI"로 보이고, 근거와 보고서 메모로 쓰지 않으며, stella가 만들거나 고치지 않습니다. 애널리스트 의견(`/api/v1/analyst-views`, `/api/v1/analyst-insights`)은 예측모델(Jupeter)의 신호라 예외로 읽고, 회사의 흐름·전망·투자 판단을 물으면 에이전트가 스스로 읽어 답 끝에 따로 붙이고, 사용자가 부탁하면 만들어 카드(`analyst_view`)로 올리며, "모델 기반 참고 의견"으로만 말하고 보고서에는 근거 번호 없는 참고 상자로 넣습니다. 그 신호를 웹 AI가 풀어 쓴 글은 근거로 쓰지 않습니다. 웹 AI 카드의 근거 선을 바꾸면 웹 화면에 "근거 바뀜"이 보일 수 있다고 알립니다. 서버는 이 도구를 보낸 곳 `stela`로 웹(`web`)과 가릅니다
+- telescope 웹 화면의 AI(AI 정리 `/api/v1/summaries`, 카드 구성 `/api/v1/card-plans`, 검토 `/api/v1/analyses`) 경로 부르기. AI 정리 카드(`summary`)는 페이지에 적힌 글만 "웹 AI"로 보이고, 근거와 보고서 메모로 쓰지 않으며, stella가 만들거나 고치지 않습니다. 카드 요약은 웹 AI 대신 에이전트가 직접 써서 같은 모양의 메모로 붙입니다(telescope 문서의 `summarize_cards` 제안, #627은 받지 않습니다). 애널리스트 의견(`/api/v1/analyst-views`, `/api/v1/analyst-insights`)은 예측모델(Jupeter)의 신호라 예외로 읽고, 회사의 흐름·전망·투자 판단을 물으면 에이전트가 스스로 읽어 답 끝에 따로 붙이고, 사용자가 부탁하면 만들어 카드(`analyst_view`)로 올리며, "모델 기반 참고 의견"으로만 말하고 보고서에는 근거 번호 없는 참고 상자로 넣습니다. 그 신호를 웹 AI가 풀어 쓴 글은 근거로 쓰지 않습니다. 웹 AI 카드의 근거 선을 바꾸면 웹 화면에 "근거 바뀜"이 보일 수 있다고 알립니다. 서버는 이 도구를 보낸 곳 `stela`로 웹(`web`)과 가릅니다
 
 ## telescope에 기대는 것
 
@@ -56,15 +56,15 @@ stella는 페이지 하나를 "작업 중"으로 기억합니다. 카드와 메�
 |---|---|
 | 문서 내용 검색 (`GET /api/v1/documents/search`) | 반영됨. `search_documents`가 씁니다. 그림을 모델이 읽은 쪽(일부 IR 자료)은 판독 표시가 붙은 채 검색 저장소에 들어 있어 평소 질문으로는 잘 나오지 않습니다. 그래서 질문 앞에 같은 표시를 붙여 한 번 더 찾아 합칩니다. telescope가 표시를 빼고 다시 적재하면 이 두 번째 검색을 없앱니다 |
 | 계정별·분기별 수치와 계정 키 목록 | 반영됨. 터미널 도구용 경로(`GET /api/v1/financials/metrics`)를 `get_dashboard`가 씁니다. 주석 표는 아직 낱말로 찾지 못하고 주석 번호로만 엽니다 |
-| 뉴스 | 목록과 요약은 반영됨(문서 번호가 `news:`로 시작). 적재 전 최신 기사는 실시간 검색(`GET /api/v1/news/live`)을 `search_live_news`가 씁니다. 적재 전 기사는 근거 번호와 카드로 쓰지 않고, 고르기(적재 요청)는 하지 않습니다. 본문을 읽는 공개 경로는 아직 없어 흐름을 보는 데만 씁니다 |
-| 공시 원문 요약 | 반영됨(#645). 적재 때 모델이 만든 자동 요약이라 "자동 요약"으로 구분해 보이고, 문서를 고르는 데만 쓰며 근거로 쓰지 않습니다 |
+| 뉴스 | 목록과 요약은 반영됨(문서 번호가 `news:`로 시작). 적재 전 최신 기사는 실시간 검색(`GET /api/v1/news/live`, 최신순·관련도순)을 `search_live_news`가 씁니다. 찾기만 한 기사는 근거 번호와 카드로 쓰지 않고, 근거로 쓸 기사만 `pick_live_news`로 골라(`POST /api/v1/news/live/pins`, 모두의 적재 판에 남으니 고른 것을 알립니다) 씁니다. 고른 기사는 바로 "적재 전"으로 열리거나(#768) 다음 적재 뒤에 열립니다. 본문을 읽는 공개 경로는 아직 없어 흐름을 보는 데만 씁니다 |
+| 문서 자동 요약 | 반영됨(#645, #784). 모델이 만든 요약(`summaryVersion`이 있거나 공시 원문)과 사용자가 올린 문서의 요약·수치(#791)는 "자동 요약"으로 구분해 보이고, 문서를 고르는 데만 쓰며 근거로 쓰지 않습니다 |
 | 오래 유지되는 로그인 (리프레시 토큰) | 반영됨. 한 번 로그인하면 14일 동안 유지됩니다 |
 
 ## 알아 둘 것
 
 - 에이전트는 파일을 직접 쓰지 못합니다. 보고서와 내 컴퓨터 페이지는 도구가 정해진 폴더에만 씁니다. 사내 자료의 내용은 보고서와 내 컴퓨터 페이지에는 넣을 수 있고, telescope 페이지와 서버로는 보내지 않습니다. 에이전트의 기본 읽기 도구는 사내 자료 폴더 안에서도 숨김 파일(.env, .git 등)을 읽지 못합니다.
 - 보고서의 그림은 telescope가 주는 10종(SKT, KT, LGU+)과 stella가 계산한 계산 칸입니다. 계산 카드는 telescope 웹이 모르는 종류라 내 컴퓨터 페이지에만 올립니다.
-- 조회한 내용과 페이지의 카드·메모, 그리고 에이전트가 사내 자료 폴더에서 읽은 내용은 에이전트 모델(Claude)로 전송됩니다. 사내 자료는 telescope 서버로는 보내지 않습니다. 실시간 뉴스 검색어는 telescope를 거쳐 네이버로 가므로 사내 자료의 말을 넣지 않습니다.
+- 조회한 내용과 페이지의 카드·메모, 그리고 에이전트가 사내 자료 폴더에서 읽은 내용은 에이전트 모델(Claude)로 전송됩니다. 사내 자료는 telescope 서버로는 보내지 않습니다. 실시간 뉴스 검색어와 고른 기사의 검색어는 telescope를 거쳐 네이버와 적재 기록으로 가므로 사내 자료의 말을 넣지 않습니다.
 - 페이지 조작은 로그인한 사용자의 권한으로 기록됩니다.
 - 이 도구의 예전 이름은 stela입니다. telescope는 페이지 변경의 출처를 `stela`라는 값으로 기록하므로(#561), 이름을 바꾼 뒤에도 `X-Client-Source: stela`를 그대로 보냅니다. 예전 이름의 설정 폴더와 키체인 값은 처음 켤 때 새 이름으로 옮깁니다.
 - 페이지 공유는 소유자만 바꿀 수 있고, 초대는 수락 없이 바로 반영됩니다. 사람을 찾으면 이름, 부서, 직무가 에이전트 모델로 전송됩니다(사번은 보내지 않습니다).

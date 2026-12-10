@@ -42,6 +42,8 @@ func Activity(tool string, in map[string]any) string {
 		return with("telescope에서 문서를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
 	case "search_live_news":
 		return with("네이버에서 적재 전 최신 뉴스를 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
+	case "pick_live_news":
+		return "근거로 쓸 기사를 골라 telescope 에 남깁니다"
 	case "get_document":
 		return "문서 정보를 확인합니다"
 	case "list_document_units":
@@ -96,6 +98,8 @@ func Activity(tool string, in map[string]any) string {
 		return "telescope 에서 애널리스트 의견을 만듭니다(1~2분)"
 	case "add_question_memo":
 		return "질문의 주제를 메모로 남기고 시작 카드와 잇습니다"
+	case "add_summary_memo":
+		return with("고른 카드를 요약 메모로 정리하고 잇습니다", arg(in, "title"))
 	case "create_compare_card":
 		return "비교 카드를 만듭니다"
 	case "link_cards":

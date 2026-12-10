@@ -70,6 +70,8 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	minX, minY := math.Inf(1), math.Inf(1)
+	stamps := 0
+	kept := targets[:0:0]
 	for _, t := range targets {
 		c := findCard(d, t)
 		if c == nil {
@@ -78,8 +80,15 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 		if IsWebAI(str(c, "kind")) {
 			return nil, errors.New("웹 AI 카드(AI 정리, 애널리스트 의견)에는 질문 메모를 잇지 않습니다. 그 카드가 근거로 삼은 표나 문서 카드를 넣어 주세요")
 		}
+		if IsStamp(str(c, "kind")) {
+			// 서버는 도장에 선을 받지 않아 묶음 전체가 실패한다. 도장만 빼고 나머지로 만든다
+			stamps++
+			continue
+		}
+		kept = append(kept, t)
 		minX, minY = math.Min(minX, num(c, "x")), math.Min(minY, num(c, "y"))
 	}
+	targets = kept
 
 	text := topic
 	question, clipped := "", false
@@ -130,6 +139,9 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 	out["card_id"], out["x"], out["y"] = cid, e["x"], e["y"]
 	out["text"] = text
 	var notes []string
+	if stamps > 0 {
+		notes = append(notes, fmt.Sprintf("도장 %d개는 반응 표시라 잇지 않았습니다.", stamps))
+	}
 	if len(links) > 0 && !IsLocal(id) {
 		// 그사이 다른 사람이 시작 카드를 지웠으면 서버는 그 선만 말없이 건너뛴다. 실제로 생긴 선만 알린다
 		if d2, err := s.get(ctx, id); err == nil {

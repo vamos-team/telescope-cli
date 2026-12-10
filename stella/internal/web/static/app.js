@@ -16,7 +16,7 @@
   var KIND = {
     memo: ["메모", "memo"], table: ["공시 표", "table"], doc: ["문서", "doc"], file: ["사내 자료", "file"],
     compare: ["비교", "other"], chart: ["시각화", "other"], dash: ["지표", "other"], calc: ["계산", "calc"],
-    summary: ["웹 AI 정리", "ai"], analyst_view: ["애널리스트 의견", "ai"]
+    summary: ["웹 AI 정리", "ai"], analyst_view: ["애널리스트 의견", "ai"], stamp: ["도장", "other"]
   };
 
   // ---- 메모 색 ----

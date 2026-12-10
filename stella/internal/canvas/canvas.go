@@ -163,6 +163,8 @@ func explain(err error) error {
 		msg = "다른 곳에서 같은 글을 먼저 고쳤습니다. open_canvas 로 지금 글을 확인한 뒤 다시 시도해 주세요"
 	case "K004":
 		msg = "다른 사람이 단 메모는 고치거나 지울 수 없습니다"
+	case "K005":
+		msg = "다른 사람이 찍은 도장은 옮기거나 지울 수 없습니다"
 	case "C001":
 		msg = "보낸 값이 올바르지 않습니다"
 		if e.Message != "" {
@@ -283,6 +285,11 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	}
 	if n := webAINote[str(c, "kind")]; n != "" {
 		v["note"] = n
+	}
+	if IsStamp(str(c, "kind")) {
+		v["stamp"] = str(c, "stamp")
+		v["stamp_name"] = StampName(str(c, "stamp"))
+		v["note"] = stampNote
 	}
 	if r := runOf(c); r > 0 && str(c, "kind") == "analyst_view" {
 		v["run_id"] = r
@@ -585,8 +592,9 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		{
 			Name: "open_canvas",
 			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
-				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, calc 계산(내 컴퓨터 페이지만, title 과 계산 규격 spec), summary 웹 AI 정리, analyst_view 애널리스트 의견(모델 기반 참고 의견)), 좌표, 메모 글을 돌려주고, " +
+				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, calc 계산(내 컴퓨터 페이지만, title 과 계산 규격 spec), summary 웹 AI 정리, analyst_view 애널리스트 의견(모델 기반 참고 의견), stamp 사용자가 찍은 반응 도장(stamp_name 이 도장 이름)), 좌표, 메모 글을 돌려주고, " +
 				"summary 와 analyst_view 카드는 telescope 웹 화면의 AI 가 만든 카드(AI 정리, 예측 모델의 투자의견)입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
+				"stamp 카드는 근거가 아니고 잇거나 메모를 달 수 없습니다. \"수정 필요\", \"검토 요청\" 같은 도장은 가까운 카드를 다시 살펴볼 신호로 읽습니다. " +
 				"연결마다 link_id 와 양 끝 카드를 돌려줍니다. 긴 메모는 앞부분만 보여 줍니다. " +
 				"다른 도구에 넣을 card_id 와 link_id 는 여기서 얻습니다. 이때 읽은 상태가 canvas_changes 의 비교 기준이 됩니다.",
 			Schema: tool.Object(withCanvas(map[string]any{})),
@@ -650,6 +658,27 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"with_question": tool.Prop("boolean", "사용자가 친 질문을 주제 아래에 붙일지 정합니다. 기본은 true 입니다. 이번 문장이 \"페이지에 정리해 줘\"처럼 질문이 아니거나, telescope 페이지인데 사내 자료의 내용이 섞였으면 false 로 합니다."),
 			}), "topic"),
 			Run: s.addQuestion,
+		},
+		{
+			Name: "add_summary_memo",
+			Description: "사용자가 페이지의 카드를 골라 \"정리해 줘\", \"요약해 줘\"라고 하면, 에이전트가 그 카드를 읽고 쓴 요약을 telescope 웹 화면의 AI 요약 카드와 같은 모양의 메모로 붙입니다. " +
+				"메모는 첫 줄 \"stella 요약 · 제목\", 묶음(회사)별 개조식 사실, \"AI 해석\", 근거 카드 수와 기준 분기 순서로 이 도구가 짜고, 근거 카드마다 메모로 선을 잇습니다. 웹 화면의 AI 요약은 부르지 않습니다. " +
+				"points 에는 카드에서 읽은 사실만 한 줄에 하나씩, 서술어 없이 명사·숫자로 끝나게 씁니다(예: \"2025년 연결 영업수익 282,441.6억원, 2024년 대비 6.9% 증가\"). 원인 단정, 판정, 전망, 권고는 쓰지 않습니다. group 에 회사 이름(SKT, KT, LGU+)을 넣으면 그 회사 묶음 아래에 놓이고, 회사 간 비교는 \"비교\", 문서에서 읽은 사실은 \"문서\"로 묶습니다. 회사 묶음 안의 줄에는 회사 이름을 다시 쓰지 않습니다. " +
+				"interpretation 에는 카드끼리 이어 본 해석을 0~3개, 항목마다 \"~습니다\"체 1~2문장으로 씁니다(회사·기간 간 움직임이 같은지 엇갈리는지, 문서가 밝힌 원인과 수치의 연결). 권고, 투자의견, 스스로의 전망은 쓰지 않습니다. " +
+				"숫자는 도구로 읽은 값만 쓰고, 비율과 증감은 calculate 의 display 를 그대로 씁니다. 근거 표시([…])와 **, == 는 메모에 그대로 보이므로 넣지 않습니다(넣어도 지웁니다). " +
+				"웹 AI 카드와 도장은 근거가 아니라 card_ids 에서 빼고 잇습니다. " + privacyNote + " " +
+				"새 메모의 card_id, 좌표, 적힌 글, 만든 선의 link_ids 를 돌려줍니다.",
+			Schema: tool.Object(withPos(map[string]any{
+				"title": tool.Prop("string", "요약의 제목입니다. 24자 안의 한 줄로, 회사와 계정·주제를 담습니다. 예: SKT 감가상각비·영업이익 요약"),
+				"points": map[string]any{"type": "array", "description": "요약 본문의 사실 목록입니다(30줄까지). 한 항목이 메모의 한 줄입니다.",
+					"items": map[string]any{"type": "object", "properties": map[string]any{
+						"group": tool.Prop("string", "묶음 이름입니다. SKT, KT, LGU+ 같은 회사 이름이나 \"비교\", \"문서\"를 넣습니다. 비우면 묶음 없이 맨 앞에 둡니다."),
+						"text":  tool.Prop("string", "사실 한 줄입니다(300자까지). 서술어 없이 명사·숫자로 끝냅니다."),
+					}, "required": []string{"text"}}},
+				"interpretation": arrayOf("string", "AI 해석 항목입니다(0~3개, 항목마다 \"~습니다\"체 1~2문장). 덧붙일 해석이 없으면 비웁니다."),
+				"card_ids":       arrayOf("string", "요약한 카드의 card_id 목록입니다(50장까지). 메모가 이 카드들과 선으로 이어지고, 이 카드들의 오른쪽에 놓입니다."),
+			}), "title", "points", "card_ids"),
+			Run: s.addSummaryMemo,
 		},
 		{
 			Name: "add_internal_file_card",

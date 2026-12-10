@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"stella/internal/api"
+	"stella/internal/picked"
 	"stella/internal/tool"
 )
 
@@ -32,7 +33,7 @@ func newFake(t *testing.T) (*fake, []tool.Tool) {
 		f.seen = append(f.seen, r)
 		f.paths = append(f.paths, r.URL.EscapedPath())
 		f.mu.Unlock()
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && !(r.Method == http.MethodPost && r.URL.Path == "/api/v1/news/live/pins") {
 			t.Errorf("GET 이 아닌 요청: %s %s", r.Method, r.URL.Path)
 		}
 		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
@@ -49,6 +50,10 @@ func newFake(t *testing.T) (*fake, []tool.Tool) {
 		h(w, r)
 	}))
 	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	oldPicked := picked.Dir
+	picked.Dir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { picked.Dir = oldPicked })
 	f.url = srv.URL
 	c := api.New(srv.URL, func() (string, error) { return "test-token", nil })
 	return f, Tools(c)
@@ -97,7 +102,7 @@ func call(t *testing.T, tools []tool.Tool, name, args string) (map[string]any, e
 func TestToolsShape(t *testing.T) {
 	_, tools := newFake(t)
 	want := []string{"search_filing_tables", "get_filing_table", "list_filing_tables", "get_document_table",
-		"list_documents", "search_live_news", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_metric_keys", "get_dashboard"}
+		"list_documents", "search_live_news", "pick_live_news", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_metric_keys", "get_dashboard"}
 	if len(tools) != len(want) {
 		t.Fatalf("도구 수 = %d", len(tools))
 	}
@@ -312,8 +317,9 @@ func TestListAndGetDocument(t *testing.T) {
 	if res["documentId"].(float64) != 21 || res["uploaded"] != true || res["summaryTruncated"] != true || len(res["figures"].([]any)) != 1 {
 		t.Errorf("doc = %v", res)
 	}
-	if res["summaryNote"] != nil {
-		t.Errorf("공시 원문이 아닌데 자동 요약 안내가 붙음: %v", res["summaryNote"])
+	// main 의 응답 모양(summaryVersion 없음)이어도 업로드 문서의 요약과 수치는 모델이 만든 것이라 안내를 붙인다
+	if res["summaryNote"] != UploadSummaryNote {
+		t.Errorf("업로드 문서에 업로드 요약 안내가 없음: %v", res["summaryNote"])
 	}
 	if _, err := call(t, tools, "get_document", `{}`); err == nil {
 		t.Error("번호 없는 요청을 받음")
@@ -759,7 +765,7 @@ func TestSearchLiveNews(t *testing.T) {
 		t.Errorf("쿼리 = %v", q)
 	}
 	a := res["articles"].([]any)[0].(map[string]any)
-	if a["title"] != "요금제 개편" || a["publisher"] != "가나일보" || a["id"] != nil || a["item"] != nil || res["note"] == nil {
+	if a["title"] != "요금제 개편" || a["publisher"] != "가나일보" || a["id"] != "news:00112233aabbccdd" || a["item"] != nil || res["note"] == nil {
 		t.Errorf("결과 = %v", res)
 	}
 	for _, bad := range []string{`{"company":"삼성","q":"x"}`, `{"company":"KT","q":"  "}`, `{"company":"KT","q":"` + strings.Repeat("가", 101) + `"}`} {
@@ -777,5 +783,135 @@ func TestSearchLiveNews(t *testing.T) {
 	}
 	if _, err := call(t, tools, "search_live_news", `{"company":"KT","q":"5G"}`); err == nil || !strings.Contains(err.Error(), "1분에 10번") {
 		t.Errorf("횟수 제한 = %v", err)
+	}
+}
+
+// 기사 고르기(#686 공개 POST /api/v1/news/live/pins): 검색이 준 item 을 그대로 보내고, 판에 따라 바로 열리거나(develop, pending)
+// 다음 적재 뒤에 열린다(main, C002). 도구 서버가 새로 떠 검색 결과를 모르면 같은 검색을 한 번 다시 한다.
+func TestPickLiveNews(t *testing.T) {
+	f, tools := newFake(t)
+	const id = "news:00112233aabbccdd"
+	item := map[string]any{"title": "요금제 <b>개편</b>", "originallink": "https://example.com/a", "link": "https://n.news/a", "pubDate": "Wed, 09 Dec 2026 10:00:00 +0900"}
+	f.data("/api/v1/news/live", map[string]any{"items": []any{map[string]any{"id": id, "kind": "news", "company": "SKT",
+		"title": "요금제 개편", "publisher": "가나일보", "date": "2026-12-09", "summary": "새 요금제", "url": "https://example.com/a", "item": item}}})
+	var pinBody map[string]any
+	pinStatus := 202
+	f.routes["/api/v1/news/live/pins"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("고르기 메서드 = %s", r.Method)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&pinBody)
+		if pinStatus == 429 {
+			fail(w, 429, "D003", "요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.", nil)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(202)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"articleId": id, "note": "고른 기사는 다음 데이터 적재 뒤 자료 검색과 카드에서 열 수 있어요."}})
+	}
+	// develop: 고르자마자 적재 전 표시와 함께 열린다
+	f.data("/api/v1/documents/"+id, map[string]any{"id": id, "kind": "news", "title": "요금제 개편", "publisher": "가나일보", "date": "2026-12-09", "pending": true})
+
+	if _, err := call(t, tools, "search_live_news", `{"company":"SKT","q":"요금제","sort":"sim"}`); err != nil {
+		t.Fatal(err)
+	}
+	if q := f.seen[len(f.seen)-1].URL.Query(); q.Get("sort") != "sim" {
+		t.Errorf("정렬 = %v", q)
+	}
+	if _, err := call(t, tools, "search_live_news", `{"company":"SKT","q":"요금제","sort":"latest"}`); err == nil {
+		t.Error("모르는 정렬을 받았습니다")
+	}
+	n := len(f.seen)
+	res, err := call(t, tools, "pick_live_news", `{"company":"skt","q":"요금제","sort":"sim","ids":["NEWS:00112233AABBCCDD"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.seen[n].URL.Path != "/api/v1/news/live/pins" {
+		t.Errorf("기억한 검색 결과가 있는데 다시 찾았습니다: %s", f.seen[n].URL.Path)
+	}
+	if pinBody["company"] != "SKT" || pinBody["query"] != "요금제" {
+		t.Errorf("고르기 본문 = %v", pinBody)
+	}
+	if got, _ := json.Marshal(pinBody["item"]); !strings.Contains(string(got), "originallink") || !strings.Contains(string(got), "pubDate") {
+		t.Errorf("item 을 그대로 보내지 않았습니다: %s", got)
+	}
+	p := res["picked"].([]any)[0].(map[string]any)
+	if p["id"] != id || p["status"] != "opened" || p["pending"] != true || !strings.Contains(res["note"].(string), "공용") {
+		t.Errorf("고른 결과 = %v", res)
+	}
+	if !picked.Has(id) {
+		t.Error("고른 기사를 기억하지 않았습니다")
+	}
+	// 열어 보면 적재 전 표시가 붙는다
+	doc, err := call(t, tools, "get_document", `{"documentId":"`+id+`"}`)
+	if err != nil || doc["pending"] != true || !strings.Contains(doc["note"].(string), "적재 전") {
+		t.Errorf("적재 전 기사 열기 = %v, %v", doc, err)
+	}
+
+	// main: 새로 뜬 도구 서버(검색 결과 모름) → 같은 검색을 다시 하고 고른다. 문서는 아직 C002
+	c := api.New(f.url, func() (string, error) { return "test-token", nil })
+	fresh := Tools(c)
+	delete(f.routes, "/api/v1/documents/"+id)
+	n = len(f.seen)
+	res, err = call(t, fresh, "pick_live_news", `{"company":"SKT","q":"요금제","ids":["`+id+`"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.seen[n].URL.Path != "/api/v1/news/live" {
+		t.Errorf("검색을 다시 하지 않았습니다: %s", f.seen[n].URL.Path)
+	}
+	p = res["picked"].([]any)[0].(map[string]any)
+	if p["status"] != "after_load" || !strings.Contains(res["note"].(string), "다음 적재 뒤에") {
+		t.Errorf("적재 뒤 열리는 기사 = %v", res)
+	}
+	// 근거 확인도 고른 기사라고 알린다
+	if pr := Describe(context.Background(), c, []Ref{{Doc: id}}); pr[0].OK || !strings.Contains(pr[0].Text, "골랐지만") {
+		t.Errorf("고른 기사 근거 = %+v", pr)
+	}
+
+	for _, bad := range []string{`{"company":"SKT","q":"요금제","ids":[]}`, `{"company":"SKT","q":"요금제","ids":["news:12"]}`,
+		`{"company":"SKT","q":"요금제","ids":["news:ffffffffffffffff"]}`,
+		`{"company":"SKT","q":"요금제","ids":["news:0000000000000001","news:0000000000000002","news:0000000000000003","news:0000000000000004","news:0000000000000005","news:0000000000000006"]}`} {
+		if _, err := call(t, tools, "pick_live_news", bad); err == nil {
+			t.Errorf("잘못된 고르기를 받음: %s", bad)
+		}
+	}
+	pinStatus = 429
+	if _, err := call(t, tools, "pick_live_news", `{"company":"SKT","q":"요금제","ids":["`+id+`"]}`); err == nil || !strings.Contains(err.Error(), "1분에 20번") {
+		t.Errorf("고르기 횟수 제한 = %v", err)
+	}
+}
+
+// 자동 요약 판별(#784 summaryVersion)과 업로드 문서의 모델 요약(#787, #791)
+func TestDocumentAutoSummary(t *testing.T) {
+	f, tools := newFake(t)
+	f.data("/api/v1/documents/31", map[string]any{"id": 31, "kind": "internal", "title": "사내 업로드", "publisher": "사내 업로드", "uploaded": true,
+		"summary": "모델이 쓴 요약", "summaryVersion": "upload-summary-1:m", "figures": []any{map[string]any{"label": "매출", "value": "1"}}})
+	f.data("/api/v1/documents/32", map[string]any{"id": 32, "kind": "ir", "title": "IR", "summary": "IR 요약", "summaryVersion": "ir-summary-1:m"})
+	f.data("/api/v1/documents/33", map[string]any{"id": 33, "kind": "ir", "title": "IR", "summary": "사람이 쓴 설명"})
+	f.data("/api/v1/documents/34", map[string]any{"id": 34, "kind": "dart", "title": "사업보고서", "summary": "옛 판 요약"})
+	// main 의 응답 모양: summaryVersion 칸이 없는 업로드 문서, 요약 없이 수치만 있는 업로드 문서, 아무것도 없는 업로드 문서
+	f.data("/api/v1/documents/35", map[string]any{"id": 35, "kind": "internal", "title": "사내 업로드", "uploaded": true,
+		"summary": "모델이 쓴 요약", "figures": []any{map[string]any{"label": "매출", "value": "1"}}})
+	f.data("/api/v1/documents/36", map[string]any{"id": 36, "kind": "internal", "title": "사내 업로드", "uploaded": true,
+		"summary": "", "figures": []any{map[string]any{"label": "매출", "value": "1"}}})
+	f.data("/api/v1/documents/37", map[string]any{"id": 37, "kind": "internal", "title": "사내 업로드", "uploaded": true, "figures": []any{}})
+	for id, want := range map[string]string{"31": UploadSummaryNote, "32": AutoSummaryNote, "33": "", "34": AutoSummaryNote,
+		"35": UploadSummaryNote, "36": UploadSummaryNote, "37": ""} {
+		d, err := call(t, tools, "get_document", `{"documentId":"`+id+`"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := d["summaryNote"].(string)
+		if got != want {
+			t.Errorf("문서 %s 의 요약 안내 = %q", id, got)
+		}
+	}
+	d, _ := call(t, tools, "get_document", `{"documentId":"31"}`)
+	if d["summaryVersion"] != "upload-summary-1:m" || d["uploaded"] != true || d["figures"] == nil {
+		t.Errorf("업로드 문서 = %v", d)
+	}
+	if (serverDoc{Kind: "ir", Summary: "첫 줄\n둘째", SummaryVersion: "v"}).autoPreview() != "첫 줄" || (serverDoc{Kind: "ir", Summary: "x"}).autoPreview() != "" {
+		t.Error("목록의 자동 요약 맛보기 조건이 맞지 않습니다")
 	}
 }

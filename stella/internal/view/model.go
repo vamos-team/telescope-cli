@@ -37,6 +37,7 @@ type card struct {
 	x, y           float64
 	title          string         // 계산 카드의 제목
 	spec           map[string]any // 계산 카드의 계산 규격
+	stamp          string         // 도장 카드의 도장 이름(최고예요, 수정 필요, …)
 }
 
 type link struct{ id, a, b, memo string }
@@ -272,7 +273,7 @@ func (m *model) apply(data map[string]any, keep string) {
 	for _, c := range list(data["cards"]) {
 		k := &card{id: str(c, "card_id"), kind: str(c, "kind"), tableID: str(c, "table_id"), docID: str(c, "doc_id"),
 			panel: str(c, "panel"), text: str(c, "text"), by: str(c, "created_by"), rows: ints(c["rows"]), cols: ints(c["cols"]),
-			path: str(c, "path"), title: str(c, "title")}
+			path: str(c, "path"), title: str(c, "title"), stamp: str(c, "stamp_name")}
 		k.spec, _ = c["spec"].(map[string]any)
 		if f, ok := c["from"].(float64); ok {
 			k.from = int(f)
@@ -581,6 +582,11 @@ func (m *model) title(c *card) string {
 			return c.title
 		}
 		return "계산"
+	case "stamp":
+		if c.stamp != "" {
+			return c.stamp
+		}
+		return "도장"
 	}
 	return c.kind
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"stella/internal/api"
+	"stella/internal/picked"
 )
 
 // newUUID 는 UUID v4 를 만든다.
@@ -323,7 +324,8 @@ func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
 	if in.DocID == "" {
 		return nil, errors.New("doc_id 를 넣어 주세요")
 	}
-	// 실시간 검색(search_live_news)으로만 본 기사는 아직 telescope 에 없어 카드로 열리지 않는다. 먼저 있는지 본다.
+	// 실시간 검색(search_live_news)으로 찾기만 한 기사는 telescope 에 없어 카드로 열리지 않는다. 먼저 있는지 본다.
+	// 고른 기사(pick_live_news)는 판에 따라 곧바로 열리거나(적재 전 표시 pending, #768) 다음 적재 뒤에 열린다.
 	// 뉴스 번호는 다른 조회 도구와 같이 소문자로 맞추고, 모양이 틀리면 서버에 묻지 않는다.
 	if id := strings.ToLower(strings.TrimSpace(string(in.DocID))); strings.HasPrefix(id, "news:") {
 		if !newsIDRe.MatchString(id) {
@@ -332,7 +334,10 @@ func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
 		in.DocID = flexID(id)
 		err := s.c.Do(ctx, http.MethodGet, "/api/v1/documents/"+url.PathEscape(id), nil, nil, &struct{}{})
 		if api.IsCode(err, "C002") {
-			return nil, errors.New("아직 telescope 에 적재되지 않은 기사라 카드로 올릴 수 없습니다. 기사 내용은 메모에 언론사, 날짜, 제목과 함께 적어 주세요")
+			if picked.Has(id) {
+				return nil, errors.New("고른 기사는 이 telescope 서버에서 다음 적재 뒤에 열려 아직 카드로 올릴 수 없습니다. 그때까지는 메모에 언론사, 날짜, 제목과 함께 적고, 적재 뒤에 다시 올려 주세요")
+			}
+			return nil, errors.New("telescope 에 없는 기사라 카드로 올릴 수 없습니다. 실시간 검색으로 찾은 기사라면 pick_live_news 로 먼저 고른 뒤 올리고, 흐름만 볼 기사라면 메모에 언론사, 날짜, 제목과 함께 적어 주세요")
 		}
 		if err != nil {
 			return nil, explain(err)
@@ -438,6 +443,11 @@ func (s *svc) linkCards(ctx context.Context, raw json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		for _, x := range []string{in.Source, in.Target} {
+			if c := findCard(d, x); c != nil && IsStamp(str(c, "kind")) {
+				return nil, errors.New(errStampLink)
+			}
+		}
 		if strings.TrimSpace(in.Memo) != "" && touchesSummary(d, in.Source, in.Target) {
 			return nil, errSummaryMemo
 		}
@@ -520,6 +530,15 @@ func (s *svc) removeCard(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := decode(raw, &in); err != nil {
 		return nil, err
 	}
+	if id, err := s.canvasID(in.CanvasID); err == nil && !IsLocal(id) {
+		d, err := s.get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseStamp(d, in.CardID); err != nil {
+			return nil, err
+		}
+	}
 	return s.aiNoted(ctx, in.CanvasID, "remove", in.CardID, func() (any, error) {
 		return s.simple(ctx, in.CanvasID, event{"type": "remove_card", "cardId": in.CardID}, "card_id", in.CardID)
 	})
@@ -548,6 +567,9 @@ func (s *svc) moveCard(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 		if !found {
 			return nil, errors.New("그 card_id 의 카드가 이 페이지에 없습니다. open_canvas 로 다시 확인해 주세요")
+		}
+		if err := refuseStamp(d, in.CardID); err != nil {
+			return nil, err
 		}
 	}
 	out, err := s.simple(ctx, in.CanvasID, event{"type": "move_card", "cardId": in.CardID, "x": *in.X, "y": *in.Y}, "card_id", in.CardID)
@@ -635,9 +657,13 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 			}
 			return nil, errors.New("계산 카드는 add_calc_card 로 올려 주세요")
 		}
+		if t == "add_stamp" {
+			// 도장은 사용자가 웹 화면에서 찍는다. 서버는 토큰 사용자의 이름으로 남기므로 stella 가 보내면 사용자가 찍은 것처럼 보인다.
+			return nil, errors.New(errStampAdd)
+		}
 		if t == "add_summary" || t == "update_summary" {
 			// AI 정리 카드는 telescope 웹 화면이 만든다. 이 도구가 그 자리를 쓰지 않는다.
-			return nil, errors.New("AI 정리 카드는 telescope 웹 화면에서만 만듭니다. 정리한 내용은 메모로 올려 주세요")
+			return nil, errors.New("AI 정리 카드는 telescope 웹 화면에서만 만듭니다. 고른 카드를 요약하려면 add_summary_memo 로 같은 모양의 메모를 붙여 주세요")
 		}
 		if t == "add_analyst_view" || t == "update_analyst_view" {
 			// 애널리스트 의견 카드는 서버에서 만든 실행 결과를 가리켜야 하므로 start_analyst_view 로만 올린다.
@@ -658,6 +684,26 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 			}
 			e[field] = u
 			made = append(made, map[string]any{"index": i, "type": t, field: u})
+		}
+	}
+	if !IsLocal(id) {
+		// 도장을 옮기거나 지우는 이벤트는 서버가 본인 도장이면 받아 주므로 여기서 거절한다.
+		var touched []string
+		for _, e := range in.Events {
+			if t, _ := e["type"].(string); t == "move_card" || t == "remove_card" {
+				if cid, _ := e["cardId"].(string); cid != "" {
+					touched = append(touched, cid)
+				}
+			}
+		}
+		if len(touched) > 0 {
+			d, err := s.get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if err := refuseStamp(d, touched...); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := s.place(ctx, id, in.Events); err != nil {
@@ -719,7 +765,7 @@ func (s *svc) addFile(ctx context.Context, raw json.RawMessage) (any, error) {
 
 // webAINote 는 웹 AI 카드에 붙여 에이전트에게 알리는 말이다. telescope 웹 화면의 AI 가 만든 글이라 근거로 쓰지 않는다.
 var webAINote = map[string]string{
-	"summary":      "telescope 웹 화면의 stella 가 만든 AI 정리 카드입니다. 근거로 인용하지 말고, 이어진 근거 카드를 직접 읽어 확인하세요.",
+	"summary":      "telescope 웹 화면의 요약 AI 가 만든 AI 정리 카드입니다(이 도구가 만든 것이 아닙니다). 근거로 인용하지 말고, 이어진 근거 카드를 직접 읽어 확인하세요.",
 	"analyst_view": "telescope 의 애널리스트 Agent(예측모델 Jupeter 와 웹 AI)가 만든 투자의견 카드입니다. 글은 의견의 제목뿐이고, 투자의견과 목표가 방향의 확률은 get_analyst_view 로 읽습니다. 참고 의견일 뿐이니 근거로 인용하지 말고, 이어진 카드를 직접 읽어 확인하세요.",
 }
 
@@ -831,6 +877,9 @@ func memoEvent(d *detail, id, target, text string) (event, string, error) {
 	for _, c := range d.Cards {
 		if !strings.EqualFold(str(c, "id"), target) {
 			continue
+		}
+		if IsStamp(str(c, "kind")) {
+			return nil, "", errors.New("도장에는 메모를 달 수 없습니다. 도장 옆의 카드나 메모 카드에 적어 주세요")
 		}
 		if str(c, "kind") == "memo" {
 			if strings.TrimSpace(text) == "" {
