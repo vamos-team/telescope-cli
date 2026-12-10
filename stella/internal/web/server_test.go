@@ -61,6 +61,15 @@ func (f *fakePage) SetMarks(ctx context.Context, id, card, by, mode string, mark
 	return nil
 }
 
+func (f *fakePage) AddCalc(ctx context.Context, id string, spec json.RawMessage, x, y *float64, from []string) (string, []string, error) {
+	f.did = append(f.did, fmt.Sprintf("calc %v %v", len(spec) > 0, from))
+	links := make([]string, len(from))
+	for i := range from {
+		links[i] = fmt.Sprintf("l-%d", i)
+	}
+	return "c-calc-new", links, nil
+}
+
 func start(t *testing.T) (*Server, *fakePage, *[]string) {
 	t.Helper()
 	f := &fakePage{stamp: "s1", cards: []any{

@@ -137,3 +137,67 @@ func TestInternalLine(t *testing.T) {
 		t.Fatal("없는 줄")
 	}
 }
+
+// 페이지 화면에서 사용자가 만든 계산 카드는 사용자가 고친 것으로 canvas_changes 에 나오고, 고른 카드마다 이어진다.
+func TestUserAddCalc(t *testing.T) {
+	e := setup(t)
+	fakeInternal(t)
+	id := e.run(t, "create_canvas", `{"name":"비교","where":"local"}`)["canvas_id"].(string)
+	a := e.run(t, "add_memo", `{"text":"가"}`)["card_id"].(string)
+	b := e.run(t, "add_memo", `{"text":"나"}`)["card_id"].(string)
+	e.run(t, "open_canvas", `{}`) // 기준선
+
+	u := ForUser(nil, e.local)
+	ctx := t.Context()
+	x, y := 300.0, 200.0
+	cid, links, err := u.AddCalc(ctx, id, []byte(calcSpec), &x, &y, []string{a, b, a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isV4(cid) || len(links) != 2 {
+		t.Fatalf("카드 %q 연결 %v", cid, links)
+	}
+	p, err := u.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cc map[string]any
+	for _, c := range p["cards"].([]any) {
+		if m := c.(map[string]any); m["card_id"] == cid {
+			cc = m
+		}
+	}
+	if cc == nil || cc["kind"] != "calc" || cc["title"] != "목표 대비" || cc["x"] != 300.0 {
+		t.Fatalf("계산 카드: %v", cc)
+	}
+	got := map[string]bool{}
+	for _, l := range p["links"].([]any) {
+		m := l.(map[string]any)
+		if m["target_card_id"] == cid {
+			got[m["source_card_id"].(string)] = true
+		}
+	}
+	if !got[a] || !got[b] {
+		t.Fatalf("연결: %v", p["links"])
+	}
+	e.reload()
+	ch := e.run(t, "canvas_changes", `{}`) // 에이전트가 올린 것은 나오지 않으므로, 나오면 사용자가 고친 것이다
+	lines := strings.Join(toStrings(ch["changes"]), "\n")
+	if ch["changed"] != true || !strings.Contains(lines, "카드 추가: 계산 카드 목표 대비") || strings.Count(lines, "연결 추가:") != 2 {
+		t.Fatalf("canvas_changes:\n%s", lines)
+	}
+	if len(e.f.posts) != 0 {
+		t.Fatalf("서버로 보냈습니다: %v", e.f.posts)
+	}
+
+	// 깨진 규격, 없는 카드, telescope 페이지는 받지 않는다.
+	if _, _, err := u.AddCalc(ctx, id, []byte(`{"vars":{},"rows":[]}`), nil, nil, nil); err == nil {
+		t.Error("깨진 규격을 받았습니다")
+	}
+	if _, _, err := u.AddCalc(ctx, id, []byte(calcSpec), nil, nil, []string{"6f1c2b9e-1111-4222-8333-444455556666"}); err == nil {
+		t.Error("없는 카드에 이었습니다")
+	}
+	if _, _, err := u.AddCalc(ctx, "123", []byte(calcSpec), nil, nil, nil); err == nil {
+		t.Error("telescope 페이지에 올렸습니다")
+	}
+}

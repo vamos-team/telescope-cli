@@ -47,6 +47,8 @@ type Page interface {
 	Remove(ctx context.Context, id, cardID string) error
 	AddTableAt(ctx context.Context, id, tableID string, rows, cols []int, x, y *float64) (string, error)
 	SetMarks(ctx context.Context, id, cardID, by, mode string, marks []map[string]any) error
+	// AddCalc 는 계산 카드(비교, 시각화)를 올리고 from 의 카드마다 새 카드로 잇는다. 새 카드와 연결 번호를 돌려준다.
+	AddCalc(ctx context.Context, id string, spec json.RawMessage, x, y *float64, from []string) (string, []string, error)
 }
 
 // Options 는 화면 하나를 띄우는 데 필요한 것이다.
@@ -165,6 +167,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out, err = s.tool(ctx, "list_metric_keys", map[string]any{})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/metrics":
 		out, err = s.metrics(ctx, r.URL.Query())
+	case r.Method == http.MethodPost && r.URL.Path == "/api/calc-preview":
+		out, err = s.calcPreview(ctx, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/do":
 		out, err = s.do(ctx, r)
 	default:
@@ -368,23 +372,34 @@ type doIn struct {
 	By     string           `json:"by"`    // 강조: user 또는 stella
 	Marks  []map[string]any `json:"marks"` // 강조: 더하거나 뺄 강조
 	Mode   string           `json:"mode"`  // 강조: add 또는 remove
+	Spec   json.RawMessage  `json:"spec"`  // 계산 카드: 계산 규격
+	From   []string         `json:"from"`  // 계산 카드: 새 카드로 이을 카드
+}
+
+// readBody 는 화면이 보낸 JSON 을 읽는다.
+func readBody(r *http.Request, v any) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxBody {
+		return errors.New("보낸 내용이 너무 깁니다")
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return errors.New("보낸 내용을 읽지 못했습니다")
+	}
+	return nil
 }
 
 // do 는 화면에서 한 조작을 페이지에 반영한다.
 func (s *Server) do(ctx context.Context, r *http.Request) (map[string]any, error) {
-	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > maxBody {
-		return nil, errors.New("보낸 내용이 너무 깁니다")
-	}
 	var in doIn
-	if err := json.Unmarshal(b, &in); err != nil {
-		return nil, errors.New("보낸 내용을 읽지 못했습니다")
+	if err := readBody(r, &in); err != nil {
+		return nil, err
 	}
 	p, id := s.o.Page, s.o.ID
 	out := map[string]any{}
+	var err error
 	switch in.Op {
 	case "move":
 		if in.X == nil || in.Y == nil {
@@ -419,6 +434,15 @@ func (s *Server) do(ctx context.Context, r *http.Request) (map[string]any, error
 		var cid string
 		cid, err = p.AddTableAt(ctx, id, in.Table, in.Rows, in.Cols, in.X, in.Y)
 		out["card"] = cid
+	case "add_calc":
+		var view map[string]any
+		if view, err = s.tryCalc(ctx, in.Spec); err != nil {
+			return nil, err
+		}
+		var cid string
+		var links []string
+		cid, links, err = p.AddCalc(ctx, id, in.Spec, in.X, in.Y, in.From)
+		out["card"], out["card_id"], out["links"], out["calc"] = cid, cid, links, view
 	default:
 		return nil, errors.New("모르는 조작입니다")
 	}

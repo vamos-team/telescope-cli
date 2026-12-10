@@ -13,37 +13,42 @@
     <div id="name">페이지를 읽는 중입니다…</div>
     <div id="meta" class="sub"></div>
   </div>
+  <span id="saveState" class="save" aria-live="polite"></span>
   <span class="badge local">이 컴퓨터에만 저장</span>
-  <div class="tools">
-    <div class="tg" role="group" aria-label="만들기">
-      <button id="btnMemo" type="button" class="primary" title="메모를 새로 씁니다 (N)">＋ 메모</button>
-      <button id="btnLook" type="button" aria-pressed="false" title="공시 표와 주요 지표를 telescope 에서 바로 찾아 봅니다 (F)">재무제표 조회</button>
-    </div>
-    <div class="tg" role="group" aria-label="정리">
-      <button id="btnArrange" type="button" title="카드를 묶어 다시 놓은 모습을 미리 봅니다. 저장하기 전에는 바뀌지 않습니다">정리</button>
-      <button id="btnFrames" type="button" aria-pressed="false" title="묶음 테두리를 보이거나 숨깁니다">묶음 테두리</button>
-    </div>
-    <div class="tg" role="group" aria-label="보기">
-      <select id="unit" title="표의 금액 단위" aria-label="표의 금액 단위">
-        <option value="auto">단위 자동</option>
-        <option value="raw">공시 그대로</option>
-        <option value="원">원</option>
-        <option value="천원">천원</option>
-        <option value="백만원">백만원</option>
-        <option value="억원">억원</option>
-        <option value="조원">조원</option>
-      </select>
-      <button id="btnOut" type="button" title="작게 봅니다 (−)" aria-label="작게 보기">－</button>
-      <button id="btnZoom" type="button" class="zoom" title="누르면 100% 로 돌아갑니다" aria-label="지금 배율, 누르면 100% 로 돌아갑니다">100%</button>
-      <button id="btnIn" type="button" title="크게 봅니다 (+)" aria-label="크게 보기">＋</button>
-      <button id="btnFit" type="button" title="카드가 모두 보이게 맞춥니다 (0)">전체 보기</button>
-    </div>
-    <div class="tg" role="group" aria-label="다시 읽기">
-      <button id="btnReload" type="button" title="페이지를 다시 읽습니다">↻ 다시 읽기</button>
-      <span id="saveState" class="save" aria-live="polite"></span>
-    </div>
-  </div>
 </header>
+<nav id="rail" aria-label="도구">
+  <div class="rg" role="group" aria-label="만들기">
+    <button id="btnMemo" type="button" class="rb" title="메모를 새로 씁니다 (N)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h10l4 4v12H5z"/><path d="M9 12h6M12 9v6"/></svg><span>메모</span></button>
+    <button id="btnLook" type="button" class="rb" aria-pressed="false" title="공시 표와 주요 지표를 telescope 에서 바로 찾아 봅니다 (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg><span><i class="long">재무제표<br></i>조회</span></button>
+    <button id="btnCmp" type="button" class="rb" aria-pressed="false" title="같은 값을 회사나 기간끼리 견줍니다 (C). 판에서 Shift를 누른 채 누르거나 끌면 여러 장을 고릅니다"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M10 20V5M15 20v-8M20 20V8"/></svg><span>비교</span></button>
+    <button id="btnViz" type="button" class="rb" aria-pressed="false" title="고른 지표나 표의 행을 그림으로 그립니다 (V). 판에서 Shift를 누른 채 누르거나 끌면 여러 장을 고릅니다"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16"/><path d="M4 15l5-5 4 3 7-7"/></svg><span>시각화</span></button>
+  </div>
+  <div class="rsep" aria-hidden="true"></div>
+  <div class="rg" role="group" aria-label="정리">
+    <button id="btnArrange" type="button" class="rb" title="카드를 묶어 다시 놓은 모습을 미리 봅니다. 저장하기 전에는 바뀌지 않습니다"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>정리</span></button>
+    <button id="btnFrames" type="button" class="rb" aria-pressed="false" title="묶음 테두리를 보이거나 숨깁니다"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3" stroke-dasharray="3 2.5"/></svg><span><i class="long">묶음<br></i>테두리</span></button>
+  </div>
+  <div class="rfill" aria-hidden="true"></div>
+  <div class="rg rend">
+    <button id="btnReload" type="button" class="rb" title="페이지를 다시 읽습니다"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4v4h-4"/></svg><span>다시 읽기</span></button>
+    <button id="btnHelp" type="button" class="rb" aria-expanded="false" aria-controls="help" title="쓰는 법과 단축키를 봅니다"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.4"/><path d="M12 16.8v.2"/></svg><span>도움말</span></button>
+  </div>
+  <div id="help" class="popover" role="dialog" aria-label="쓰는 법" hidden>
+    <b>쓰는 법</b>
+    <ul>
+      <li>카드를 끌어 옮기고, 누르면 그 자리에서 펼쳐 봅니다.</li>
+      <li>Shift를 누른 채 누르거나 끌면 여러 장을 고릅니다. ⌘/Ctrl 을 누른 채 눌러도 됩니다.</li>
+      <li>카드 오른쪽의 점을 끌어 다른 카드에 놓으면 잇습니다.</li>
+      <li>빈 곳을 끌면 판이 움직이고, ⌘/Ctrl 을 누른 채 휠을 돌리면 크기가 바뀝니다.</li>
+      <li>고친 것은 바로 저장되고, 대화 화면에서 다음에 물으면 stella 가 바뀐 내용을 읽고 답합니다.</li>
+    </ul>
+    <b>단축키</b>
+    <dl class="keys">
+      <dt>N</dt><dd>새 메모</dd><dt>F</dt><dd>재무제표 조회</dd><dt>C</dt><dd>비교</dd><dt>V</dt><dd>시각화</dd>
+      <dt>0</dt><dd>전체 보기</dd><dt>+ / −</dt><dd>크게 · 작게</dd><dt>Delete</dt><dd>고른 카드 지우기</dd><dt>Esc</dt><dd>한 단계씩 닫기</dd>
+    </dl>
+  </div>
+</nav>
 <div id="notice" class="toast" hidden><span id="noticeText"></span><span id="noticeAct"></span><button id="noticeClose" type="button" class="x" title="닫기" aria-label="알림 닫기" hidden>✕</button></div>
 <main>
   <div id="arrangeBar" class="floatbar" hidden>
@@ -73,26 +78,64 @@
     <div id="world">
       <svg id="links" aria-hidden="false"></svg>
     </div>
+    <div id="marquee" hidden></div>
     <div id="empty" hidden>
       <b>아직 카드가 없습니다</b>
       <p id="emptyText">대화 화면에서 stella 에게 자료를 찾아 올려 달라고 하거나, 여기서 바로 시작합니다.</p>
+      <p class="hint">카드가 생기면 Shift를 누른 채 누르거나 끌어 여러 장을 고릅니다.</p>
       <div id="emptyBtns" class="row">
         <button id="emptyMemo" type="button" class="primary">＋ 메모 쓰기</button>
         <button id="emptyLook" type="button">재무제표 조회 열기</button>
       </div>
     </div>
   </section>
-  <aside id="look" hidden aria-label="재무제표 조회">
+  <div id="viewbar" class="cluster" role="group" aria-label="보기">
+    <select id="unit" title="표의 금액 단위" aria-label="표의 금액 단위">
+      <option value="auto">단위 자동</option>
+      <option value="raw">공시 그대로</option>
+      <option value="원">원</option>
+      <option value="천원">천원</option>
+      <option value="백만원">백만원</option>
+      <option value="억원">억원</option>
+      <option value="조원">조원</option>
+    </select>
+    <span class="vsep" aria-hidden="true"></span>
+    <button id="btnOut" type="button" title="작게 봅니다 (−)" aria-label="작게 보기">－</button>
+    <button id="btnZoom" type="button" class="zoom" title="누르면 100% 로 돌아갑니다" aria-label="지금 배율, 누르면 100% 로 돌아갑니다">100%</button>
+    <button id="btnIn" type="button" title="크게 봅니다 (+)" aria-label="크게 보기">＋</button>
+    <button id="btnFit" type="button" title="카드가 모두 보이게 맞춥니다 (0)">전체 보기</button>
+  </div>
+  <div id="selBar" class="cluster" role="toolbar" aria-label="고른 카드" hidden>
+    <b id="selCount" aria-live="polite"></b>
+    <button id="btnSelCmp" type="button" title="고른 카드로 비교 창을 엽니다 (C)">비교하기</button>
+    <button id="btnSelViz" type="button" title="고른 카드로 시각화 창을 엽니다 (V)">그림으로 보기</button>
+    <button id="btnSelLink" type="button" title="두 장을 고르면 먼저 고른 카드에서 나중 카드로 잇습니다">잇기</button>
+    <button id="btnSelDel" type="button" class="danger" title="고른 카드를 지웁니다 (Delete)">지우기</button>
+    <button id="btnSelClear" type="button" class="ghost" title="고른 것을 풉니다 (Esc)">고르기 풀기</button>
+  </div>
+  <div id="statusLine" class="statusline"><span id="statusText" aria-live="polite"></span></div>
+  <aside id="look" class="tpanel" hidden aria-label="재무제표 조회">
     <div class="lh">
       <b>재무제표 조회</b>
       <div class="tabs" role="tablist" aria-label="조회 방법">
         <button id="tabFind" type="button" role="tab" aria-selected="true" aria-controls="lookFind">표 찾기</button>
         <button id="tabMetric" type="button" role="tab" aria-selected="false" aria-controls="lookMetric">주요 지표</button>
       </div>
-      <button id="lookClose" type="button" class="x" title="닫기" aria-label="조회 창 닫기">✕</button>
+      <button id="lookClose" type="button" class="x" title="닫기 (Esc)" aria-label="조회 창 닫기">✕</button>
     </div>
     <div id="lookFind" class="box" role="tabpanel" aria-labelledby="tabFind">
-      <input id="lookQ" type="search" placeholder="예: SKT 2025 영업이익, KT 리스부채" aria-label="찾을 계정이나 주제">
+      <input id="lookQ" type="search" placeholder="예: 영업이익, KT 리스부채, 26 3분기" aria-label="찾을 계정이나 주제">
+      <div id="lookFilt" class="filt">
+        <div id="lookCo" class="seg" role="group" aria-label="회사">
+          <button type="button" data-v="" aria-pressed="true">전체</button>
+          <button type="button" data-v="SKT" aria-pressed="false">SKT</button>
+          <button type="button" data-v="KT" aria-pressed="false">KT</button>
+          <button type="button" data-v="LGU+" aria-pressed="false">LGU+</button>
+        </div>
+        <select id="lookYear" aria-label="연도" title="이 해의 공시 표만 봅니다"><option value="">기간 전체</option></select>
+        <select id="lookQtr" aria-label="분기" title="연도를 비우고 분기만 고르면 모든 해의 그 분기입니다"><option value="">분기 전체</option><option value="1">1분기</option><option value="2">2분기</option><option value="3">3분기</option><option value="4">4분기</option></select>
+      </div>
+      <div id="lookActive" class="active" aria-live="polite"></div>
       <div id="lookList"></div>
       <div id="lookTable"></div>
     </div>
@@ -107,8 +150,25 @@
       <div id="mOut"></div>
     </div>
   </aside>
+  <aside id="cmp" class="tpanel" hidden aria-label="비교">
+    <div class="lh">
+      <b>비교</b>
+      <span class="sub">같은 값을 회사나 기간끼리 견줍니다</span>
+      <button id="cmpClose" type="button" class="x" title="닫기 (Esc)" aria-label="비교 창 닫기">✕</button>
+    </div>
+    <div id="cmpBody" class="box"></div>
+    <div id="cmpFoot" class="pfoot" hidden></div>
+  </aside>
+  <aside id="viz" class="tpanel" hidden aria-label="시각화">
+    <div class="lh">
+      <b>시각화</b>
+      <span class="sub">고른 값을 그림으로 그립니다</span>
+      <button id="vizClose" type="button" class="x" title="닫기 (Esc)" aria-label="시각화 창 닫기">✕</button>
+    </div>
+    <div id="vizBody" class="box"></div>
+    <div id="vizFoot" class="pfoot" hidden></div>
+  </aside>
 </main>
-<footer id="status"><span id="statusText" aria-live="polite">카드를 끌어 옮기고, 누르면 그 자리에서 펼쳐 봅니다. 카드 오른쪽의 점을 끌어 다른 카드에 놓으면 잇습니다. 빈 곳을 끌면 판이 움직이고, Ctrl(⌘)을 누른 채 휠을 돌리면 크기가 바뀝니다. 고친 것은 바로 저장되고, 대화 화면에서 다음에 물으면 stella 가 바뀐 내용을 읽고 답합니다.</span><span class="keys">단축키: N 메모 · F 조회 · 0 전체 보기 · Esc 닫기</span></footer>
 <script src="/app.js"></script>
 </body>
 </html>

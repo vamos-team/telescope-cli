@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -174,4 +176,35 @@ func calcView(r *calc.Result) map[string]any {
 		out["remote"] = true
 	}
 	return out
+}
+
+// tryCalc 는 계산 규격을 검사하고 한 번 계산해 본다. 화면이 그릴 모양(calcView)을 돌려준다.
+// 사내 자료가 든 계산은 기억해 두지 않는다(calcCard 와 같다).
+func (s *Server) tryCalc(ctx context.Context, spec json.RawMessage) (map[string]any, error) {
+	if len(strings.TrimSpace(string(spec))) == 0 || string(spec) == "null" {
+		return nil, errors.New("계산할 내용을 정하지 못했습니다. 값과 식을 골라 주세요")
+	}
+	if _, err := calc.Parse(spec); err != nil {
+		return nil, err
+	}
+	out, err := s.calcCard(ctx, map[string]any{"spec": spec})
+	if err != nil {
+		return nil, fmt.Errorf("계산해 보니 오류가 있습니다: %w", err)
+	}
+	return out["calc"].(map[string]any), nil
+}
+
+// calcPreview 는 카드로 올리기 전에 비교·시각화를 미리 계산해 보여 준다. 페이지는 바꾸지 않는다.
+func (s *Server) calcPreview(ctx context.Context, r *http.Request) (map[string]any, error) {
+	var in struct {
+		Spec json.RawMessage `json:"spec"`
+	}
+	if err := readBody(r, &in); err != nil {
+		return nil, err
+	}
+	view, err := s.tryCalc(ctx, in.Spec)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"calc": view}, nil
 }

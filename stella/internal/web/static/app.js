@@ -98,7 +98,8 @@
 
   var state = {
     page: null, stamp: "", cards: [], links: [], byId: {}, raw: {}, snipKey: {},
-    sel: null,          // {type:"card"|"link"|"new", id}
+    sel: null,          // {type:"card"|"link"|"new", id}. 펼친 카드나 작은 창
+    picked: [],         // 여러 장 고른 카드 번호(고른 차례대로). 펼치기와 따로 간다
     linkFrom: null,     // 잇기 중인 카드 번호
     view: { x: 40, y: 40, z: 1 },
     content: {},        // 카드 번호 → 읽은 내용
@@ -186,7 +187,7 @@
       if (j.stamp) state.stamp = j.stamp;
       return load(false, function () { markFresh(diffSince(before), false); }).then(function () {
         saving(false);
-        status(done || "저장했습니다.");
+        if (done !== false) status(done || "저장했습니다."); // false 면 부른 쪽이 따로 알린다
         return j;
       });
     }).catch(function (e) { saving(false, true); notice(e.message, true); load(false); throw e; });
@@ -208,8 +209,15 @@
   // notice 는 바닥줄 위에 뜨는 알림을 보인다. 성공·안내는 4초 뒤 사라지고, 오류는 닫거나 다음 조작까지 남는다.
   // action 을 주면 알림 안에 단추 하나({label, fn})를 붙인다.
   var noticeTimer = 0, noticeHide = 0;
+  // noticeLift 는 고른 카드 띠가 떠 있으면 알림을 그 위로 올린다(알림이 띠의 단추를 덮지 않게). 띠의 자리는 창 폭마다 달라 실제 자리를 잰다.
+  function noticeLift() {
+    var b = $("selBar"), lift = 0;
+    if (b && !b.hidden) lift = Math.max(0, Math.round(window.innerHeight - b.getBoundingClientRect().top + 10));
+    document.body.style.setProperty("--notice-lift", lift + "px");
+  }
   function notice(text, isError, stay, action) {
     var n = $("notice");
+    noticeLift();
     $("noticeText").textContent = text;
     var slot = $("noticeAct");
     slot.textContent = "";
@@ -236,7 +244,16 @@
     if (n.hidden || !n.classList.contains("error") || state.gone || (e && e.target && n.contains(e.target))) return;
     hideNotice();
   }
-  function status(text) { if (text) $("statusText").textContent = text; }
+  // status 는 판 왼쪽 아래에 짧은 안내 한 줄을 잠깐 보인다(이 화면이 꺼졌다는 안내는 남긴다).
+  var statusTimer = 0;
+  function status(text) {
+    if (!text) return;
+    var line = $("statusLine");
+    $("statusText").textContent = text;
+    line.classList.add("show");
+    clearTimeout(statusTimer);
+    if (!state.gone) statusTimer = setTimeout(function () { line.classList.remove("show"); }, 6000);
+  }
 
   // ---- 새로 생긴 것 짚기 ----
   function markKey(m) { return (m.by || "user") + "|" + JSON.stringify(plainMark(m)); }
@@ -312,9 +329,11 @@
         state.sel = null;
         state.editing = false;
       }
+      state.picked = state.picked.filter(function (id) { return state.byId[id]; }); // 지워진 카드는 고른 것에서 뺀다
       header();
       if (beforeDraw) beforeDraw();
       draw();
+      pickBar();
       if (first || !state.fitted) { fit(); state.fitted = true; }
       fetchTitles();
     });
@@ -455,6 +474,7 @@
       if (age >= 0) { el.classList.add("fresh"); el.style.animationDelay = -age + "ms"; } // 다시 그려도 처음부터 다시 번쩍이지 않게
       if (state.sel && state.sel.type === "card" && state.sel.id === c.card_id) el.classList.add("sel");
       if (state.linkFrom === c.card_id) el.classList.add("linking");
+      if (isPicked(c.card_id)) el.classList.add("picked");
       dragCard(el, c);
       world.appendChild(el);
     });
@@ -564,31 +584,348 @@
     var hgt = el ? el.offsetHeight : 60;
     return [(+c.x || 0) + CARD_W / 2, (+c.y || 0) + hgt / 2];
   }
+  // cardRects 는 판 위 카드마다 차지한 자리(판 좌표)를 한 번에 잰다. 펼친 카드는 1/z 로 줄여 보이므로 그만큼 나누고,
+  // 선은 펼친 카드의 머리 높이(head)에 잇는다.
+  function cardRects() {
+    var out = {}, z = state.view.z || 1;
+    Array.prototype.forEach.call(world.querySelectorAll(".card[data-id]"), function (el) {
+      var c = state.byId[el.getAttribute("data-id")];
+      if (!c) return;
+      var open = el.classList.contains("open"), k = open ? 1 / z : 1;
+      out[c.card_id] = { x: +c.x || 0, y: +c.y || 0, w: (el.offsetWidth || CARD_W) * k, h: (el.offsetHeight || 60) * k, head: open ? (+c.y || 0) + 24 * k : null };
+    });
+    return out;
+  }
+  function cardRect(c) { return { x: +c.x || 0, y: +c.y || 0, w: CARD_W, h: 60, head: null }; }
+  // tempLinkPath 는 끌어서 잇는 중에 카드 오른쪽 점에서 손끝까지 그리는 간단한 곡선이다.
+  function tempLinkPath(p, q) {
+    var k = Math.max(30, Math.min(200, Math.abs(q[0] - p[0]) * 0.5));
+    return "M" + p[0] + " " + p[1] + "C" + (p[0] + k) + " " + p[1] + " " + (q[0] - k) + " " + q[1] + " " + q[0] + " " + q[1];
+  }
+  // linkPorts 는 두 카드(a 에서 b 로, {x, y, w, h})를 이을 끝점과 나가는 방향을 정한다. 보통은 a 의 오른쪽에서 b 의 왼쪽으로 잇고,
+  // b 가 왼쪽에 있으면 반대쪽, 위아래로 겹쳐 있으면 아래·위 변, 서로 겹치면 두 카드의 오른쪽에서 돌아 잇는다.
+  // ya, yb 를 주면 왼쪽·오른쪽 끝점의 높이로 쓴다(펼친 카드는 머리에 잇는다). dp, dq 는 각 끝에서 선이 뻗어 나가는 방향이다.
+  function linkPorts(a, b, ya, yb) {
+    var G = 8;
+    var ay = ya === undefined || ya === null ? a.y + a.h / 2 : ya, by = yb === undefined || yb === null ? b.y + b.h / 2 : yb;
+    if (b.x >= a.x + a.w + G) return { p: [a.x + a.w, ay], q: [b.x, by], dp: [1, 0], dq: [-1, 0] };
+    if (b.x + b.w <= a.x - G) return { p: [a.x, ay], q: [b.x + b.w, by], dp: [-1, 0], dq: [1, 0] };
+    var acx = a.x + a.w / 2, bcx = b.x + b.w / 2;
+    if (b.y >= a.y + a.h + G) return { p: [acx, a.y + a.h], q: [bcx, b.y], dp: [0, 1], dq: [0, -1] };
+    if (b.y + b.h <= a.y - G) return { p: [acx, a.y], q: [bcx, b.y + b.h], dp: [0, -1], dq: [0, 1] };
+    return { p: [a.x + a.w, ay], q: [b.x + b.w, by], dp: [1, 0], dq: [1, 0] };
+  }
+  // routeLink 는 p 에서 q 로 가는 3차 베지어 곡선을 고른다. dp, dq 는 두 끝에서 선이 뻗는 방향(없으면 가로로 잇는다)이고,
+  // obs 는 비켜 갈 다른 카드들({x, y, w, h})이다. 곧은 S자 곡선이 아무 카드도 지나지 않으면 그대로 쓰고,
+  // 지나면 걸린 카드의 위아래(세로로 이을 때는 왼쪽·오른쪽)를 16px 띄워 지나는 점을 두고 두 곡선을 매끄럽게 이은 길을 여럿 만들어
+  // (겹친 횟수 × 큰 값 + 길이)가 가장 작은 것을 쓴다. 돌려주는 값: d(경로), mid(길이의 가운데 점), len(길이), hits(겹친 구간 수), segs(곡선 수).
+  function routeLink(p, q, obs, dp, dq) {
+    var PAD = 16, N = 24, BIG = 100000;
+    var dx = q[0] - p[0], dy = q[1] - p[1], dist = Math.hypot(dx, dy);
+    if (!dp || !dq) {
+      if (Math.abs(dx) >= Math.abs(dy)) { dp = [dx < 0 ? -1 : 1, 0]; dq = [-dp[0], 0]; }
+      else { dp = [0, dy < 0 ? -1 : 1]; dq = [0, -dp[1]]; }
+    }
+    var horiz = dp[0] !== 0;
+    var inside = function (b, x, y) { return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1; };
+    var boxes = [];
+    (obs || []).forEach(function (r) {
+      var b = { x0: r.x - PAD, y0: r.y - PAD, x1: r.x + r.w + PAD, y1: r.y + r.h + PAD };
+      if (!inside(b, p[0], p[1]) && !inside(b, q[0], q[1])) boxes.push(b); // 끝점이 든 카드는 비켜 갈 수 없으니 뺀다
+    });
+    function clampK(v) { return Math.max(30, Math.min(260, v)); }
+    // 선분이 상자 안을 지나는지(리앙-바스키 자르기)
+    function segHits(b, x0, y0, x1, y1) {
+      if (inside(b, x0, y0) || inside(b, x1, y1)) return true;
+      var t0 = 0, t1 = 1, ddx = x1 - x0, ddy = y1 - y0;
+      var ps = [-ddx, ddx, -ddy, ddy], qs = [x0 - b.x0, b.x1 - x0, y0 - b.y0, b.y1 - y0];
+      for (var i = 0; i < 4; i++) {
+        if (ps[i] === 0) { if (qs[i] <= 0) return false; continue; }
+        var t = qs[i] / ps[i];
+        if (ps[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+        else { if (t < t0) return false; if (t < t1) t1 = t; }
+      }
+      return t1 - t0 > 1e-9;
+    }
+    function cubicPts(s) {
+      var out = [];
+      for (var i = 0; i <= N; i++) {
+        var t = i / N, u = 1 - t, a = u * u * u, b = 3 * u * u * t, e = 3 * u * t * t, f = t * t * t;
+        out.push([a * s[0][0] + b * s[1][0] + e * s[2][0] + f * s[3][0], a * s[0][1] + b * s[1][1] + e * s[2][1] + f * s[3][1]]);
+      }
+      return out;
+    }
+    // 길 하나(곡선 여러 개)를 재어 겹친 구간 수, 겹친 상자, 길이, 표본 점을 돌려준다
+    function measure(segs) {
+      var pts = [], x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      segs.forEach(function (s, i) {
+        cubicPts(s).forEach(function (pt, j) { if (i === 0 || j > 0) pts.push(pt); });
+        s.forEach(function (c) { x0 = Math.min(x0, c[0]); y0 = Math.min(y0, c[1]); x1 = Math.max(x1, c[0]); y1 = Math.max(y1, c[1]); });
+      });
+      var near = boxes.filter(function (b) { return b.x1 > x0 && b.x0 < x1 && b.y1 > y0 && b.y0 < y1; }); // 곡선은 조절점의 테두리 안에 있다
+      var hits = 0, hit = [], L = 0;
+      for (var i = 1; i < pts.length; i++) {
+        var a = pts[i - 1], c = pts[i];
+        L += Math.hypot(c[0] - a[0], c[1] - a[1]);
+        var any = false;
+        for (var j = 0; j < near.length; j++) {
+          if (segHits(near[j], a[0], a[1], c[0], c[1])) { any = true; if (hit.indexOf(near[j]) < 0) hit.push(near[j]); }
+        }
+        if (any) hits++;
+      }
+      // 진행 방향을 거슬러 시작점 뒤로 돌아가는 만큼 벌점을 준다(같은 겹침이면 돌아가지 않는 길을 고른다)
+      var back = 0, ax = horiz ? 0 : 1, sg = horiz ? (q[0] >= p[0] ? 1 : -1) : (q[1] >= p[1] ? 1 : -1);
+      if (Math.abs(q[ax] - p[ax]) > 40) for (var bi = 0; bi < pts.length; bi++) back += Math.max(0, (p[ax] - pts[bi][ax]) * sg, (pts[bi][ax] - q[ax]) * sg);
+      return { segs: segs, hits: hits, hit: hit, len: L, pts: pts, score: hits * BIG + L + back * 0.5 };
+    }
+    function direct() {
+      var k = clampK(dist * 0.45);
+      return [[p, [p[0] + dp[0] * k, p[1] + dp[1] * k], [q[0] + dq[0] * k, q[1] + dq[1] * k], q]];
+    }
+    // via 는 점 m 을 지나 두 곡선으로 잇는다. m 에서는 p 에서 q 쪽으로 향하는 가로(또는 세로) 방향으로 매끄럽게 지난다.
+    function via(m) {
+      var tx = horiz ? (q[0] - p[0] < 0 ? -1 : 1) : 0, ty = horiz ? 0 : (q[1] - p[1] < 0 ? -1 : 1);
+      if (horiz && Math.abs(q[0] - p[0]) < 1) tx = dp[0];
+      if (!horiz && Math.abs(q[1] - p[1]) < 1) ty = dp[1];
+      var d1 = Math.hypot(m[0] - p[0], m[1] - p[1]), d2 = Math.hypot(q[0] - m[0], q[1] - m[1]);
+      var k1 = clampK(d1 * 0.45), k2 = clampK(d2 * 0.45), m1 = Math.max(20, d1 * 0.3), m2 = Math.max(20, d2 * 0.3);
+      // 지나는 점이 시작점 바로 아래(옆)처럼 진행 방향으로 가까우면, 손잡이를 그 거리 안으로 줄여 뒤로 감았다 오는 고리를 막는다
+      var room1 = Math.abs(horiz ? m[0] - p[0] : m[1] - p[1]), room2 = Math.abs(horiz ? q[0] - m[0] : q[1] - m[1]);
+      m1 = Math.min(m1, Math.max(8, room1 * 0.6)); k1 = Math.min(k1, Math.max(24, room1 * 0.6 + 12));
+      m2 = Math.min(m2, Math.max(8, room2 * 0.6)); k2 = Math.min(k2, Math.max(24, room2 * 0.6 + 12));
+      return [
+        [p, [p[0] + dp[0] * k1, p[1] + dp[1] * k1], [m[0] - tx * m1, m[1] - ty * m1], m],
+        [m, [m[0] + tx * m2, m[1] + ty * m2], [q[0] + dq[0] * k2, q[1] + dq[1] * k2], q]
+      ];
+    }
+    function union(list) {
+      var u = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      list.forEach(function (b) { u.x0 = Math.min(u.x0, b.x0); u.y0 = Math.min(u.y0, b.y0); u.x1 = Math.max(u.x1, b.x1); u.y1 = Math.max(u.y1, b.y1); });
+      return u;
+    }
+    // 상자 b 의 양옆(가로로 이을 때는 위아래)에 지나는 점을 둔다. 점의 진행 방향 자리는 상자 가운데이고, 끝점 사이로 맞춘다.
+    function around(b, extra) {
+      var e = 8 + (extra || 0);
+      if (horiz) {
+        var cx = (b.x0 + b.x1) / 2;
+        return [[cx, b.y0 - e], [cx, b.y1 + e]];
+      }
+      var cy = (b.y0 + b.y1) / 2;
+      return [[b.x0 - e, cy], [b.x1 + e, cy]];
+    }
+    // gridPath 는 칸 판 위에서 꺾임이 적은 가장 짧은 길(A*)을 찾아 꺾이는 점들을 돌려준다. 못 찾으면 null.
+    function gridPath() {
+      var S = 20, STUB = 24, MG = 240;
+      var s0 = [p[0] + dp[0] * STUB, p[1] + dp[1] * STUB], g0 = [q[0] + dq[0] * STUB, q[1] + dq[1] * STUB];
+      var X0 = Math.min(s0[0], g0[0]) - MG, Y0 = Math.min(s0[1], g0[1]) - MG;
+      var W = Math.ceil((Math.max(s0[0], g0[0]) + MG - X0) / S) + 1, H = Math.ceil((Math.max(s0[1], g0[1]) + MG - Y0) / S) + 1;
+      if (W * H > 90000) return null; // 너무 먼 두 카드는 칸으로 찾지 않는다
+      var wall = new Uint8Array(W * H);
+      boxes.forEach(function (b) {
+        var i0 = Math.max(0, Math.ceil((b.x0 - X0) / S - 0.5)), i1 = Math.min(W - 1, Math.floor((b.x1 - X0) / S - 0.5));
+        var j0 = Math.max(0, Math.ceil((b.y0 - Y0) / S - 0.5)), j1 = Math.min(H - 1, Math.floor((b.y1 - Y0) / S - 0.5));
+        for (var j = j0; j <= j1; j++) for (var i = i0; i <= i1; i++) wall[j * W + i] = 1;
+      });
+      var cell = function (pt) { return [Math.max(0, Math.min(W - 1, Math.round((pt[0] - X0) / S - 0.5))), Math.max(0, Math.min(H - 1, Math.round((pt[1] - Y0) / S - 0.5)))]; };
+      var sc = cell(s0), gc = cell(g0), start = sc[1] * W + sc[0], goal = gc[1] * W + gc[0];
+      wall[start] = 0; wall[goal] = 0;
+      var DX = [1, 0, -1, 0], DY = [0, 1, 0, -1], TURN = 4;
+      var cost = new Float64Array(W * H * 4).fill(Infinity), from = new Int32Array(W * H * 4).fill(-1);
+      var heap = [], hv = [];
+      var push = function (st, f) {
+        heap.push(st); hv.push(f);
+        for (var i = heap.length - 1; i > 0;) {
+          var up = (i - 1) >> 1;
+          if (hv[up] <= hv[i]) break;
+          var t = heap[up]; heap[up] = heap[i]; heap[i] = t; t = hv[up]; hv[up] = hv[i]; hv[i] = t; i = up;
+        }
+      };
+      var pop = function () {
+        var top = heap[0], lh = heap.pop(), lv = hv.pop();
+        if (heap.length) {
+          heap[0] = lh; hv[0] = lv;
+          for (var i = 0; ;) {
+            var l = 2 * i + 1, r = l + 1, m = i;
+            if (l < heap.length && hv[l] < hv[m]) m = l;
+            if (r < heap.length && hv[r] < hv[m]) m = r;
+            if (m === i) break;
+            var t = heap[m]; heap[m] = heap[i]; heap[i] = t; t = hv[m]; hv[m] = hv[i]; hv[i] = t; i = m;
+          }
+        }
+        return top;
+      };
+      var hz = function (c) { return Math.abs(c % W - gc[0]) + Math.abs(Math.floor(c / W) - gc[1]); };
+      var d0 = dp[0] > 0 ? 0 : dp[1] > 0 ? 1 : dp[0] < 0 ? 2 : 3;
+      cost[start * 4 + d0] = 0; push(start * 4 + d0, hz(start));
+      var end = -1, steps = 0;
+      while (heap.length && steps++ < 200000) {
+        var st = pop(), c = st >> 2, dir = st & 3;
+        if (c === goal) { end = st; break; }
+        var cx = c % W, cy = (c - cx) / W;
+        for (var k = 0; k < 4; k++) {
+          if (k === ((dir + 2) & 3)) continue;
+          var nx = cx + DX[k], ny = cy + DY[k];
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          var nc = ny * W + nx;
+          if (wall[nc]) continue;
+          var ns = nc * 4 + k, nv = cost[st] + 1 + (k === dir ? 0 : TURN);
+          if (nv < cost[ns]) { cost[ns] = nv; from[ns] = st; push(ns, nv + hz(nc)); }
+        }
+      }
+      if (end < 0) return null;
+      var cells = [];
+      for (var s = end; s >= 0; s = from[s]) cells.push(s >> 2);
+      cells.reverse();
+      var pts = [p];
+      cells.forEach(function (c) { pts.push([X0 + (c % W + 0.5) * S, Y0 + (Math.floor(c / W) + 0.5) * S]); });
+      pts.push(q);
+      // 같은 방향으로 이어지는 점은 빼고 꺾이는 점만 남긴다
+      var out = [pts[0]];
+      for (var i = 1; i < pts.length - 1; i++) {
+        var a = out[out.length - 1], b = pts[i], c2 = pts[i + 1];
+        if (Math.abs((b[0] - a[0]) * (c2[1] - b[1]) - (b[1] - a[1]) * (c2[0] - b[0])) > 1e-6) out.push(b);
+      }
+      out.push(pts[pts.length - 1]);
+      return out;
+    }
+    // smooth 는 꺾인 선의 모서리를 반지름 rad 까지 둥글게 깎아 곡선 여러 개로 바꾼다
+    function smooth(pts, rad) {
+      var segs = [], cur = pts[0];
+      var line = function (a, b) { return [a, [a[0] + (b[0] - a[0]) / 3, a[1] + (b[1] - a[1]) / 3], [a[0] + (b[0] - a[0]) * 2 / 3, a[1] + (b[1] - a[1]) * 2 / 3], b]; };
+      for (var i = 1; i < pts.length - 1; i++) {
+        var a = pts[i - 1], v = pts[i], b = pts[i + 1];
+        var la = Math.hypot(v[0] - a[0], v[1] - a[1]), lb = Math.hypot(b[0] - v[0], b[1] - v[1]);
+        var r = Math.min(rad, la / 2, lb / 2);
+        var s = [v[0] + (a[0] - v[0]) * r / la, v[1] + (a[1] - v[1]) * r / la], e = [v[0] + (b[0] - v[0]) * r / lb, v[1] + (b[1] - v[1]) * r / lb];
+        if (Math.hypot(s[0] - cur[0], s[1] - cur[1]) > 0.5) segs.push(line(cur, s));
+        segs.push([s, [s[0] + (v[0] - s[0]) * 0.55, s[1] + (v[1] - s[1]) * 0.55], [e[0] + (v[0] - e[0]) * 0.55, e[1] + (v[1] - e[1]) * 0.55], e]);
+        cur = e;
+      }
+      segs.push(line(cur, pts[pts.length - 1]));
+      return segs;
+    }
+    var best = measure(direct());
+    if (best.hits && boxes.length) {
+      var seen = {}, cands = [];
+      var tryM = function (m) {
+        var key = Math.round(m[0]) + "," + Math.round(m[1]);
+        if (seen[key]) return null;
+        seen[key] = true;
+        var r = measure(via(m));
+        cands.push(r);
+        if (r.score < best.score) best = r;
+        return r;
+      };
+      var blocked = best.hit.slice();
+      blocked.forEach(function (b) { around(b).forEach(tryM); });
+      // 여러 카드가 함께 막으면 그 묶음 전체의 바깥으로 돌고, 그래도 걸리면 새로 걸린 카드까지 묶어 몇 번 더 넓힌다
+      for (var round = 0; round < 4 && best.hits; round++) {
+        var add = [];
+        cands.forEach(function (r) { r.hit.forEach(function (b) { if (blocked.indexOf(b) < 0 && add.indexOf(b) < 0) add.push(b); }); });
+        blocked = blocked.concat(add);
+        var u = union(blocked);
+        around(u, round * 24).forEach(tryM);
+        if (!add.length && round > 0) break;
+      }
+      // 한 점으로는 안 되면 묶음의 두 모서리를 차례로 지나 바깥을 따라 돈다
+      if (best.hits) {
+        var u2 = union(blocked), sides = horiz ? [u2.y0 - 8, u2.y1 + 8] : [u2.x0 - 8, u2.x1 + 8];
+        sides.forEach(function (s) {
+          var a = horiz ? [u2.x0, s] : [s, u2.y0], b = horiz ? [u2.x1, s] : [s, u2.y1];
+          if (horiz ? q[0] < p[0] : q[1] < p[1]) { var t = a; a = b; b = t; }
+          // 모서리가 시작점보다 뒤에 있거나 끝점보다 앞에 있으면 끝점 사이로 당긴다(시작점 뒤로 감았다 오는 고리를 막는다)
+          var ax = horiz ? 0 : 1, sg = (horiz ? q[0] - p[0] : q[1] - p[1]) < 0 ? -1 : 1;
+          if ((a[ax] - (p[ax] + sg * 24)) * sg < 0) a[ax] = p[ax] + sg * 24;
+          if ((b[ax] - (q[ax] - sg * 24)) * sg > 0) b[ax] = q[ax] - sg * 24;
+          if ((b[ax] - a[ax]) * sg < 8) return;
+          var tx = horiz ? (b[0] - a[0] < 0 ? -1 : 1) : 0, ty = horiz ? 0 : (b[1] - a[1] < 0 ? -1 : 1);
+          var run = Math.hypot(b[0] - a[0], b[1] - a[1]) / 3;
+          var d3 = Math.hypot(q[0] - b[0], q[1] - b[1]), k3 = clampK(d3 * 0.45), m3 = Math.max(20, d3 * 0.3);
+          var r = measure([
+            via(a)[0],
+            [a, [a[0] + tx * run, a[1] + ty * run], [b[0] - tx * run, b[1] - ty * run], b],
+            [b, [b[0] + tx * m3, b[1] + ty * m3], [q[0] + dq[0] * k3, q[1] + dq[1] * k3], q]
+          ]);
+          if (r.score < best.score) best = r;
+        });
+      }
+    }
+    // 그래도 걸리면(카드가 빽빽한 곳) 20px 칸으로 나눈 판에서 카드를 비켜 가는 길을 찾고, 꺾이는 곳을 둥글게 이어 곡선으로 만든다
+    if (best.hits && boxes.length) {
+      var g = gridPath();
+      if (g) [40, 14].some(function (rad) { var r = measure(smooth(g, rad)); if (r.score < best.score) best = r; return !r.hits; });
+    }
+    var rd = function (v) { return Math.round(v * 10) / 10; };
+    var pt = function (c) { return rd(c[0]) + " " + rd(c[1]); };
+    var d = "M" + pt(p);
+    best.segs.forEach(function (s) { d += "C" + pt(s[1]) + " " + pt(s[2]) + " " + pt(s[3]); });
+    // 길이의 가운데 점(선 메모와 선 창을 둘 자리)
+    var half = best.len / 2, acc = 0, mid = best.pts[0];
+    for (var i = 1; i < best.pts.length; i++) {
+      var a0 = best.pts[i - 1], a1 = best.pts[i], l = Math.hypot(a1[0] - a0[0], a1[1] - a0[1]);
+      if (acc + l >= half && l > 0) { var f = (half - acc) / l; mid = [a0[0] + (a1[0] - a0[0]) * f, a0[1] + (a1[1] - a0[1]) * f]; break; }
+      acc += l; mid = a1;
+    }
+    return { d: d, mid: [rd(mid[0]), rd(mid[1])], len: Math.ceil(best.len), hits: best.hits, segs: best.segs.length };
+  }
+  // linkGeom 은 선 하나의 경로를 판에 놓인 카드 자리(rects)로 정한다. 이은 두 카드 말고 선 근처의 카드만 비켜 갈 대상으로 넘긴다.
+  // cache 를 주면 끝점과 근처 카드 자리가 그대로인 선은 다시 찾지 않는다(카드 하나를 끄는 동안 나머지 선은 그대로 쓴다).
+  function linkGeom(a, b, rects, cache) {
+    var ra = rects[a.card_id] || cardRect(a), rb = rects[b.card_id] || cardRect(b);
+    var po = linkPorts(ra, rb, ra.head, rb.head);
+    var M = 420, x0 = Math.min(po.p[0], po.q[0]) - M, x1 = Math.max(po.p[0], po.q[0]) + M;
+    var y0 = Math.min(po.p[1], po.q[1]) - M, y1 = Math.max(po.p[1], po.q[1]) + M;
+    var obs = [];
+    for (var id in rects) {
+      if (id === a.card_id || id === b.card_id) continue;
+      var r = rects[id];
+      if (r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0) obs.push(r);
+    }
+    if (!cache) return routeLink(po.p, po.q, obs, po.dp, po.dq);
+    var key = [po.p, po.q, po.dp, po.dq].join(";") + "|" + obs.map(function (r) { return r.x + "," + r.y + "," + r.w + "," + r.h; }).join(";");
+    var hitc = cache.map[key];
+    if (!hitc) {
+      hitc = cache.map[key] = routeLink(po.p, po.q, obs, po.dp, po.dq);
+      if (++cache.n > 3000) { cache.map = {}; cache.n = 0; } // 오래 쓰면 비운다
+    }
+    return hitc;
+  }
+  // scheduleLinks 는 끄는 동안 선을 한 화면에 한 번만 다시 그린다.
+  var linkFrame = 0, routeCache = { map: {}, n: 0 };
+  function scheduleLinks() {
+    if (linkFrame) return;
+    linkFrame = requestAnimationFrame(function () { linkFrame = 0; drawLinks(); });
+  }
   function drawLinks() {
-    var temp = svg.querySelector("line.temp"); // 끌어서 잇는 중인 점선은 남긴다
+    if (linkFrame) { cancelAnimationFrame(linkFrame); linkFrame = 0; }
+    var temp = svg.querySelector(".temp"); // 끌어서 잇는 중인 점선은 남긴다
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     if (temp) svg.appendChild(temp);
+    var rects = cardRects();
+    state.linkMid = {};
     state.links.forEach(function (l) {
       var a = state.byId[l.source_card_id], b = state.byId[l.target_card_id];
       if (!a || !b) return;
-      var p = center(a), q = center(b);
+      // 이은 두 카드를 뺀 나머지 카드를 비켜 가는 곡선으로 잇는다
+      var route = linkGeom(a, b, rects, routeCache);
+      state.linkMid[l.link_id] = route.mid;
       var sel = state.sel && state.sel.type === "link" && state.sel.id === l.link_id;
       // 같은 메모 묶음 안의 선은 그 메모 색으로 칠한다
       var mo = tint.owner[l.source_card_id], col = mo && mo === tint.owner[l.target_card_id] ? tint.color[mo] : "";
-      var vis = svgEl("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: "vis" + (sel ? " sel" : "") + (col ? " tinted" : "") });
+      var vis = svgEl("path", { d: route.d, class: "vis" + (sel ? " sel" : "") + (col ? " tinted" : "") });
       if (col) vis.style.setProperty("--mc", col);
       var age = freshAge(l.link_id);
       if (age >= 0 && age < 300) { // 새 선은 한쪽 끝에서 다른 끝으로 그려 보인다
         vis.classList.add("fresh");
-        vis.style.setProperty("--len", Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1])) + 1);
+        vis.style.setProperty("--len", route.len + 1);
         vis.style.animationDelay = -age + "ms";
       }
       svg.appendChild(vis);
-      var hit = svgEl("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: "hit" });
+      var hit = svgEl("path", { d: route.d, class: "hit" });
       hit.addEventListener("click", function (e) { e.stopPropagation(); select({ type: "link", id: l.link_id }); });
       svg.appendChild(hit);
       if (l.memo) {
-        var t = svgEl("text", { x: (p[0] + q[0]) / 2 + 4, y: (p[1] + q[1]) / 2 - 4 });
+        var t = svgEl("text", { x: route.mid[0] + 4, y: route.mid[1] - 4 });
         t.textContent = l.memo.length > 24 ? l.memo.slice(0, 24) + "…" : l.memo;
         svg.appendChild(t);
       }
@@ -601,6 +938,8 @@
     // 펼친 카드와 작은 창은 판을 얼마나 줄였든 늘 제 크기로 보입니다
     Array.prototype.forEach.call(world.querySelectorAll(".card.open, .pop"), function (el) { el.style.transform = "scale(" + (1 / state.view.z) + ")"; });
     $("btnZoom").textContent = Math.round(state.view.z * 100) + "%";
+    // 확대가 바뀌면 펼친 카드가 판 위에서 차지하는 크기도 바뀌므로, 펼친 카드가 있을 때만 선을 다시 놓는다
+    if (apply.z !== state.view.z) { apply.z = state.view.z; if (world.querySelector(".card.open")) scheduleLinks(); }
   }
   // glide 는 단추로 확대하거나 전체 보기를 할 때만 판을 부드럽게 옮긴다(휠과 끌기에는 쓰지 않는다).
   var glideTimer = 0;
@@ -618,7 +957,10 @@
     if (r.top + dy < b.top + m) dy = b.top + m - r.top;
     if (dx || dy) { if (smooth) glide(); state.view.x += dx; state.view.y += dy; apply(); }
   }
+  var fitWait = 0;
   function fit(smooth) {
+    // 도구 창이 닫히는 중이면 판 너비가 아직 바뀌는 중이라, 다 닫힌 뒤에 맞춘다
+    if (Date.now() - panelClosedAt < 260) { clearTimeout(fitWait); fitWait = setTimeout(function () { fit(smooth); }, 260 - (Date.now() - panelClosedAt)); return; }
     if (smooth === true) glide();
     if (!state.cards.length) { state.view = { x: 40, y: 40, z: 1 }; apply(); return; }
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -668,10 +1010,12 @@
     else { state.view.x -= e.deltaX; state.view.y -= e.deltaY; apply(); }
   }, { passive: false });
 
-  // 빈 곳을 끌면 판이 움직이고, 누르면 고른 것을 푼다.
+  // 빈 곳을 끌면 판이 움직이고, 누르면 고른 것을 푼다. Shift 를 누른 채 끌면 상자에 걸친 카드를 고른다.
   board.addEventListener("pointerdown", function (e) {
     if (e.target.closest(".card, .pop, .group span, #empty") || e.target.classList.contains("hit")) return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
     stopGlide();
+    if (e.shiftKey && !state.preview) { marquee(e); return; }
     var sx = e.clientX, sy = e.clientY, ox = state.view.x, oy = state.view.y, moved = false;
     board.setPointerCapture(e.pointerId);
     board.classList.add("panning");
@@ -682,10 +1026,43 @@
     function up() {
       board.removeEventListener("pointermove", mv); board.removeEventListener("pointerup", up);
       board.classList.remove("panning");
-      if (!moved) { setLinkFrom(null); select(null); }
+      if (!moved) { setLinkFrom(null); select(null); setPicked([]); }
     }
     board.addEventListener("pointermove", mv); board.addEventListener("pointerup", up);
   });
+  // marquee 는 Shift 를 누른 채 빈 곳을 끌 때 점선 상자를 그리고, 상자에 걸친 카드를 지금 고른 것에 더한다.
+  function marquee(e) {
+    var r = board.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top, box = $("marquee"), base = state.picked.slice(), hits = [], moved = false;
+    board.setPointerCapture(e.pointerId);
+    board.classList.add("marqueeing");
+    function mv(ev) {
+      var x = ev.clientX - r.left, y = ev.clientY - r.top;
+      if (!moved && Math.abs(x - sx) + Math.abs(y - sy) < 4) return;
+      moved = true;
+      var x0 = Math.min(sx, x), y0 = Math.min(sy, y), x1 = Math.max(sx, x), y1 = Math.max(sy, y);
+      box.hidden = false;
+      box.style.left = x0 + "px"; box.style.top = y0 + "px"; box.style.width = (x1 - x0) + "px"; box.style.height = (y1 - y0) + "px";
+      hits = cardsInBox(toWorld(x0, y0), toWorld(x1, y1));
+      paintPicked(base.concat(hits.filter(function (id) { return base.indexOf(id) < 0; })));
+    }
+    function up() {
+      board.removeEventListener("pointermove", mv); board.removeEventListener("pointerup", up); board.removeEventListener("pointercancel", up);
+      board.classList.remove("marqueeing");
+      box.hidden = true;
+      if (!moved) return; // Shift 를 누른 채 빈 곳을 누르기만 하면 고른 것을 그대로 둔다
+      setPicked(base.concat(hits.filter(function (id) { return base.indexOf(id) < 0; })));
+      status(hits.length ? "상자에 걸친 카드 " + hits.length + "장을 골랐습니다." : "상자에 걸친 카드가 없습니다.");
+    }
+    board.addEventListener("pointermove", mv); board.addEventListener("pointerup", up); board.addEventListener("pointercancel", up);
+  }
+  // cardsInBox 는 판 좌표의 두 꼭짓점 a, b 로 만든 상자에 조금이라도 걸친 카드 번호를 판에 놓인 차례대로 돌려준다.
+  function cardsInBox(a, b) {
+    var rs = cardRects();
+    return state.cards.map(function (c) { return c.card_id; }).filter(function (id) {
+      var q = rs[id];
+      return q && q.x < b[0] && q.x + q.w > a[0] && q.y < b[1] && q.y + q.h > a[1];
+    });
+  }
 
   // 카드를 끌면 옮기고, 그냥 누르면 고른다. 잇기 중이면 두 번째 카드로 잇는다.
   function dragCard(el, c) {
@@ -695,6 +1072,12 @@
       if (e.target.closest(".detail, .x, button, select, textarea, input")) return; // 펼친 내용과 단추에서는 끌거나 고르지 않는다(글 고르기, 단추)
       if (e.target.closest(".handle")) { linkDrag(e, el, c); return; }
       var sx = e.clientX, sy = e.clientY, ox = +c.x || 0, oy = +c.y || 0, moved = false;
+      var toggle = e.shiftKey || e.metaKey || e.ctrlKey; // 누르기만 하면 고른 것에 넣거나 뺀다
+      // 여러 장 고른 카드 가운데 하나를 끌면 고른 카드가 모두 함께 움직인다
+      var crew = isPicked(c.card_id) && state.picked.length > 1 ? state.picked.filter(function (id) { return id !== c.card_id && state.byId[id]; }).map(function (id) {
+        var o = state.byId[id];
+        return { c: o, x: +o.x || 0, y: +o.y || 0, el: world.querySelector('[data-id="' + id + '"]') };
+      }) : [];
       el.setPointerCapture(e.pointerId);
       state.busy = true;
       function mv(ev) {
@@ -704,18 +1087,29 @@
         if (!moved) return;
         el.classList.add("dragging");
         c.x = Math.round(ox + dx); c.y = Math.round(oy + dy);
-        place(el, c); drawLinks();
+        place(el, c);
+        crew.forEach(function (m) {
+          m.c.x = Math.round(m.x + dx); m.c.y = Math.round(m.y + dy);
+          if (m.el) { m.el.classList.add("dragging"); place(m.el, m.c); }
+        });
+        scheduleLinks();
       }
       function cancel() {
         el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", up);
         el.removeEventListener("pointercancel", cancel); el.removeEventListener("lostpointercapture", cancel);
         el.classList.remove("dragging");
+        crew.forEach(function (m) { if (m.el) m.el.classList.remove("dragging"); });
         state.busy = false;
       }
       function up() {
         cancel();
         if (moved) {
           el.appendChild(h("span", { class: "saving", title: "자리를 저장하는 중입니다", "aria-hidden": "true" })); // 다시 그리면 사라진다
+          if (crew.length) {
+            var places = [{ card: c.card_id, x: c.x, y: c.y }].concat(crew.map(function (m) { return { card: m.c.card_id, x: m.c.x, y: m.c.y }; }));
+            act({ op: "arrange", places: places }, "고른 카드 " + places.length + "장을 함께 옮겼습니다.").catch(function () {});
+            return;
+          }
           act({ op: "move", card: c.card_id, x: c.x, y: c.y }, "자리를 저장했습니다.").catch(function () {});
           return;
         }
@@ -726,8 +1120,10 @@
           act({ op: "link", source: from, target: c.card_id }, "두 카드를 이었습니다.").then(function () { select({ type: "card", id: c.card_id }); }).catch(function () {});
           return;
         }
+        if (toggle) { togglePick(c.card_id); return; }
         var open = state.sel && state.sel.type === "card" && state.sel.id === c.card_id;
-        select(open ? null : { type: "card", id: c.card_id }); // 펼친 카드를 다시 누르면 접는다
+        if (!open) setPicked([c.card_id]); // 그냥 누르면 이 카드 한 장만 고르고 펼친다
+        select(open ? null : { type: "card", id: c.card_id }); // 펼친 카드를 다시 누르면 접는다(고른 것은 남긴다)
       }
       el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up);
       el.addEventListener("pointercancel", cancel); el.addEventListener("lostpointercapture", cancel);
@@ -736,7 +1132,9 @@
 
   // ---- 끌어서 잇기: 카드 오른쪽 점을 끌어 다른 카드에 놓는다 ----
   function linkDrag(e, el, c) {
-    var from = center(c), line = svgEl("line", { x1: from[0], y1: from[1], x2: from[0], y2: from[1], class: "temp" });
+    var rc = cardRects()[c.card_id] || cardRect(c);
+    var from = [rc.x + rc.w, rc.head === null ? rc.y + rc.h / 2 : rc.head]; // 오른쪽 점에서 뻗는다
+    var line = svgEl("path", { d: tempLinkPath(from, from), class: "temp" });
     svg.appendChild(line);
     document.body.classList.add("linkdrag");
     state.busy = true; state.dragging = "link";
@@ -748,7 +1146,7 @@
     }
     function mv(ev) {
       var r = board.getBoundingClientRect(), p = toWorld(ev.clientX - r.left, ev.clientY - r.top);
-      line.setAttribute("x2", p[0]); line.setAttribute("y2", p[1]);
+      line.setAttribute("d", tempLinkPath(from, p));
       var t = under(ev);
       if (t !== target) {
         if (target) target.classList.remove("drop");
@@ -815,8 +1213,72 @@
       el.classList.toggle("sel", !!(sel && sel.type === "card" && el.getAttribute("data-id") === sel.id));
       el.classList.toggle("linking", el.getAttribute("data-id") === state.linkFrom);
     });
-    drawLinks();
     showPanel();
+    drawLinks(); // 펼치거나 접은 뒤의 카드 크기로 선을 다시 놓는다
+  }
+
+  // ---- 여러 장 고르기 ----
+  // 누르면 한 장, Shift·⌘/Ctrl 을 누른 채 누르면 넣거나 빼고, Shift 를 누른 채 빈 곳을 끌면 상자로 고른다.
+  // 고른 카드는 강조 색 테두리와 체크 표시를 달고, 판 아래 가운데에 고른 카드로 할 일을 모은 띠가 뜬다.
+  function isPicked(id) { return state.picked.indexOf(id) >= 0; }
+  function paintPicked(ids) {
+    Array.prototype.forEach.call(world.querySelectorAll(".card[data-id]"), function (el) {
+      el.classList.toggle("picked", ids.indexOf(el.getAttribute("data-id")) >= 0);
+    });
+  }
+  function setPicked(ids) {
+    var seen = {};
+    state.picked = (ids || []).filter(function (id) { if (seen[id] || !state.byId[id]) return false; seen[id] = true; return true; });
+    paintPicked(state.picked);
+    pickBar();
+  }
+  function togglePick(id) {
+    setPicked(isPicked(id) ? state.picked.filter(function (x) { return x !== id; }) : state.picked.concat([id]));
+    status(state.picked.length ? "카드 " + state.picked.length + "장을 골랐습니다. Shift를 누른 채 누르거나 끌면 더 고릅니다." : "고른 카드가 없습니다.");
+  }
+  // pickBar 는 고른 카드 띠를 고른 수에 맞춘다. 잇기는 꼭 두 장일 때만 됩니다.
+  function pickBar() {
+    var n = state.picked.length;
+    $("selBar").hidden = !n;
+    document.querySelector("main").classList.toggle("selecting", !!n);
+    noticeLift();
+    if (!n) return;
+    $("selCount").textContent = n + "장 고름";
+    var two = n === 2;
+    $("btnSelLink").disabled = !two;
+    $("btnSelLink").title = two ? "먼저 고른 카드에서 나중에 고른 카드로 잇습니다" : "꼭 두 장을 고르면 잇습니다";
+  }
+  function linkPicked() {
+    if (state.picked.length !== 2) { notice("이으려면 카드를 꼭 두 장 골라 주세요."); return; }
+    var a = state.picked[0], b = state.picked[1];
+    if (linkedTo(a, b)) { notice("두 카드는 이미 이어져 있습니다."); return; }
+    act({ op: "link", source: a, target: b }, "「" + title(state.byId[a]) + "」에서 「" + title(state.byId[b]) + "」로 이었습니다.").catch(function () {});
+  }
+  // removePicked 는 고른 카드를 모두 지운다(확인을 받은 뒤). 한 장씩 차례로 지우고 끝나면 한 번 다시 읽는다.
+  function removePicked() {
+    var ids = state.picked.filter(function (id) { return state.byId[id]; });
+    if (!ids.length) return;
+    if (ids.length === 1) { removeCard(state.byId[ids[0]]); return; }
+    if (!confirm("고른 카드 " + ids.length + "장을 지울까요? 이 카드들에 이어진 선도 함께 지워집니다.")) return;
+    actMany(ids.map(function (id) { return { op: "remove", card: id }; }), "카드 " + ids.length + "장을 지웠습니다.").then(function () {
+      if (state.sel && state.sel.type === "card" && !state.byId[state.sel.id]) select(null);
+      setPicked([]);
+    }).catch(function () {});
+  }
+  // actMany 는 조작 여러 개를 차례로 보내고 끝나면 한 번만 다시 읽는다(act 와 같은 저장 표시).
+  function actMany(bodies, done) {
+    if (state.preview) {
+      notice("정리한 모습을 미리 보는 중입니다. 이대로 저장하거나 되돌린 뒤에 고쳐 주세요.", true);
+      return Promise.reject(new Error("미리보기 중"));
+    }
+    state.acting++;
+    state.inflight++;
+    saving(true);
+    var before = snapshot(), chain = Promise.resolve();
+    bodies.forEach(function (b) { chain = chain.then(function () { return api("POST", "/api/do", b); }); });
+    return chain.finally(function () { state.inflight--; }).then(function () {
+      return load(false, function () { markFresh(diffSince(before), false); }).then(function () { saving(false); status(done); });
+    }).catch(function (e) { saving(false, true); notice(e.message, true); load(false); throw e; });
   }
 
   // 펼친 것을 모두 접는다(접기는 움직임 없이 바로 한다).
@@ -851,7 +1313,7 @@
     function go() {
       if (done) return;
       done = true; el._growing = false; clearTimeout(timer); el.removeEventListener("transitionend", on);
-      if (el.isConnected && el.classList.contains("open")) fn();
+      if (el.isConnected && el.classList.contains("open")) { scheduleLinks(); fn(); } // 다 넓어진 크기로 선을 다시 놓는다
     }
     function on(e) { if (e.target === el && e.propertyName === "width") go(); }
     el.addEventListener("transitionend", on);
@@ -990,8 +1452,8 @@
     var l = state.links.filter(function (x) { return x.link_id === id; })[0];
     if (!l) return;
     var a = state.byId[l.source_card_id], b = state.byId[l.target_card_id];
-    var pa = a ? center(a) : [0, 0], pb = b ? center(b) : pa;
-    var box = pop((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2);
+    var pa = a ? center(a) : [0, 0], pb = b ? center(b) : pa, mid = state.linkMid && state.linkMid[id];
+    var box = mid ? pop(mid[0], mid[1]) : pop((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2); // 굽은 선의 가운데에 띄운다
     panel = box;
     panel.appendChild(h("button", { type: "button", class: "x", title: "닫기", "aria-label": "닫기", text: "✕", onclick: function () { select(null); } }));
     panel.appendChild(h("h2", { text: "연결" }));
@@ -1239,29 +1701,72 @@
   // 모두 telescope 에서 그때그때 읽는다(같은 것을 2분 안에 다시 보면 stella 가 받아 둔 것을 씁니다).
   var look = { tab: "find", seq: 0, tseq: 0, mseq: 0, timer: 0, keys: null, rerender: null };
   var COMPANIES = ["SKT", "KT", "LGU+"];
-  // openLook 은 조회 창을 판 위 오른쪽에 띄우거나 닫는다(판 폭은 그대로 둔다).
-  var lookHide = 0;
+  // ---- 도구 창: 재무제표 조회(look) · 비교(cmp) · 시각화(viz). 한 번에 하나만 연다 ----
+  // 넓은 창에서는 판 오른쪽에 붙어 판이 좁아지고, 가운데 폭에서는 판 위에 뜨며, 좁은 창에서는 아래에서 올라온다(app.css).
+  var PANELS = { look: "btnLook", cmp: "btnCmp", viz: "btnViz" };
+  var panelHide = {};
+  var panelClosedAt = 0;
+  function panelOpen() { return Object.keys(PANELS).filter(function (n) { return $(n).classList.contains("show"); })[0] || ""; }
   function lookOpen() { return $("look").classList.contains("show"); }
-  function openLook(on) {
-    var el = $("look");
-    clearTimeout(lookHide);
-    $("btnLook").setAttribute("aria-pressed", on ? "true" : "false");
+  function openPanel(name, on) {
+    Object.keys(PANELS).forEach(function (n) {
+      var el = $(n), want = !!on && n === name;
+      $(PANELS[n]).setAttribute("aria-pressed", want ? "true" : "false");
+      clearTimeout(panelHide[n]);
+      if (want) {
+        if (el.classList.contains("show")) return;
+        el.hidden = false;
+        void el.offsetWidth; // 한 번 그린 뒤 미끄러져 들어오게
+        el.classList.add("show");
+      } else if (on) { // 다른 창으로 바꿀 때는 앞 창을 바로 닫는다(넓은 창에서 두 창이 잠깐 나란히 서지 않게)
+        el.classList.remove("show"); el.hidden = true;
+      } else if (n === name || el.classList.contains("show")) {
+        el.classList.remove("show");
+        panelClosedAt = Date.now();
+        panelHide[n] = setTimeout(function () { el.hidden = true; }, 220);
+      }
+    });
     document.querySelector("main").classList.toggle("looking", !!on); // 판 위 띠가 조회 창 머리를 가리지 않게
-    if (on) {
-      el.hidden = false;
-      void el.offsetWidth; // 한 번 그린 뒤 미끄러져 들어오게
-      el.classList.add("show");
-      lookTab(look.tab);
-    } else {
-      el.classList.remove("show");
-      lookHide = setTimeout(function () { el.hidden = true; }, 220);
-    }
+    noticeLift(); // 도구 창을 열면 고른 카드 띠가 한 줄 위로 올라갈 수 있다
   }
-  // lookCenter 는 조회 창에 가리지 않는 판 가운데(판 좌표)다.
-  function lookCenter() {
-    var w = board.clientWidth - (lookOpen() ? Math.min(460, board.clientWidth) : 0);
-    return toWorld(Math.max(w, 300) / 2, board.clientHeight / 2);
+  // closePanel 은 열린 도구 창을 닫고 그 창의 단추로 초점을 돌린다.
+  function closePanel() {
+    var n = panelOpen();
+    if (!n) return false;
+    openPanel(n, false);
+    $(PANELS[n]).focus();
+    return true;
   }
+  // openLook 은 조회 창을 열거나 닫는다.
+  function openLook(on) {
+    openPanel("look", on);
+    if (on) lookTab(look.tab);
+  }
+  // 비교·시각화 창의 내용은 toolFill.cmp / toolFill.viz 가 채운다(ids: 미리 담을 카드 번호, 없으면 빈 배열).
+  var toolFill = { cmp: null, viz: null };
+  function openTool(name, ids) {
+    ids = (ids || state.picked).filter(function (id) { return state.byId[id]; });
+    openPanel(name, true);
+    if (toolFill[name]) { toolFill[name](ids); return; }
+    var body = $(name + "Body");
+    body.textContent = "";
+    body.appendChild(h("p", { class: "hint", text: ids.length ? "고른 카드 " + ids.length + "장을 담아 엽니다." : "판에서 카드를 고르거나, 이 창에서 값을 골라 시작합니다." }));
+  }
+  function openCompare(ids) { openTool("cmp", ids); }
+  function openViz(ids) { openTool("viz", ids); }
+  // panelCover 는 도구 창이 판을 덮는 폭이다. 넓은 창에서는 판이 이미 좁아졌고, 좁은 창의 시트는 아래를 덮으므로 0 이다.
+  function panelCover() {
+    var n = panelOpen();
+    if (!n) return 0;
+    return getComputedStyle($(n)).position === "absolute" ? $(n).offsetWidth : 0;
+  }
+  // freeCenter 는 도구 창에 가리지 않는 판 가운데(판 좌표)다. 아래 시트가 떠 있으면 시트 위쪽 가운데다.
+  function freeCenter() {
+    var w = board.clientWidth - panelCover(), hgt = board.clientHeight, n = panelOpen();
+    if (n && getComputedStyle($(n)).position === "fixed") hgt = Math.max(120, board.getBoundingClientRect().height - $(n).offsetHeight + 40);
+    return toWorld(Math.max(w, 300) / 2, hgt / 2);
+  }
+  function lookCenter() { return freeCenter(); }
   function lookTab(t) {
     look.tab = t;
     $("tabFind").setAttribute("aria-selected", t === "find" ? "true" : "false");
@@ -1274,15 +1779,49 @@
   }
   function lookHint(box, text, err) { box.textContent = ""; box.appendChild(h("p", { class: "hint" + (err ? " err" : ""), text: text })); }
   function findSoon() { clearTimeout(look.timer); look.timer = setTimeout(findNow, 350); }
+  // lookFilter 는 조회 창에서 고른 회사와 기간입니다.
+  function lookFilter() {
+    var on = $("lookCo").querySelector('[aria-pressed="true"]');
+    return { company: on ? on.getAttribute("data-v") : "", period: periodParam($("lookYear").value, $("lookQtr").value) };
+  }
+  function setLookCo(v) {
+    Array.prototype.forEach.call($("lookCo").querySelectorAll("button"), function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-v") === v ? "true" : "false"); });
+  }
+  // lookActive 는 지금 걸린 범위를 작은 표시로 보입니다. 고른 것은 ✕ 로 풀고, 검색어에서 읽은 기간은 그렇다고 적습니다.
+  function lookActive(j, f) {
+    var box = $("lookActive");
+    box.textContent = "";
+    if (!j) return;
+    var chips = [];
+    if (j.company) chips.push(h("button", { type: "button", class: "chip on", title: "회사 고르기를 풉니다", text: j.company + " ✕", onclick: function () { setLookCo(""); findNow(); } }));
+    var pw = periodWord(j.period);
+    if (pw && f.period) chips.push(h("button", { type: "button", class: "chip on", title: "기간 고르기를 풉니다", text: pw + " ✕", onclick: function () { $("lookYear").value = ""; $("lookQtr").value = ""; findNow(); } }));
+    else if (pw) chips.push(h("span", { class: "chip on", title: "검색어에서 기간 낱말을 지우면 풀립니다", text: pw + " · 검색어에서 읽음" }));
+    chips.forEach(function (c) { box.appendChild(c); });
+    var n = (j.tables || []).length;
+    if (n) box.appendChild(h("span", { class: "hint", text: "표 " + n + "개" }));
+    if (j.dropped > 0) box.appendChild(h("span", { class: "hint", text: "기간이 맞지 않아 뺀 표 " + j.dropped + "개" }));
+  }
   function findNow() {
-    var q = $("lookQ").value.trim(), my = ++look.seq, list = $("lookList");
-    if (q.length < 2) { lookHint(list, "두 글자 이상 치면 바로 찾습니다. 회사 이름이나 연도를 함께 넣으면 좁혀집니다(예: KT 2025 리스부채)."); return; }
+    var q = $("lookQ").value.trim(), my = ++look.seq, list = $("lookList"), f = lookFilter();
+    if (q.length < 2 && !f.company && !f.period) { lookActive(null); lookHint(list, "두 글자 이상 치면 바로 찾습니다. 위에서 회사나 기간을 고르거나, 검색어에 연도를 넣어도 좁혀집니다(예: KT 26 리스부채, 2026 1분기 영업이익)."); return; }
     lookHint(list, "찾는 중입니다…");
-    api("GET", "/api/search?q=" + encodeURIComponent(q)).then(function (j) {
+    var qs = "q=" + encodeURIComponent(q) + (f.company ? "&company=" + encodeURIComponent(f.company) : "") + (f.period ? "&period=" + encodeURIComponent(f.period) : "");
+    api("GET", "/api/search?" + qs).then(function (j) {
       if (my !== look.seq) return;
       list.textContent = "";
+      lookActive(j, f);
       var ts = j.tables || [];
-      if (!ts.length) { lookHint(list, "맞는 표를 찾지 못했습니다. 계정 이름을 바꿔 보세요."); return; }
+      if (!ts.length) {
+        var tips = ["계정 이름을 짧게 줄여 보세요(예: 영업이익, 리스부채)."];
+        if (j.period) tips.push("기간을 '기간 전체'로 두거나 검색어의 연도를 빼 보세요. 오래된 기간은 회사와 표 이름을 함께 넣으면 잘 나옵니다(예: SKT 2023 손익계산서).");
+        if (j.company) tips.push("회사를 '전체'로 바꿔 보세요.");
+        if (!j.period && !j.company) tips.push("회사 이름이나 표 이름(재무상태표, 손익계산서, 현금흐름표)을 함께 넣어 보세요.");
+        list.appendChild(h("p", { class: "hint", text: "맞는 표를 찾지 못했습니다." }));
+        list.appendChild(h("ul", { class: "hint tips" }, tips.map(function (t) { return h("li", { text: t }); })));
+        if (j.note && j.period) list.appendChild(h("p", { class: "hint", text: j.note }));
+        return;
+      }
       ts.forEach(function (t) {
         var hits = (t.hits || []).map(function (x) { return x.r; });
         list.appendChild(h("button", { type: "button", class: "hit", onclick: function () {
@@ -1294,7 +1833,7 @@
           (t.hits || []).length ? h("div", { class: "hint", text: "맞은 행: " + t.hits.slice(0, 4).map(function (x) { return x.label; }).join(", ") }) : null));
       });
       if (j.note) list.appendChild(h("p", { class: "hint", text: j.note }));
-    }).catch(function (e) { if (my === look.seq) lookHint(list, e.message, true); });
+    }).catch(function (e) { if (my === look.seq) { lookActive(null); lookHint(list, e.message, true); } });
   }
   // showLookTable 은 고른 표를 읽어 행과 기간을 골라 판에 올릴 수 있게 보인다.
   function showLookTable(id, hits, label) {
@@ -1433,6 +1972,589 @@
     if (empty.length) out.appendChild(h("p", { class: "hint", text: (q ? "분기 값이 없어 뺀 지표: " : "이 범위에 값이 없어 뺀 지표: ") + empty.join(", ") }));
     out.appendChild(h("p", { class: "hint", text: "칸을 누르면 그 값이 나온 공시 표를 열어 판에 올릴 수 있습니다. *는 telescope 가 계산한 값(예: 4분기 = 연간 − 3분기 누적)입니다." + (mt.j.note ? " " + mt.j.note : "") }));
   }
+
+  // ---- 비교·시각화 창: 값 고르기, 미리 계산, 판에 올리기 ----
+  // 두 창은 같은 틀(값 칸, 제목, 미리보기, 아래 단추 줄)을 쓰고, 무엇을 계산할지만 창마다 다릅니다.
+  // 만든 것은 계산 카드(calc)로 저장되며, 카드에는 계산 규격만 담기고 볼 때마다 telescope 에서 값을 다시 읽어 계산합니다.
+
+  // periodParam 은 조회 창의 연도·분기 고르기를 서버에 보낼 기간 글로 바꿉니다. 분기만 고르면 모든 해의 그 분기입니다.
+  function periodParam(year, quarter) {
+    var y = str(year).trim(), q = str(quarter).trim();
+    if (y && q) return y + "Q" + q;
+    if (y) return y;
+    if (q) return q + "분기";
+    return "";
+  }
+  // periodWord 는 서버가 돌려준 기간("2026", "2026Q3", "Q3")을 읽기 좋은 말로 바꿉니다.
+  function periodWord(p) {
+    var m = /^(\d{4})?Q([1-4])$/.exec(str(p).trim()), y = /^(\d{4})$/.exec(str(p).trim());
+    if (m) return (m[1] ? m[1] + "년 " : "") + m[2] + "분기";
+    if (y) return y[1] + "년";
+    return "";
+  }
+  // newSlot 은 값 칸 하나의 처음 모습입니다. 출처는 주요 지표(metric), 고른 표 칸(cell), 직접 넣은 값(number) 가운데 하나입니다.
+  function newSlot(src) {
+    var y = new Date().getFullYear();
+    return { src: src || "metric", metric: "", mname: "", companies: ["SKT", "KT", "LGU+"], from: String(y - 4), to: String(y - 1),
+      freq: "year", basis: "consolidated", cell: null, number: "", unit: "억원", note: "", card: "" };
+  }
+  // slotName 은 값 칸을 줄 이름과 제목에 쓸 짧은 이름으로 부릅니다.
+  function slotName(s) {
+    var t = "";
+    if (!s) return "";
+    if (s.src === "metric") t = s.mname || s.metric || "지표";
+    else if (s.src === "cell") t = s.cell && s.cell.rowName ? (s.cell.company ? s.cell.company + " " : "") + s.cell.rowName : "표 칸";
+    else t = str(s.note).trim() || "직접 넣은 값";
+    t = str(t).replace(/\s+/g, " ").trim();
+    return t.length > 18 ? t.slice(0, 18) + "…" : t;
+  }
+  // varOf 는 값 칸 하나를 계산 규격의 값(vars 의 한 칸)으로 바꿉니다. 덜 고른 것이 있으면 err 에 고칠 것을 적습니다.
+  function varOf(s) {
+    if (!s) return { err: "값을 골라 주세요." };
+    if (s.src === "metric") {
+      if (!s.metric) return { err: "지표를 골라 주세요." };
+      var cs = (s.companies || []).filter(Boolean);
+      if (!cs.length) return { err: "회사를 하나 이상 골라 주세요." };
+      if (s.from && s.to && Number(s.from) > Number(s.to)) return { err: "기간의 시작이 끝보다 뒤입니다." };
+      var v = { metric: s.metric, companies: cs.slice(), freq: s.freq === "quarter" ? "quarter" : "year" };
+      if (s.from) v.from = String(s.from);
+      if (s.to) v.to = String(s.to);
+      if (s.basis === "separate") v.basis = "separate";
+      return { v: v };
+    }
+    if (s.src === "cell") {
+      var c = s.cell;
+      if (!c || !c.tableId) return { err: "표를 골라 주세요." };
+      if (c.row === null || c.row === undefined || c.row === "" || isNaN(Number(c.row))) return { err: "표에서 행을 골라 주세요." };
+      return { v: { cell: { tableId: str(c.tableId), row: Number(c.row), col: Number(c.col) || 0 } } };
+    }
+    if (s.src === "number") {
+      var raw = str(s.number).replace(/[,\s]/g, "");
+      var n = raw === "" ? NaN : Number(raw);
+      if (!isFinite(n)) return { err: "숫자를 넣어 주세요." };
+      var note = str(s.note).trim();
+      if (!note) return { err: "직접 넣은 값은 어디서 온 값인지 메모를 꼭 적어 주세요." };
+      var out = { number: n, note: note.slice(0, 100) };
+      if (s.unit && s.unit !== "없음") out.unit = s.unit;
+      return { v: out };
+    }
+    return { err: "값의 출처를 골라 주세요." };
+  }
+  // cmpTemplates 는 비교 창의 계산 방법입니다. need 는 필요한 값의 수, series 는 기간이 있는 주요 지표여야 하는지입니다.
+  function cmpTemplates() {
+    return {
+      ratio: { label: "비율", hint: "A 를 B 로 나눈 값을 %로 봅니다(예: 영업이익 ÷ 매출).", need: 2,
+        rows: function (a, b) { return [{ name: a + " ÷ " + b, expr: "A / B * 100", format: "percent" }]; } },
+      diff: { label: "차이", hint: "A 에서 B 를 뺀 값을 봅니다.", need: 2,
+        rows: function (a, b) { return [{ name: a + " − " + b, expr: "A - B" }]; } },
+      share: { label: "비중", hint: "A 가 B 에서 차지하는 몫을 %로 봅니다.", need: 2,
+        rows: function (a, b) { return [{ name: a + " 비중(" + b + " 대비)", expr: "share(A, B)", format: "percent" }]; } },
+      growth: { label: "증감률", hint: "A 가 바로 앞 기간보다 얼마나 늘고 줄었는지 봅니다.", need: 1, series: true,
+        rows: function (a) { return [{ name: a, expr: "A" }, { name: a + " 증감률", expr: "growth(A)", format: "percent" }]; } },
+      yoy: { label: "전년 대비", hint: "A 를 한 해 앞 같은 기간과 견줍니다. 분기로 보면 작년 같은 분기와 견줍니다.", need: 1, series: true,
+        rows: function (a) { return [{ name: a, expr: "A" }, { name: a + " 전년 대비", expr: "yoy(A)", format: "percent" }]; } },
+      cagr: { label: "연평균 성장률", hint: "A 의 처음과 마지막 값으로 한 해 평균 몇 %씩 자랐는지 봅니다.", need: 1, series: true,
+        rows: function (a) { return [{ name: a, expr: "A" }, { name: a + " 연평균 성장률", expr: "cagr(A)", format: "percent" }]; } },
+      custom: { label: "직접 식", hint: "A 와 B 로 식을 직접 씁니다.", need: 0 }
+    };
+  }
+  // cmpTitle 은 비교 창의 기본 제목입니다.
+  function cmpTitle(st) {
+    var T = cmpTemplates()[st.tpl] || {}, a = slotName(st.slots[0]), b = slotName(st.slots[1]);
+    if (st.tpl === "custom") return "직접 식 비교";
+    if (T.need === 2) return a + (st.tpl === "diff" ? " − " : st.tpl === "share" ? " 비중 · " : " ÷ ") + b + " 비교";
+    return a + " " + T.label + " 비교";
+  }
+  // cmpSpec 은 비교 창에서 고른 것을 계산 규격으로 만듭니다. 고칠 것이 있으면 err 를 돌려줍니다.
+  function cmpSpec(st) {
+    var T = cmpTemplates()[st.tpl];
+    if (!T) return { err: "무엇을 볼지 골라 주세요." };
+    var vars = {}, used = [], rows;
+    if (st.tpl === "custom") {
+      var expr = str(st.expr).trim();
+      if (!expr) return { err: "식을 넣어 주세요(예: (A - B) / B * 100)." };
+      if (/\bA\b/.test(expr)) used.push(0);
+      if (/\bB\b/.test(expr)) used.push(1);
+      if (!used.length) return { err: "식에 A 나 B 를 넣어 주세요." };
+      rows = [{ name: (str(st.title).trim() || "직접 식").slice(0, 40), expr: expr }];
+      if (st.fmt) rows[0].format = st.fmt;
+    } else {
+      for (var i = 0; i < T.need; i++) used.push(i);
+      if (T.series && (!st.slots[0] || st.slots[0].src !== "metric")) return { err: T.label + "은 기간이 있는 주요 지표로만 냅니다. A 를 주요 지표로 골라 주세요." };
+      rows = T.rows(slotName(st.slots[0]), slotName(st.slots[1]));
+    }
+    for (var k = 0; k < used.length; k++) {
+      var L = "AB".charAt(used[k]), r = varOf(st.slots[used[k]]);
+      if (r.err) return { err: L + ": " + r.err };
+      vars[L] = r.v;
+    }
+    var spec = { title: (str(st.title).trim() || cmpTitle(st)).slice(0, 80), vars: vars, rows: rows };
+    if (st.chart === "none") spec.chart = { type: "none" };
+    else {
+      var pct = rows.filter(function (x) { return x.format === "percent"; }).length;
+      spec.chart = { type: pct && pct < rows.length ? "combo" : "bars" };
+    }
+    return { spec: spec };
+  }
+  // vizTitle 은 시각화 창의 기본 제목입니다.
+  function vizTitle(st) {
+    var names = (st.slots || []).map(slotName).filter(Boolean);
+    return (names.length ? names.slice(0, 3).join(" · ") + (names.length > 3 ? " 외" : "") : "값") + " 그림";
+  }
+  // vizSpec 은 시각화 창에서 고른 값(1~4개)을 그림 규격으로 만듭니다. 값마다 줄 하나이고, 증감률을 함께 고르면 주요 지표마다 증감률 줄을 더합니다(모두 6줄까지).
+  function vizSpec(st) {
+    var slots = st.slots || [];
+    if (!slots.length) return { err: "그릴 값을 하나 이상 골라 주세요." };
+    var vars = {}, rows = [], seen = {}, note = "";
+    for (var i = 0; i < slots.length && i < 4; i++) {
+      var L = "ABCD".charAt(i), r = varOf(slots[i]);
+      if (r.err) return { err: "값 " + (i + 1) + ": " + r.err };
+      vars[L] = r.v;
+      var nm = slotName(slots[i]);
+      if (seen[nm]) nm = nm + " (" + (i + 1) + ")";
+      seen[nm] = true;
+      rows.push({ name: nm, expr: L });
+    }
+    if (st.growth) {
+      var series = rows.filter(function (x, i) { return slots[i].src === "metric"; });
+      if (!series.length) note = "증감률은 주요 지표에만 붙습니다.";
+      series.forEach(function (x) {
+        if (rows.length >= 6) { note = "줄은 6개까지라 증감률은 앞의 값부터 넣었습니다."; return; }
+        rows.push({ name: x.name + " 증감률", expr: "growth(" + x.expr + ")", format: "percent" });
+      });
+    }
+    var spec = { title: (str(st.title).trim() || vizTitle(st)).slice(0, 80), vars: vars, rows: rows };
+    if (st.chart && st.chart !== "auto") spec.chart = { type: st.chart };
+    return { spec: spec, note: note };
+  }
+  // dashMetric 은 지표 카드(대시보드 칸 "v2:그림:회사:y|q:기준:단위")에서 값 칸에 담을 지표를 짐작합니다. 한 지표로 정해지지 않는 그림은 비웁니다.
+  function dashMetric(panel) {
+    var p = str(panel).split(":");
+    if (p.length !== 6 || p[0] !== "v2") return null;
+    var m = { perf_combo: "rev", growth_rev_op: "rev", peer_opm: "op", bs_le: "L", cf_act: "cfo", capex_combo: "capex" }[p[1]];
+    if (!m) return null;
+    return { metric: m, companies: p[2] ? [p[2]] : [], freq: p[3] === "q" ? "quarter" : "year", basis: p[4] === "separate" ? "separate" : "consolidated" };
+  }
+  // prefillSlots 는 고른 카드로 값 칸을 미리 채웁니다. 표 카드는 그 표의 칸, 계산 카드는 그 카드가 쓴 첫 지표, 지표 카드는 그 지표입니다.
+  function prefillSlots(cards, max) {
+    var out = [];
+    (cards || []).forEach(function (c) {
+      if (!c || out.length >= max) return;
+      var s;
+      if (c.kind === "table" && c.table_id) {
+        s = newSlot("cell");
+        s.cell = { tableId: str(c.table_id), row: c.rows && c.rows.length ? Number(c.rows[0]) : null, col: c.cols && c.cols.length ? Number(c.cols[0]) : 0, rowName: "" };
+      } else if (c.kind === "calc" && c.spec && c.spec.vars) {
+        var names = Object.keys(c.spec.vars).sort(), mv = null;
+        for (var i = 0; i < names.length && !mv; i++) if (c.spec.vars[names[i]] && c.spec.vars[names[i]].metric) mv = c.spec.vars[names[i]];
+        if (!mv) return;
+        s = newSlot("metric");
+        s.metric = mv.metric;
+        if (mv.companies && mv.companies.length) s.companies = mv.companies.slice();
+        if (mv.from) s.from = str(mv.from).slice(0, 4);
+        if (mv.to) s.to = str(mv.to).slice(0, 4);
+        s.freq = mv.freq === "quarter" ? "quarter" : "year";
+        s.basis = mv.basis === "separate" ? "separate" : "consolidated";
+      } else if (c.kind === "dash") {
+        var d = dashMetric(c.panel);
+        if (!d) return;
+        s = newSlot("metric");
+        s.metric = d.metric; s.freq = d.freq; s.basis = d.basis;
+        if (d.companies.length) s.companies = d.companies;
+      } else return;
+      s.card = c.card_id;
+      out.push(s);
+    });
+    return out;
+  }
+
+  var bld = { keys: null, keysP: null, tables: {}, cmp: null, viz: null };
+  var BLD = {
+    cmp: { max: 2, done: "✓ 비교 카드를 올렸습니다.", empty: "판에서 표나 지표 카드를 고른 뒤 열면 값이 미리 담깁니다. 여기서 바로 골라도 됩니다." },
+    viz: { max: 4, done: "✓ 그림 카드를 올렸습니다.", empty: "그릴 값을 1~4개 고릅니다. 판에서 카드를 고른 뒤 열면 미리 담깁니다." }
+  };
+  var UNITS = ["원", "천원", "백만원", "억원", "십억원", "조원", "%", "배", "없음"];
+  function bldKeys() {
+    if (!bld.keysP) bld.keysP = api("GET", "/api/metric-keys").then(function (j) {
+      bld.keys = (j.metrics || []).filter(function (m) { return m.kind !== "none"; });
+      return bld.keys;
+    }).catch(function (e) { bld.keysP = null; throw e; });
+    return bld.keysP;
+  }
+  function keyName(id) {
+    var k = (bld.keys || []).filter(function (m) { return m.id === id; })[0];
+    return k ? k.name : "";
+  }
+  function sameIds(a, b) { return (a || []).join("|") === (b || []).join("|"); }
+  // bldOpen 은 창을 엽니다. 같은 카드로 다시 열거나 아무 카드도 고르지 않고 열면 고르던 것을 그대로 둡니다.
+  // 다른 카드를 골라 열면 그 카드로 새로 채우고, 고치던 것이 있었으면 "이전 설정으로 되돌리기"로 되살릴 수 있게 남겨 둡니다.
+  function bldOpen(name, ids) {
+    var P = bld[name], old = null;
+    if (!P || (ids.length && !sameIds(P.ids, ids))) {
+      if (P && P.dirty && !P.busy) old = P;
+      var cards = ids.map(function (id) { return state.byId[id]; }).filter(Boolean);
+      var slots = prefillSlots(cards, BLD[name].max);
+      if (name === "cmp") {
+        while (slots.length < 2) slots.push(newSlot("metric"));
+        if (!slots[0].metric && slots[0].src === "metric") slots[0].metric = "op";
+        if (!slots[1].metric && slots[1].src === "metric") slots[1].metric = "rev";
+        var one = slots[0].card && !slots[1].card && slots[0].src === "metric"; // 지표 하나만 담겼으면 그 지표의 전년 대비부터 봅니다
+        P = { name: name, ids: ids.slice(), seq: 0, timer: 0, st: { tpl: one ? "yoy" : "ratio", slots: slots, expr: "", fmt: "", chart: "bars", title: "" } };
+      } else {
+        if (!slots.length) { slots.push(newSlot("metric")); slots[0].metric = "rev"; }
+        P = { name: name, ids: ids.slice(), seq: 0, timer: 0, st: { slots: slots, chart: "auto", growth: false, title: "" } };
+      }
+      if (old) { clearTimeout(old.timer); old.undo = null; P.undo = old; }
+      bld[name] = P;
+    }
+    P.st.slots.forEach(function (s) { if (s.src === "cell" && s.cell && s.cell.tableId) loadTable(P, s.cell.tableId); });
+    bldDraw(P);
+    bldKeys().then(function () { fillNames(P); if (bld[name] === P) bldDraw(P); }).catch(function (e) { P.keysErr = e.message; if (bld[name] === P) bldDraw(P); });
+  }
+  // bldRestore 는 다른 카드로 다시 채우기 전의 설정을 되살립니다. 지금 설정을 고쳤으면 그쪽으로 다시 돌아올 수 있게 남깁니다.
+  function bldRestore(P) {
+    var old = P.undo;
+    if (!old || bld[P.name] !== P) return;
+    clearTimeout(P.timer);
+    P.undo = null;
+    old.undo = P.dirty ? P : null;
+    old.last = null; // 그사이 판이 바뀌었을 수 있어 미리보기를 다시 계산합니다
+    old.ok = false;
+    bld[P.name] = old;
+    old.st.slots.forEach(function (s) { if (s.src === "cell" && s.cell && s.cell.tableId) loadTable(old, s.cell.tableId); });
+    bldDraw(old);
+    status("이전 설정으로 되돌렸습니다.");
+  }
+  function fillNames(P) { P.st.slots.forEach(function (s) { if (s.src === "metric" && s.metric) s.mname = keyName(s.metric) || s.mname; }); }
+  // loadTable 은 고른 표 카드의 표를 읽어 행과 열 이름을 고를 수 있게 합니다.
+  function loadTable(P, tid) {
+    if (bld.tables[tid]) { // 이미 읽은 표면 행·열 이름만 채웁니다
+      if (bld.tables[tid].t) P.st.slots.forEach(function (s) { if (s.src === "cell" && s.cell && s.cell.tableId === tid && !s.cell.rowName) cellNames(s); });
+      return;
+    }
+    bld.tables[tid] = { loading: true };
+    api("GET", "/api/table?id=" + encodeURIComponent(tid)).then(function (t) {
+      bld.tables[tid] = { t: t };
+      P.st.slots.forEach(function (s) { if (s.src === "cell" && s.cell && s.cell.tableId === tid) cellNames(s); });
+      if (bld[P.name] === P) bldDraw(P);
+    }).catch(function (e) { bld.tables[tid] = { err: e.message }; if (bld[P.name] === P) bldDraw(P); });
+  }
+  function tableRows(t) { return (t.rows || []).map(function (r, i) { return { no: r.r === undefined || r.r === null ? i : Number(r.r), label: str(r.label) }; }); }
+  function cellNames(s) {
+    var e = bld.tables[s.cell.tableId], t = e && e.t;
+    if (!t) return;
+    var rs = tableRows(t);
+    if (s.cell.row === null || s.cell.row === undefined) s.cell.row = rs.length ? rs[0].no : null;
+    var hit = rs.filter(function (r) { return r.no === Number(s.cell.row); })[0];
+    s.cell.rowName = hit ? hit.label.trim() : "";
+    s.cell.colName = str((t.cols || [])[Number(s.cell.col) || 0]);
+    s.cell.tname = tableTitle(t);
+    s.cell.company = str(t.company); // 두 회사의 같은 계정을 견줄 때 줄 이름으로 가립니다
+  }
+  function bldSpec(P) { return P.name === "cmp" ? cmpSpec(P.st) : vizSpec(P.st); }
+  function bldTitle(P) { return P.name === "cmp" ? cmpTitle(P.st) : vizTitle(P.st); }
+
+  // seg 는 하나만 고르는 단추 묶음입니다.
+  function seg(label, opts, cur, onPick, k) {
+    return h("div", { class: "seg", role: "group", "aria-label": label }, opts.map(function (o) {
+      return h("button", { type: "button", "data-k": k + ":" + o[0], "aria-pressed": o[0] === cur ? "true" : "false", title: o[2] || null, disabled: o[3] ? "" : null,
+        onclick: function () { if (o[0] !== cur) onPick(o[0]); }, text: o[1] });
+    }));
+  }
+  function field(label, el, hint) { return h("label", { class: "fld" }, h("span", { class: "fl", text: label }), el, hint ? h("span", { class: "hint", text: hint }) : null); }
+  function yearOptions(sel, cur) {
+    var y = new Date().getFullYear();
+    for (var i = y; i >= 2019; i--) sel.appendChild(h("option", { value: String(i), text: i + "년" }));
+    sel.value = cur;
+    return sel;
+  }
+
+  // slotEl 은 값 칸 하나(출처 고르기와 그 출처의 입력)입니다.
+  function slotEl(P, i, label, removable) {
+    var s = P.st.slots[i], k = P.name + i;
+    var tables = P.ids.map(function (id) { return state.byId[id]; }).filter(function (c) { return c && c.kind === "table"; });
+    var box = h("fieldset", { class: "slot" });
+    box.appendChild(h("legend", null, h("b", { class: "sl", text: label }), h("span", { class: "sn", text: slotName(s) })));
+    if (removable) box.appendChild(h("button", { type: "button", class: "x sx", title: "이 값을 뺍니다", "aria-label": label + " 빼기", text: "✕", onclick: function () {
+      P.st.slots.splice(i, 1); bldDraw(P);
+    } }));
+    box.appendChild(seg(label + " 값의 출처", [
+      ["metric", "주요 지표", "telescope 의 회사별 주요 지표를 기간별로 씁니다"],
+      ["cell", "고른 표 칸", tables.length ? "판에서 고른 표 카드의 칸 하나를 씁니다" : "판에서 표 카드를 고른 뒤 이 창을 열면 쓸 수 있습니다", !tables.length && s.src !== "cell"],
+      ["number", "직접 넣은 값", "계획 값처럼 직접 아는 숫자를 씁니다. 어디서 온 값인지 메모를 꼭 적습니다"]
+    ], s.src, function (v) {
+      s.src = v;
+      s.card = ""; // 출처를 바꾸면 처음 담은 카드와는 더 이어지지 않습니다
+      if (v === "metric" && !s.metric) { s.metric = "rev"; s.mname = keyName("rev"); }
+      if (v === "cell" && !s.cell && tables[0]) { s.cell = { tableId: str(tables[0].table_id), row: tables[0].rows && tables[0].rows.length ? Number(tables[0].rows[0]) : null, col: 0 }; s.card = tables[0].card_id; loadTable(P, s.cell.tableId); cellNames(s); }
+      bldDraw(P);
+    }, k + "src"));
+    var body = h("div", { class: "sb" });
+    box.appendChild(body);
+    if (s.src === "metric") {
+      var ms = h("select", { "aria-label": label + " 지표", "data-k": k + "m" });
+      if (!bld.keys) ms.appendChild(h("option", { value: s.metric, text: P.keysErr ? "지표 목록을 읽지 못했습니다" : "지표 목록을 읽는 중입니다…" }));
+      else bld.keys.forEach(function (m) { ms.appendChild(h("option", { value: m.id, text: m.name + (m.quarterly ? "" : " (연간만)") })); });
+      ms.value = s.metric;
+      ms.addEventListener("change", function () { s.metric = ms.value; s.mname = keyName(ms.value); s.card = ""; bldDraw(P); });
+      body.appendChild(field("지표", ms, P.keysErr || null));
+      body.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "회사" }), h("div", { class: "chips" }, COMPANIES.map(function (co) {
+        var on = s.companies.indexOf(co) >= 0;
+        return h("button", { type: "button", class: "chip", "data-k": k + "co" + co, "aria-pressed": on ? "true" : "false", text: co, onclick: function () {
+          if (on) s.companies = s.companies.filter(function (x) { return x !== co; });
+          else s.companies = COMPANIES.filter(function (x) { return x === co || s.companies.indexOf(x) >= 0; });
+          bldDraw(P);
+        } });
+      }))));
+      var from = yearOptions(h("select", { "aria-label": label + " 시작 연도", "data-k": k + "f" }), s.from);
+      var to = yearOptions(h("select", { "aria-label": label + " 끝 연도", "data-k": k + "t" }), s.to);
+      var fq = h("select", { "aria-label": label + " 연간 또는 분기", "data-k": k + "q" }, h("option", { value: "year", text: "연간" }), h("option", { value: "quarter", text: "분기" }));
+      fq.value = s.freq;
+      var bs = h("select", { "aria-label": label + " 연결 또는 별도", "data-k": k + "b" }, h("option", { value: "consolidated", text: "연결" }), h("option", { value: "separate", text: "별도" }));
+      bs.value = s.basis;
+      from.addEventListener("change", function () { s.from = from.value; bldChanged(P); });
+      to.addEventListener("change", function () { s.to = to.value; bldChanged(P); });
+      fq.addEventListener("change", function () { s.freq = fq.value; bldDraw(P); });
+      bs.addEventListener("change", function () { s.basis = bs.value; bldChanged(P); });
+      var km = (bld.keys || []).filter(function (m) { return m.id === s.metric; })[0];
+      body.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "기간" }), h("div", { class: "inl" }, from, " ~ ", to, fq, bs),
+        s.freq === "quarter" && km && !km.quarterly ? h("span", { class: "hint warn", text: "이 지표는 분기 값이 없습니다. 연간으로 바꿔 주세요." }) : null,
+        s.freq === "quarter" && Number(s.to) - Number(s.from) >= 6 ? h("span", { class: "hint warn", text: "분기는 24개 기간까지입니다. 기간을 6년 안으로 좁혀 주세요." }) : null));
+    } else if (s.src === "cell") {
+      if (!tables.length) { body.appendChild(h("p", { class: "hint", text: "고른 표 카드가 없습니다. 판에서 표 카드를 고른 뒤 이 창을 다시 열어 주세요." })); return box; }
+      var cs = h("select", { "aria-label": label + " 표 카드", "data-k": k + "c" }, tables.map(function (c) {
+        return h("option", { value: c.card_id, text: state.titles[c.card_id] || ("공시 표 " + str(c.table_id)) });
+      }));
+      var cur = tables.filter(function (c) { return s.cell && str(c.table_id) === s.cell.tableId; })[0];
+      if (cur) cs.value = cur.card_id;
+      cs.addEventListener("change", function () {
+        var c = state.byId[cs.value];
+        s.card = c.card_id;
+        s.cell = { tableId: str(c.table_id), row: c.rows && c.rows.length ? Number(c.rows[0]) : null, col: c.cols && c.cols.length ? Number(c.cols[0]) : 0 };
+        loadTable(P, s.cell.tableId); cellNames(s); bldDraw(P);
+      });
+      body.appendChild(field("표", cs));
+      var e = s.cell && bld.tables[s.cell.tableId];
+      if (!e || e.loading) body.appendChild(h("p", { class: "hint", text: "표를 읽는 중입니다…" }));
+      else if (e.err) body.appendChild(h("p", { class: "hint err", text: e.err }));
+      else {
+        var picked = {};
+        if (cur) (cur.rows || []).forEach(function (r) { picked[Number(r)] = true; });
+        var rs = tableRows(e.t);
+        var rsel = h("select", { "aria-label": label + " 행", "data-k": k + "r" }, rs.map(function (r) {
+          return h("option", { value: String(r.no), text: (picked[r.no] ? "● " : "") + (r.label.trim() || "(이름 없는 행)") });
+        }));
+        rsel.value = String(s.cell.row);
+        var csel = h("select", { "aria-label": label + " 열", "data-k": k + "l" }, (e.t.cols || []).map(function (n, ci) { return h("option", { value: String(ci), text: str(n) }); }));
+        csel.value = String(s.cell.col || 0);
+        rsel.addEventListener("change", function () { s.cell.row = Number(rsel.value); cellNames(s); bldDraw(P); });
+        csel.addEventListener("change", function () { s.cell.col = Number(csel.value); cellNames(s); bldChanged(P); });
+        body.appendChild(field("행", rsel, Object.keys(picked).length ? "● 는 카드에서 고른 행입니다." : null));
+        body.appendChild(field("열", csel));
+      }
+    } else {
+      var num = h("input", { type: "text", inputmode: "decimal", "aria-label": label + " 숫자", placeholder: "예: 1,250", "data-k": k + "n" });
+      num.value = s.number;
+      num.addEventListener("input", function () { s.number = num.value; bldChanged(P); });
+      var us = h("select", { "aria-label": label + " 단위", "data-k": k + "u" }, UNITS.map(function (u) { return h("option", { value: u, text: u }); }));
+      us.value = s.unit || "없음";
+      us.addEventListener("change", function () { s.unit = us.value; bldChanged(P); });
+      var note = h("input", { type: "text", "aria-label": label + " 메모", maxlength: "100", placeholder: "어디서 온 값인지 (예: 2026 사업계획)", "data-k": k + "o" });
+      note.value = s.note;
+      note.addEventListener("input", function () { s.note = note.value; bldChanged(P); });
+      body.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "값" }), h("div", { class: "inl" }, num, us)));
+      body.appendChild(field("메모 (꼭 적기)", note, "직접 넣은 값은 telescope 에서 확인할 수 없어 출처를 함께 남깁니다."));
+    }
+    return box;
+  }
+
+  // bldDraw 는 창 전체를 다시 그립니다. 초점과 스크롤 자리는 그대로 둡니다.
+  function bldDraw(P) {
+    var body = $(P.name + "Body"), foot = $(P.name + "Foot");
+    var focusK = document.activeElement && body.contains(document.activeElement) ? document.activeElement.getAttribute("data-k") : null;
+    var top = body.scrollTop, st = P.st;
+    body.textContent = "";
+    var form = h("div", { class: "bld" });
+    body.appendChild(form);
+    form.appendChild(h("p", { class: "hint", text: P.ids.length ? "고른 카드 " + P.ids.length + "장으로 엽니다. 값 칸에 쓸 수 있는 것은 미리 담았습니다." : BLD[P.name].empty }));
+    if (P.undo) form.appendChild(h("p", { class: "hint undo" }, "다른 카드를 골라 새로 채웠습니다. ",
+      h("button", { type: "button", class: "linkbtn", "data-k": P.name + "Undo", text: "이전 설정으로 되돌리기", onclick: function () { bldRestore(P); } })));
+    if (P.name === "cmp") {
+      var T = cmpTemplates();
+      form.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "무엇을 볼까요" }),
+        seg("계산 방법", Object.keys(T).map(function (k) { return [k, T[k].label, T[k].hint]; }), st.tpl, function (v) { st.tpl = v; bldDraw(P); }, "cmpTpl"),
+        h("span", { class: "hint", text: T[st.tpl].hint })));
+      if (st.tpl === "custom") {
+        var ex = h("input", { type: "text", "aria-label": "식", placeholder: "예: (A - B) / B * 100", "data-k": "cmpExpr", spellcheck: "false" });
+        ex.value = st.expr;
+        ex.addEventListener("input", function () { st.expr = ex.value; bldChanged(P); });
+        var fm = h("select", { "aria-label": "결과 형식", "data-k": "cmpFmt" }, [["", "형식 자동"], ["amount", "금액"], ["percent", "%"], ["number", "숫자"], ["times", "배"]].map(function (o) { return h("option", { value: o[0], text: o[1] }); }));
+        fm.value = st.fmt;
+        fm.addEventListener("change", function () { st.fmt = fm.value; bldChanged(P); });
+        form.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "식" }), h("div", { class: "inl" }, ex, fm),
+          h("span", { class: "hint", text: "+ − * / 와 괄호, 함수 growth(A) 전기 대비, yoy(A) 전년 대비, diff(A) 앞 기간과 차이, lag(A, 1) 앞 기간 값, cagr(A) 연평균 성장률, sum(A)·avg(A) 합계·평균, share(A, B) 비중을 씁니다. %는 5% 를 5 로 셉니다." })));
+      }
+      var need = st.tpl === "custom" ? 2 : T[st.tpl].need;
+      for (var i = 0; i < need; i++) form.appendChild(slotEl(P, i, "AB".charAt(i), false));
+    } else {
+      st.slots.forEach(function (_, i) { form.appendChild(slotEl(P, i, "값 " + (i + 1), st.slots.length > 1)); });
+      if (st.slots.length < 4) form.appendChild(h("button", { type: "button", class: "addv", "data-k": "vizAdd", text: "＋ 값 더하기", onclick: function () {
+        var last = st.slots[st.slots.length - 1], s = newSlot("metric");
+        if (last && last.src === "metric") { s.companies = last.companies.slice(); s.from = last.from; s.to = last.to; s.freq = last.freq; s.basis = last.basis; }
+        s.metric = "op"; s.mname = keyName("op");
+        st.slots.push(s); bldDraw(P);
+      } }));
+      form.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "그림" }),
+        seg("그림 모양", [["auto", "자동", "금액은 막대, 비율은 선으로 알아서 고릅니다"], ["lines", "선"], ["bars", "막대"], ["combo", "섞음", "금액은 막대, 비율은 선으로 겹쳐 그립니다"]], st.chart, function (v) { st.chart = v; bldDraw(P); }, "vizChart")));
+      var gr = h("input", { type: "checkbox", "data-k": "vizGrowth" });
+      gr.checked = st.growth;
+      gr.addEventListener("change", function () { st.growth = gr.checked; bldChanged(P); });
+      form.appendChild(h("label", { class: "chk" }, gr, " 증감률도 함께 그립니다(앞 기간 대비)"));
+    }
+    var ti = h("input", { type: "text", "aria-label": "카드 제목", maxlength: "80", "data-k": P.name + "Title", placeholder: bldTitle(P) });
+    ti.value = st.title;
+    ti.addEventListener("input", function () { st.title = ti.value; bldChanged(P); });
+    P.titleEl = ti;
+    form.appendChild(field("카드 제목", ti, "비워 두면 위의 회색 글이 제목이 됩니다."));
+    if (P.name === "cmp") form.appendChild(h("div", { class: "fld" }, h("span", { class: "fl", text: "보기" }),
+      seg("보기", [["bars", "막대와 표"], ["none", "표만"]], st.chart, function (v) { st.chart = v; bldDraw(P); }, "cmpChart")));
+    if (!P.prev) P.prev = h("div", { class: "prev", "aria-live": "polite" }); // 다시 그려도 미리보기는 그대로 두고, 바뀐 것이 있을 때만 새로 계산합니다
+    body.appendChild(h("h3", { class: "ph", text: "미리보기" }));
+    body.appendChild(P.prev);
+    foot.hidden = false;
+    foot.textContent = "";
+    P.add = h("button", { type: "button", class: "primary", text: "판에 올리기", onclick: function () { bldSubmit(P); } });
+    bldBtn(P);
+    P.msg = h("span", { class: "hint fmsg" });
+    foot.appendChild(P.add);
+    foot.appendChild(h("span", { class: "kbd", text: "⌘/Ctrl+Enter" }));
+    foot.appendChild(P.msg);
+    body.scrollTop = top;
+    if (focusK) { var f = body.querySelector('[data-k="' + focusK + '"]'); if (f) f.focus({ preventScroll: true }); }
+    bldChanged(P);
+  }
+  // bldChanged 는 고른 것이 바뀔 때마다 부릅니다. 400ms 뒤에 미리 계산합니다.
+  function bldChanged(P) {
+    if (P.titleEl) P.titleEl.placeholder = bldTitle(P);
+    var r = bldSpec(P);
+    P.msg.textContent = r.note || "";
+    if (r.err) {
+      clearTimeout(P.timer);
+      P.seq++; P.last = null; P.ok = false;
+      bldBtn(P);
+      P.prev.textContent = "";
+      P.prev.appendChild(h("p", { class: "hint", text: r.err }));
+      return;
+    }
+    var key = JSON.stringify(r.spec);
+    if (key === P.last) return; // 같은 것을 이미 계산했거나 계산하는 중입니다
+    if (key !== P.sent) P.sent = null; // 올린 뒤 한 번이라도 바꾸면 같은 계산도 다시 올릴 수 있습니다
+    clearTimeout(P.timer);
+    P.last = key;
+    P.ok = false;
+    bldBtn(P);
+    P.prev.classList.add("wait");
+    if (!P.prev.firstChild || P.prev.querySelector(".hint:only-child")) { P.prev.textContent = ""; P.prev.appendChild(h("p", { class: "hint", text: "미리 계산하는 중입니다…" })); }
+    var my = ++P.seq;
+    P.timer = setTimeout(function () {
+      api("POST", "/api/calc-preview", { spec: r.spec }).then(function (j) {
+        if (my !== P.seq) return;
+        P.prev.classList.remove("wait");
+        P.prev.textContent = "";
+        renderCalc(P.prev, j.calc || {});
+        P.ok = true; bldBtn(P);
+      }).catch(function (e) {
+        if (my !== P.seq) return;
+        P.prev.classList.remove("wait");
+        P.prev.textContent = "";
+        P.prev.appendChild(h("p", { class: "hint err", text: e.message }));
+        P.last = null; // 같은 것을 다시 고르면 한 번 더 해 봅니다
+      });
+    }, 400);
+  }
+  // bldPlace 는 새 카드를 둘 자리입니다. 고른 카드가 있으면 그 오른쪽, 없으면 창에 가리지 않는 판 가운데입니다.
+  function bldPlace(ids) {
+    var cs = ids.map(function (id) { return state.byId[id]; }).filter(Boolean), at;
+    if (cs.length) {
+      var right = -Infinity, topY = Infinity;
+      cs.forEach(function (c) { right = Math.max(right, (+c.x || 0) + CARD_W); topY = Math.min(topY, +c.y || 0); });
+      at = [Math.round(right + 80), Math.round(topY)];
+    } else {
+      var p = freeCenter();
+      at = [Math.round(p[0] - CARD_W / 2), Math.round(p[1] - 40)];
+    }
+    return freeSpot(at, CARD_W, 140);
+  }
+  // freeSpot 은 at 에 w×h 카드를 두면 다른 카드와 겹칠 때, 가까운 곳부터 둘러보며 비어 있는 자리를 찾습니다.
+  function freeSpot(at, w, h) {
+    var rs = [], m = cardRects(), PAD = 24;
+    Object.keys(m).forEach(function (k) { rs.push(m[k]); });
+    var clear = function (x, y) {
+      return rs.every(function (r) { return x + w + PAD <= r.x || x >= r.x + r.w + PAD || y + h + PAD <= r.y || y >= r.y + r.h + PAD; });
+    };
+    if (clear(at[0], at[1])) return at;
+    for (var ring = 1; ring <= 12; ring++) {
+      var s = ring * 60, best = null, bd = Infinity;
+      for (var dx = -ring; dx <= ring; dx++) for (var dy = -ring; dy <= ring; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+        var x = at[0] + dx * 60, y = at[1] + dy * 60, d = Math.abs(dx) * 60 + Math.abs(dy) * 60 + (dx < 0 ? 30 : 0);
+        if (d < bd && clear(x, y)) { best = [x, y]; bd = d; }
+      }
+      if (best) return [Math.round(best[0]), Math.round(best[1])];
+    }
+    return at;
+  }
+  // bldFrom 은 새 카드와 이을 카드입니다. 값 칸에 실제로 쓴 카드와, 고른 카드 가운데 메모(질문)입니다.
+  function bldFrom(P) {
+    var need = P.name === "cmp" ? (P.st.tpl === "custom" ? 2 : cmpTemplates()[P.st.tpl].need) : P.st.slots.length;
+    var out = [];
+    P.st.slots.slice(0, need).forEach(function (s) {
+      var used = s.card && ((s.src === "cell" && s.cell && state.byId[s.card] && str(state.byId[s.card].table_id) === s.cell.tableId) || s.src === "metric");
+      if (used && state.byId[s.card] && out.indexOf(s.card) < 0) out.push(s.card);
+    });
+    P.ids.forEach(function (id) { var c = state.byId[id]; if (c && c.kind === "memo" && out.indexOf(id) < 0) out.push(id); });
+    return out;
+  }
+  // bldBtn 은 "판에 올리기" 단추를 지금 상태에 맞춥니다. 미리 계산이 끝났고, 올리는 중이 아니며, 방금 올린 것과 같지 않아야 누를 수 있습니다.
+  function bldBtn(P) {
+    if (!P.add) return;
+    var dup = !!P.sent && P.sent === P.last;
+    P.add.disabled = !P.ok || !!P.busy || dup;
+    P.add.title = dup ? "이미 올린 계산입니다" : P.busy ? "올리는 중입니다" : "⌘/Ctrl+Enter";
+  }
+  function bldSubmit(P) {
+    if (P.busy) return; // 올리는 중에 다시 누른 글쇠는 무시합니다
+    var r = bldSpec(P);
+    if (r.err) { notice(r.err, true); return; }
+    if (!P.ok) { notice("미리 계산이 끝난 뒤에 올려 주세요. 오류가 있으면 고친 뒤에 올립니다.", true); return; }
+    var key = JSON.stringify(r.spec);
+    if (P.sent && P.sent === key) { notice("이미 올린 계산입니다. 값이나 방법을 바꾼 뒤에 다시 올려 주세요."); return; }
+    var at = bldPlace(P.ids), from = bldFrom(P);
+    P.busy = true; bldBtn(P);
+    act({ op: "add_calc", spec: r.spec, x: at[0], y: at[1], from: from }, false).then(function (j) {
+      var id = j && (j.card_id || j.card);
+      P.sent = key; P.dirty = false; P.undo = null;
+      notice(BLD[P.name].done);
+      if (!id) return;
+      markFresh({ cards: [id], links: j.links || [], marked: [] }, true);
+      var el = world.querySelector('[data-id="' + id + '"]');
+      if (el) { el.classList.add("fresh"); ensureVisible(el, true); }
+    }).catch(function () {}).then(function () { P.busy = false; bldBtn(P); });
+  }
+  toolFill.cmp = function (ids) { bldOpen("cmp", ids); };
+  toolFill.viz = function (ids) { bldOpen("viz", ids); };
+  ["cmp", "viz"].forEach(function (n) {
+    $(n).addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && bld[n]) { e.preventDefault(); if (!e.repeat) bldSubmit(bld[n]); }
+    });
+    // 사용자가 창 안에서 무엇이든 고치면 기억해 둡니다(다른 카드로 다시 채울 때 되돌릴 수 있게). 코드로 바꾼 값은 이벤트가 나지 않습니다.
+    var mark = function (e) {
+      if (!bld[n] || (e.target.closest && e.target.closest('[data-k$="Undo"]'))) return;
+      if (e.type === "click" && !(e.target.closest && e.target.closest("button"))) return;
+      bld[n].dirty = true;
+    };
+    ["input", "change", "click"].forEach(function (t) { $(n + "Body").addEventListener(t, mark); });
+  });
 
   // ---- 그림(대시보드·비교 카드) ----
   var CHARTY = { dash: 1, compare: 1, chart: 1, calc: 1 };
@@ -1992,7 +3114,7 @@
           if (el) place(el, c);
         });
         frame.style.left = (fx + dx) + "px"; frame.style.top = (fy + dy) + "px";
-        drawLinks();
+        scheduleLinks();
       }
       function end() {
         window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", end);
@@ -2198,10 +3320,35 @@
   $("btnLook").addEventListener("click", function () { openLook(!lookOpen()); });
   $("emptyLook").addEventListener("click", function () { openLook(true); });
   $("lookClose").addEventListener("click", function () { openLook(false); $("btnLook").focus(); });
+  $("btnCmp").addEventListener("click", function () { if (panelOpen() === "cmp") closePanel(); else openCompare(); });
+  $("btnViz").addEventListener("click", function () { if (panelOpen() === "viz") closePanel(); else openViz(); });
+  $("cmpClose").addEventListener("click", closePanel);
+  $("vizClose").addEventListener("click", closePanel);
+  ["cmp", "viz"].forEach(function (n) { $(n).addEventListener("wheel", function (e) { e.stopPropagation(); }, { passive: true }); });
+  $("btnSelCmp").addEventListener("click", function () { openCompare(state.picked); });
+  $("btnSelViz").addEventListener("click", function () { openViz(state.picked); });
+  $("btnSelLink").addEventListener("click", linkPicked);
+  $("btnSelDel").addEventListener("click", removePicked);
+  $("btnSelClear").addEventListener("click", function () { setPicked([]); status("고른 것을 풀었습니다."); });
+  // 도움말: 도구줄 아래 끝의 ? 단추로 쓰는 법과 단축키를 펼친다. 밖을 누르거나 Esc 로 닫는다
+  function showHelp(on) { $("help").hidden = !on; $("btnHelp").setAttribute("aria-expanded", on ? "true" : "false"); }
+  $("btnHelp").addEventListener("click", function () { showHelp($("help").hidden); });
+  document.addEventListener("pointerdown", function (e) { if (!$("help").hidden && !e.target.closest("#help, #btnHelp")) showHelp(false); });
   $("tabFind").addEventListener("click", function () { lookTab("find"); });
   $("tabMetric").addEventListener("click", function () { lookTab("metric"); });
   $("lookQ").addEventListener("input", findSoon);
   $("lookQ").addEventListener("keydown", function (e) { if (e.key === "Enter") { clearTimeout(look.timer); findNow(); } });
+  (function () {
+    var y = new Date().getFullYear(), ys = $("lookYear");
+    for (var i = y; i >= 2021; i--) ys.appendChild(h("option", { value: String(i), text: i + "년" }));
+  })();
+  $("lookCo").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    setLookCo(b.getAttribute("data-v"));
+    clearTimeout(look.timer); findNow();
+  });
+  ["lookYear", "lookQtr"].forEach(function (id) { $(id).addEventListener("change", function () { clearTimeout(look.timer); findNow(); }); });
   (function () {
     var sel = $("mCompany");
     COMPANIES.forEach(function (c) { sel.appendChild(h("option", { value: c, text: c })); });
@@ -2222,23 +3369,32 @@
   });
 
   // ---- 글쇠 ----
-  // Esc 는 한 단계씩 닫는다: 펜 → 잇기 → 펼친 카드·작은 창 → 조회 창. 글 칸 밖에서 N 새 메모, F 조회, 0 전체 보기, +/− 확대, Delete 고른 카드 지우기.
+  // Esc 는 한 단계씩 닫는다: 도움말 → 펜 → 잇기 → 도구 창 → 펼친 카드·작은 창 → 고른 카드 → 정리 미리보기.
+  // 글 칸 밖에서 N 새 메모, F 조회, C 비교, V 시각화, 0 전체 보기, +/− 확대, Delete 고른(없으면 펼친) 카드 지우기.
   function stopLinking() { setLinkFrom(null); world.querySelectorAll(".ohead [aria-pressed]").forEach(function (b) { if (!b.classList.contains("pen")) b.setAttribute("aria-pressed", "false"); }); status("잇기를 그만뒀습니다."); }
   function escape() {
     var menu = world.querySelector(".omenu:not([hidden])");
     if (menu) { menu.hidden = true; return true; }
+    if (!$("help").hidden) { showHelp(false); $("btnHelp").focus(); return true; }
     if (state.pen) { setPen(null); status("강조 펜을 내려놓았습니다."); return true; }
     if (state.linkFrom) { stopLinking(); return true; }
+    if (closePanel()) return true;
     if (state.sel) { select(null); return true; }
-    if (lookOpen()) { openLook(false); $("btnLook").focus(); return true; }
+    if (state.picked.length) { setPicked([]); status("고른 것을 풀었습니다."); return true; }
     if (state.preview || state.arranging) { undoArrange(); return true; }
     return false;
   }
   document.addEventListener("pointerdown", dismissError, true);
+  window.addEventListener("resize", function () { if (!$("notice").hidden) noticeLift(); });
   document.addEventListener("keydown", function (e) {
     if (e.isComposing || e.keyCode === 229) return; // 한글을 조합하는 중에는 글쇠로 보지 않는다
     if (e.key !== "Escape" && !e.defaultPrevented) dismissError(e); // 글 칸이 이미 처리한 글쇠(⌘/Ctrl+Enter)가 방금 띄운 알림은 남긴다
     var tag = e.target.tagName;
+    // 비교·시각화 창이 열려 있으면 초점이 판에 있어도 ⌘/Ctrl+Enter 로 판에 올린다(창 안의 글쇠는 창이 먼저 받는다)
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.defaultPrevented && tag !== "TEXTAREA") {
+      var pn = panelOpen();
+      if ((pn === "cmp" || pn === "viz") && bld[pn]) { e.preventDefault(); if (!e.repeat) bldSubmit(bld[pn]); return; }
+    }
     if (tag === "TEXTAREA") {
       if (e.key !== "Escape") return;
       if (state.editing) {
@@ -2255,13 +3411,16 @@
       if (escape()) e.preventDefault();
       return;
     }
-    if (tag === "INPUT" || tag === "SELECT" || (e.target.closest && e.target.closest("#look")) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (tag === "INPUT" || tag === "SELECT" || (e.target.closest && e.target.closest(".tpanel, #help")) || e.metaKey || e.ctrlKey || e.altKey) return;
     if (state.preview && e.code !== "Digit0" && e.key !== "+" && e.key !== "=" && e.key !== "-") return;
     if (e.code === "KeyN") { e.preventDefault(); select({ type: "new" }); }
     else if (e.code === "KeyF") { e.preventDefault(); look.tab = "find"; openLook(true); }
+    else if (e.code === "KeyC") { e.preventDefault(); if (panelOpen() !== "cmp") openCompare(); } // 이미 열려 있으면 고르던 것을 그대로 둔다
+    else if (e.code === "KeyV") { e.preventDefault(); if (panelOpen() !== "viz") openViz(); }
     else if (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") { e.preventDefault(); fit(true); }
     else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") { e.preventDefault(); zoom(1.2); }
     else if (e.key === "-" || e.code === "NumpadSubtract") { e.preventDefault(); zoom(1 / 1.2); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && state.picked.some(function (id) { return state.byId[id]; })) { e.preventDefault(); removePicked(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && state.sel && state.sel.type === "card" && state.byId[state.sel.id]) { e.preventDefault(); removeCard(state.byId[state.sel.id]); }
   });
   window.addEventListener("beforeunload", function (e) { if (state.editing) { e.preventDefault(); e.returnValue = ""; } });

@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"stella/internal/api"
+	"stella/internal/calc"
 )
 
 // User 는 사용자가 stella 의 페이지 화면에서 직접 하는 조작이다.
@@ -223,4 +225,76 @@ func (u *User) Stamp(id string) string {
 		return ""
 	}
 	return strconv.FormatInt(st.ModTime().UnixNano(), 36) + "." + strconv.FormatInt(st.Size(), 36)
+}
+
+// maxCalcFrom 는 계산 카드 하나에 한 번에 이을 수 있는 카드 수다.
+const maxCalcFrom = 12
+
+// AddCalc 는 사용자가 화면에서 만든 계산 카드(비교, 시각화)를 올리고, from 의 카드마다 새 카드로 잇는다.
+// 카드에는 규격만 담고 값은 볼 때마다 다시 계산한다. 계산해 보는 일은 부르는 쪽(페이지 화면)이 먼저 한다.
+// 내 컴퓨터 페이지에만 올린다. 새 카드 번호와 연결 번호를 돌려준다.
+func (u *User) AddCalc(ctx context.Context, id string, spec json.RawMessage, x, y *float64, from []string) (string, []string, error) {
+	if !IsLocal(id) {
+		return "", nil, errors.New(errCalcServer)
+	}
+	if len(strings.TrimSpace(string(spec))) == 0 || string(spec) == "null" {
+		return "", nil, errors.New("계산할 내용을 정하지 못했습니다")
+	}
+	sp, err := calc.Parse(spec)
+	if err != nil {
+		return "", nil, err
+	}
+	m, err := specMap(sp)
+	if err != nil {
+		return "", nil, err
+	}
+	var srcs []string
+	seen := map[string]bool{}
+	for _, f := range from {
+		f = strings.TrimSpace(f)
+		if f == "" || seen[strings.ToLower(f)] {
+			continue
+		}
+		if err := needUUID("from", f); err != nil {
+			return "", nil, err
+		}
+		seen[strings.ToLower(f)] = true
+		srcs = append(srcs, f)
+	}
+	if len(srcs) > maxCalcFrom {
+		return "", nil, fmt.Errorf("한 번에 %d장까지만 이을 수 있습니다", maxCalcFrom)
+	}
+	if len(srcs) > 0 {
+		d, err := u.s.get(ctx, id)
+		if err != nil {
+			return "", nil, err
+		}
+		for _, f := range srcs {
+			if findCard(d, f) == nil {
+				return "", nil, errors.New("고른 카드 가운데 이 페이지에 없는 것이 있습니다. 페이지를 다시 읽어 주세요")
+			}
+		}
+	}
+	cid, err := newUUID()
+	if err != nil {
+		return "", nil, err
+	}
+	e := event{"type": "add_calc", "cardId": cid, "title": calcTitle(sp), "spec": m}
+	if x != nil && y != nil {
+		e["x"], e["y"] = *x, *y
+	}
+	events := []event{e}
+	links := make([]string, 0, len(srcs))
+	for _, f := range srcs {
+		lid, err := newUUID()
+		if err != nil {
+			return "", nil, err
+		}
+		links = append(links, lid)
+		events = append(events, event{"type": "add_link", "linkId": lid, "source": f, "target": cid})
+	}
+	if err := u.send(ctx, id, events); err != nil {
+		return "", nil, err
+	}
+	return cid, links, nil
 }
