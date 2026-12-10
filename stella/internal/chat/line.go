@@ -311,13 +311,12 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		return strings.TrimRight(l, "\r\n"), err
 	}
 	defer e.restore()
-	pw := width(visible(prompt))
 	var buf []rune
 	pos := 0
 	// 지난번에 그린 것. 창 크기가 바뀌면 터미널이 이미 그린 줄을 새 폭으로 다시 접으므로,
-	// 지우러 올라갈 줄 수는 지금 폭으로 다시 센다. lastCur 는 입력 줄 맨 앞에서 커서까지의 칸 수(-1 이면 아직 안 그림),
+	// 지우러 올라갈 줄 수는 지금 폭으로 다시 센다. lastLine 은 입력 줄 맨 앞에서 커서까지의 글, lastNext 는 커서 자리의 글자(drawn 이 false 면 아직 안 그림),
 	// ruleW 는 위 선의 칸 수다.
-	lastCur, ruleW := -1, 0
+	lastLine, lastNext, drawn, ruleW := "", rune(0), false, 0
 	// 창이 좁아져 아래 목록이 화면보다 길게 다시 접히면 터미널이 위를 밀어 올려, 셈한 만큼 올라갈 자리가 없다.
 	// 그래서 창 크기가 바뀌면 터미널에 커서가 몇째 줄인지 물어(asking) 그 줄(atRow)보다 더 올라가지 않는다.
 	atRow, asking := 0, false
@@ -338,8 +337,8 @@ func (e *lineEditor) read(prompt string) (string, error) {
 	draw := func() {
 		height, w := size()
 		var b strings.Builder
-		if lastCur >= 0 {
-			up := lastCur / w
+		if drawn {
+			up, _ := place(lastLine, lastNext, w)
 			if ruleW > 0 {
 				up += rowsAt(ruleW, w)
 			}
@@ -357,10 +356,14 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			b.WriteString(r + "\r\n")
 		}
 		b.WriteString(prompt + string(buf))
-		total := pw + width(string(buf))
-		cur := pw + width(string(buf[:pos]))
-		endRow, curRow, curCol := total/w, cur/w, cur%w
-		if total > 0 && total%w == 0 {
+		line := visible(prompt) + string(buf[:pos])
+		var next rune
+		if pos < len(buf) {
+			next = buf[pos]
+		}
+		endRow, endCol := place(visible(prompt)+string(buf), 0, w)
+		curRow, curCol := place(line, next, w)
+		if endCol == 0 && len(buf) > 0 {
 			b.WriteString(" \b") // 줄 끝에 딱 맞으면 다음 줄로 넘긴다
 		}
 		// 입력 줄 아래에 그릴 것들: 감싸는 선, 그 밑의 안내 한 줄 또는 명령 목록.
@@ -402,7 +405,7 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		if curCol > 0 {
 			fmt.Fprintf(&b, "\033[%dC", curCol)
 		}
-		lastCur, atRow = cur, 0
+		lastLine, lastNext, drawn, atRow = line, next, true, 0
 		fmt.Fprint(e.out, b.String())
 	}
 	finish := func() {

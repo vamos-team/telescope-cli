@@ -461,3 +461,19 @@ func TestRecentQuestionsResetWithConversation(t *testing.T) {
 		t.Errorf("앞 차례 %q", got)
 	}
 }
+
+func TestPlaceWideCharAtEdge(t *testing.T) {
+	// 폭 5에 "ab가" 다음 "나"는 줄 끝 한 칸에 들지 않아 다음 줄 첫 칸으로 간다
+	if r, c := place("ab가", '나', 5); r != 1 || c != 0 {
+		t.Errorf("(%d,%d)", r, c)
+	}
+	if r, c := place("ab가나", 0, 5); r != 1 || c != 2 {
+		t.Errorf("(%d,%d)", r, c)
+	}
+	if r, c := place("abcd", 'e', 5); r != 0 || c != 4 {
+		t.Errorf("(%d,%d)", r, c)
+	}
+	if r, c := place("abcde", 0, 5); r != 1 || c != 0 {
+		t.Errorf("(%d,%d)", r, c)
+	}
+}
