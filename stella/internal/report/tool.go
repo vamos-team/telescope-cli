@@ -414,7 +414,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 	}
 	if issues := prose.Lint(strings.Join(all, "\n"), 8); len(issues) > 0 {
 		out["polish"] = issues
-		out["polishNote"] = "읽기 어색한 문장입니다. 보고서는 저장됐으니 사용자에게 따로 알리지 않아도 되고, 이어지는 답과 다음 보고서에서 이 버릇을 고쳐 씁니다."
+		out["polishNote"] = "너무 길거나 영어가 섞인 문장입니다. 보고서는 저장됐으니 사용자에게 따로 알리지 않아도 되고, 이어지는 답과 다음 보고서에서 이 버릇을 고쳐 씁니다."
 	}
 	if len(calcWarnings) > 0 {
 		out["calcWarnings"] = calcWarnings // 보고서에도 적혔다. 사용자에게 알릴 만한 것이 있으면 함께 알린다

@@ -7,22 +7,15 @@ import (
 
 func TestTidy(t *testing.T) {
 	cases := map[string]string{
-		"매출이  늘었습니다 .":             "매출이 늘었습니다.",
-		"영업이익률은 6.3 % 입니다":         "영업이익률은 6.3%입니다",
-		"합계는 1,150 억 원입니다.":        "합계는 1,150억원입니다.",
-		"2025 년 3 분기에 7 건이 있었습니다.": "2025년 3분기에 7건이 있었습니다.",
-		"1조 732억 원":                "1조 732억원",
-		"( SKT ) 기준":               "(SKT) 기준",
-		"차이는 △ 5,000입니다":           "차이는 △5,000입니다",
-		"검토하였습니다. 보여집니다":           "검토했습니다. 보입니다",
-		"매출이 증가 증가했습니다":            "매출이 증가 증가했습니다", // 붙은 낱말은 다르게 본다
-		"매출 매출 비중":                 "매출 비중",
-		"2 회사가 참여":                 "2 회사가 참여", // 단위 뒤에 조사가 아닌 글자가 오면 그대로
-		"| 매출  | 1 억 원 |":          "| 매출  | 1 억 원 |",
-		"`a  b` 와  ==원문  그대로== 는":  "`a  b` 와 ==원문  그대로== 는",
-		"  - 들여쓰기는  그대로":           "  - 들여쓰기는 그대로",
-		"근거는 [[t1]] 입니다 .":         "근거는 [[t1]] 입니다.",
-		"3.5% 성장":                  "3.5% 성장",
+		"매출이  늘었습니다 .":            "매출이 늘었습니다.",
+		"영업이익률은 6.3 % 입니다":        "영업이익률은 6.3% 입니다", // 띄어쓰기 판단은 하지 않는다
+		"합계는 1,150 억 원입니다.":       "합계는 1,150 억 원입니다.",
+		"검토하였습니다. 보여집니다":          "검토하였습니다. 보여집니다", // 낱말은 바꾸지 않는다
+		"( SKT ) 기준":              "(SKT) 기준",
+		"| 매출  | 1 억 원 |":         "| 매출  | 1 억 원 |",
+		"`a  b` 와  ==원문  그대로== 는": "`a  b` 와 ==원문  그대로== 는",
+		"  - 들여쓰기는  그대로":          "  - 들여쓰기는 그대로",
+		"근거는 [[t1]] 입니다 .":        "근거는 [[t1]] 입니다.",
 	}
 	for in, want := range cases {
 		if got := Tidy(in); got != want {
@@ -33,7 +26,10 @@ func TestTidy(t *testing.T) {
 
 func TestBind(t *testing.T) {
 	got := Bind("영업이익은 1조 732억원으로 2025년 4분기 전년 대비 늘었습니다 [1]")
-	for _, want := range []string{"1조" + NBSP + "732억원", "2025년" + NBSP + "4분기", "전년" + NBSP + "대비", "늘었습니다" + NBSP + "[1]"} {
+	if strings.Contains(got, "전년"+NBSP) {
+		t.Errorf("낱말은 묶지 않아야 합니다: %q", got)
+	}
+	for _, want := range []string{"1조" + NBSP + "732억원", "2025년" + NBSP + "4분기", "늘었습니다" + NBSP + "[1]"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("Bind 결과에 %q 가 없습니다: %q", want, got)
 		}
@@ -90,22 +86,60 @@ func TestWrapLongWord(t *testing.T) {
 }
 
 func TestLint(t *testing.T) {
-	text := "이 건에 대해서 살펴보았습니다. 회사는 투자를 통해 성장할 필요가 있습니다.\n" +
-		"매출은 늘었다. 비용은 줄었습니다.\n" +
-		"- The model thinks this is a good result overall\n" +
-		"매출이 있습니다. 비용도 있습니다. 이익도 있습니다."
+	long := strings.Repeat("매출이 늘고 비용이 줄어 ", 9) + "이익이 늘었습니다."
+	text := "이 건에 대해서 살펴보았습니다.\n" + long + "\n- The model thinks this is a good result overall\n==This is quoted source text from the filing here==."
 	issues := Lint(text, 20)
-	want := []string{"~에 대해", "~를 통해", "~해야 합니다", "\"~습니다\"체", "영어 문장", "세 번 이어집니다"}
-	all := ""
-	for _, is := range issues {
-		all += is.Hint + "\n"
+	if len(issues) != 2 {
+		t.Fatalf("긴 문장과 영어 문장 두 곳만 알려야 합니다: %+v", issues)
 	}
-	for _, w := range want {
-		if !strings.Contains(all, w) {
-			t.Errorf("%q 를 찾지 못했습니다:\n%s", w, all)
+	if !strings.Contains(issues[0].Hint, "문장이 깁니다") || !strings.Contains(issues[1].Hint, "영어") {
+		t.Errorf("알림이 다릅니다: %+v", issues)
+	}
+}
+
+func TestSentences(t *testing.T) {
+	got := Sentences("영업이익률은 3.5%로 올랐습니다. [[q1]] 파일은 a.html 입니다! ==원문. 그대로== 남깁니다. (주석입니다.) 끝")
+	want := []string{"영업이익률은 3.5%로 올랐습니다. [[q1]]", "파일은 a.html 입니다!", "==원문. 그대로== 남깁니다.", "(주석입니다.)", "끝"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("Sentences = %q\nwant %q", got, want)
+	}
+}
+
+func TestSplitPara(t *testing.T) {
+	short := "매출이 늘었습니다. 비용은 줄었습니다."
+	if got := SplitPara(short); len(got) != 1 {
+		t.Errorf("짧은 문단은 나누지 않아야 합니다: %q", got)
+	}
+	list := "원인은 셋입니다. 첫째 기저효과입니다. 둘째 핵심사업 성장입니다. 셋째 분양 실적입니다."
+	if got := SplitPara(list); len(got) != 1 {
+		t.Errorf("짧은 나열은 나누지 않아야 합니다: %q", got)
+	}
+	six := "첫째 문장입니다. 둘째 문장입니다. 셋째 문장입니다. 넷째 문장입니다. 다섯째 문장입니다. 여섯째 문장입니다."
+	got := SplitPara(six)
+	if len(got) != 2 {
+		t.Fatalf("여섯 문장은 두 문단으로 나눠야 합니다: %q", got)
+	}
+	long := strings.Repeat("영업이익은 전년보다 크게 늘었고 그 이유는 기저효과와 핵심사업 성장입니다. ", 5)
+	if got := SplitPara(long); len(got) < 2 {
+		t.Errorf("180자를 넘는 문단은 나눠야 합니다: %q", got)
+	}
+	if strings.Join(got, " ") != six {
+		t.Errorf("나눈 뒤 이어 붙이면 원래 글이어야 합니다: %q", got)
+	}
+	for _, p := range got {
+		if n := len(Sentences(p)); n > PartSentences {
+			t.Errorf("문단의 문장이 %d개입니다: %q", n, p)
 		}
 	}
-	if got := Lint("영업이익률은 3.5%로 올랐습니다. 매출은 2조원입니다.", 5); len(got) != 0 {
-		t.Errorf("자연스러운 글에 지적이 나왔습니다: %+v", got)
+}
+
+func TestSplitKeepsStructure(t *testing.T) {
+	in := "# 제목\n- 목록 하나입니다. 둘입니다. 셋입니다. 넷입니다.\n| a | b |\n가입니다. 나입니다. 다입니다. 라입니다. 마입니다. 바입니다."
+	got := Split(in)
+	if !strings.Contains(got, "- 목록 하나입니다. 둘입니다. 셋입니다. 넷입니다.") {
+		t.Errorf("목록은 나누지 않아야 합니다: %q", got)
+	}
+	if !strings.Contains(got, "\n\n") {
+		t.Errorf("긴 문단은 빈 줄로 나눠야 합니다: %q", got)
 	}
 }

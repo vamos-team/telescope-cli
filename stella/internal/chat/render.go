@@ -183,8 +183,8 @@ func Render(md string, color bool) string { return RenderWidth(md, color, 0) }
 // RenderWidth 는 Render 와 같되, 표의 너비를 limit 칸 안에 맞춘다. limit 이 0 이면 줄이지 않는다.
 func RenderWidth(md string, color bool, limit int) string {
 	st := newStyle(color)
-	// 뜻을 바꾸지 않는 범위에서 다듬고, "1조 732억원"처럼 줄이 바뀌면 안 되는 묶음은 묶는다(표는 건드리지 않는다)
-	md = prose.Bind(prose.Tidy(md))
+	// 글자는 바꾸지 않고 모양만 고른다: 빈칸을 고르고, 긴 문단을 문장 경계에서 나누고, 숫자 묶음은 줄이 바뀌어도 떨어지지 않게 한다
+	md = prose.Bind(prose.Split(prose.Tidy(md)))
 	lines := strings.Split(strings.TrimRight(md, "\n"), "\n")
 	var out []string
 	// add 는 한 줄을 터미널 폭에 맞춰 낱말 단위로 나눠 넣는다. hang 은 둘째 줄부터 앞에 붙일 들여쓰기다

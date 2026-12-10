@@ -158,9 +158,17 @@ func paras(text string, refs map[string]int, missing *[]string) []Para {
 	var out []Para
 	var cur []string
 	var items []template.HTML
+	// split 은 이어진 줄을 한 문단으로 모은 뒤, 길면 문장 경계에서 길이가 고르게 나눈다(글자는 그대로)
+	split := func(lines []string) []Para {
+		var ps []Para
+		for _, p := range prose.SplitPara(strings.Join(lines, " ")) {
+			ps = append(ps, Para{Text: inline(p, refs, missing)})
+		}
+		return ps
+	}
 	flush := func() {
 		if len(cur) > 0 {
-			out = append(out, Para{Text: inline(strings.Join(cur, " "), refs, missing)})
+			out = append(out, split(cur)...)
 			cur = nil
 		}
 		if len(items) > 0 {
@@ -176,7 +184,7 @@ func paras(text string, refs map[string]int, missing *[]string) []Para {
 			flush()
 		case strings.HasPrefix(line, "- "), strings.HasPrefix(line, "• "), strings.HasPrefix(line, "* "):
 			if len(cur) > 0 {
-				out = append(out, Para{Text: inline(strings.Join(cur, " "), refs, missing)})
+				out = append(out, split(cur)...)
 				cur = nil
 			}
 			items = append(items, inline(strings.TrimSpace(line[strings.Index(line, " "):]), refs, missing))
@@ -202,8 +210,9 @@ func HTML(d *Doc) ([]byte, error) {
 }
 
 var page = template.Must(template.New("report").Funcs(template.FuncMap{
-	"indent": func(n int) int { return 14 + n*14 },
-	"num":    func(i int) int { return i + 1 },
+	"indent":    func(n int) int { return 14 + n*14 },
+	"splitPara": prose.SplitPara, // 서버가 준 긴 글은 문장 경계에서 문단만 나눈다(글자는 그대로)
+	"num":       func(i int) int { return i + 1 },
 }).Parse(`<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -364,7 +373,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 {{if .Price}}<div class="kv">현재 주가 {{.Price}}</div>{{end}}
 {{if .Agenda}}<div class="kv">쟁점 {{range $i, $a := .Agenda}}{{if $i}} · {{end}}{{$a}}{{end}}</div>{{end}}
 {{if .Types}}<div class="kv">주로 본 근거 {{range $i, $a := .Types}}{{if $i}} · {{end}}{{$a}}{{end}}</div>{{end}}
-{{if or .AITitle .AIBody}}<details><summary>웹 AI가 풀어 쓴 글 (근거로 쓰지 않습니다)</summary>{{if .AITitle}}<p><b>{{.AITitle}}</b></p>{{end}}{{if .AIBody}}<p>{{.AIBody}}</p>{{end}}</details>{{end}}
+{{if or .AITitle .AIBody}}<details><summary>웹 AI가 풀어 쓴 글 (근거로 쓰지 않습니다)</summary>{{if .AITitle}}<p><b>{{.AITitle}}</b></p>{{end}}{{range splitPara .AIBody}}<p>{{.}}</p>{{end}}</details>{{end}}
 {{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
 <div class="src">{{.Note}}{{if .Missing}} 입력에 없던 것: {{.Missing}}.{{end}}</div>
 </aside>
