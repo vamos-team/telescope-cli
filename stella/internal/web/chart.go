@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"stella/internal/canvas"
 	"stella/internal/report"
 )
 
@@ -216,7 +217,7 @@ func (s *Server) compare(ctx context.Context, c map[string]any, unit string) (ma
 	missing, unread := 0, 0
 	for _, x := range ids {
 		sc, err := s.findCard(ctx, fmt.Sprint(x))
-		if err != nil || fmt.Sprint(sc["kind"]) != "table" {
+		if err != nil || fmt.Sprint(sc["kind"]) != "table" || canvas.IsDocTable(fmt.Sprint(sc["table_id"])) {
 			missing++
 			continue
 		}

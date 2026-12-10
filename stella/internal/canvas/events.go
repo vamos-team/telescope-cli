@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"stella/internal/api"
 	"stella/internal/picked"
@@ -284,8 +285,12 @@ func (s *svc) addTable(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := decode(raw, &in); err != nil {
 		return nil, err
 	}
+	in.TableID = strings.TrimSpace(in.TableID)
 	if in.TableID == "" {
 		return nil, errors.New("table_id 를 넣어 주세요")
+	}
+	if IsDocTable(in.TableID) {
+		return s.addDocTable(ctx, in.posIn, in.TableID, in.Rows, len(in.Cols) > 0 || in.PeriodCol != nil)
 	}
 	if len(in.Rows) == 0 || len(in.Cols) == 0 {
 		return nil, errors.New("카드에 담을 행(rows)과 열(cols)을 하나 이상씩 넣어 주세요")
@@ -310,19 +315,85 @@ func (s *svc) addTable(ctx context.Context, raw json.RawMessage) (any, error) {
 	return s.addCard(ctx, in.posIn, e, extra...)
 }
 
+// IsDocTable 은 원문 표(공시 원문·IR 자료 안의 표, get_document_table 로 읽는 표)의 번호인지 본다. 공시 표 번호에는 # 이 없다.
+func IsDocTable(tableID string) bool { return strings.Contains(tableID, "#") }
+
+const errDocTableServer = "원문 표(번호에 \"#\"이 든 표)는 telescope 웹 화면이 담지 못해 telescope 페이지에는 카드로 올리지 않습니다. " +
+	"같은 숫자가 공시 표(get_filing_table)에 있으면 그 표를 올리고, 원문 표를 근거 카드로 두려면 사용자에게 /new 로 내 컴퓨터 페이지를 만들어 달라고 안내합니다"
+
+// docTable 은 원문 표를 telescope 에서 읽는다(행은 글자 그대로의 칸 목록이고 첫 행이 머리다).
+func (s *svc) docTable(ctx context.Context, id string) (title string, rows [][]string, err error) {
+	var t struct {
+		Title string     `json:"title"`
+		Rows  [][]string `json:"rows"`
+	}
+	if err := s.c.Do(ctx, http.MethodGet, "/api/v1/filings/document-tables/"+url.PathEscape(id), nil, nil, &t); err != nil {
+		return "", nil, explain(err)
+	}
+	return strings.TrimSpace(t.Title), t.Rows, nil
+}
+
+// addDocTable 은 원문 표를 내 컴퓨터 페이지에 카드로 올린다. rows 는 get_document_table 결과 rows 의 순번이다(0 은 머리 행).
+func (s *svc) addDocTable(ctx context.Context, in posIn, tableID string, rows []int, gaveCols bool) (any, error) {
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	if !IsLocal(id) {
+		return nil, errors.New(errDocTableServer)
+	}
+	if len(rows) == 0 {
+		return nil, errors.New("원문 표에서 근거로 보일 행(rows)을 하나 이상 넣어 주세요. get_document_table 결과 rows 의 순번(0 은 머리 행)입니다")
+	}
+	title, all, err := s.docTable(ctx, tableID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if r == 0 {
+			return nil, errors.New("rows 의 0 은 머리 행이라 고를 수 없습니다. 값이 있는 행의 순번(1부터)을 넣어 주세요")
+		}
+		if r < 0 || r >= len(all) {
+			return nil, fmt.Errorf("원문 표 %s 에는 %d번째 행이 없습니다(행은 0~%d). get_document_table 결과 rows 의 순번을 넣어 주세요", tableID, r, len(all)-1)
+		}
+	}
+	out, err := s.addCard(ctx, in, event{"type": "add_card", "tableId": tableID, "rows": rows, "cols": []int{}})
+	if err != nil {
+		return nil, err
+	}
+	m := out.(map[string]any)
+	var picked []string
+	for _, r := range sortedSet(append([]int{}, rows...)) {
+		if len(all[r]) > 0 {
+			picked = append(picked, cut(strings.TrimSpace(all[r][0]), 40))
+		}
+	}
+	note := "원문 표 카드로 올렸습니다(" + strings.TrimSpace("원문 표 "+title) + "; 고른 행: " + strings.Join(picked, ", ") + "). 표의 모든 열을 원문 글자 그대로 보이고 고른 행을 칠합니다. 값 하나를 짚으려면 mark_card 의 row 와 note 를 씁니다."
+	if gaveCols {
+		note += " 원문 표 카드는 모든 열을 보이므로 cols 와 period_col 은 쓰지 않았습니다."
+	}
+	m["note"] = note
+	return m, nil
+}
+
 // newsIDRe 는 telescope 뉴스 문서 번호의 모양이다(NewsDocumentService 의 기사 키 규칙).
 var newsIDRe = regexp.MustCompile(`^news:[0-9a-f]{16}$`)
 
 func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in struct {
 		posIn
-		DocID flexID `json:"doc_id"`
+		DocID  flexID   `json:"doc_id"`
+		Unit   string   `json:"unit"`
+		Quotes []string `json:"quotes"`
 	}
 	if err := decode(raw, &in); err != nil {
 		return nil, err
 	}
 	if in.DocID == "" {
 		return nil, errors.New("doc_id 를 넣어 주세요")
+	}
+	if strings.TrimSpace(in.Unit) != "" || len(in.Quotes) > 0 {
+		return s.addFocusedDoc(ctx, in.posIn, string(in.DocID), in.Unit, in.Quotes)
 	}
 	// 실시간 검색(search_live_news)으로 찾기만 한 기사는 telescope 에 없어 카드로 열리지 않는다. 먼저 있는지 본다.
 	// 고른 기사(pick_live_news)는 판에 따라 곧바로 열리거나(적재 전 표시 pending, #768) 다음 적재 뒤에 열린다.
@@ -344,6 +415,60 @@ func (s *svc) addDoc(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 	}
 	return s.addCard(ctx, in.posIn, event{"type": "add_doc", "docId": string(in.DocID)})
+}
+
+const (
+	maxQuotes    = 5
+	maxQuoteText = 300
+)
+
+// addFocusedDoc 은 문서 카드에 근거 대목(단위와 그 단위의 원문 구절)을 함께 담아 내 컴퓨터 페이지에 올린다.
+// 구절마다 telescope 에서 그 단위를 읽어 글자 그대로 있는지 확인한다. 화면은 자동 요약 대신 그 대목을 칠해 보인다.
+func (s *svc) addFocusedDoc(ctx context.Context, in posIn, docID, unit string, quotes []string) (any, error) {
+	id, err := s.canvasID(in.CanvasID)
+	if err != nil {
+		return nil, err
+	}
+	if !IsLocal(id) {
+		return nil, errors.New("telescope 페이지의 문서 카드는 문서 번호만 담아서 원문 대목(unit, quotes)을 함께 둘 수 없습니다. unit 과 quotes 를 빼고 올리고, 근거 대목은 답에 [doc:문서번호#단위번호] 로 붙입니다. 카드에서 대목을 칠해 보이려면 사용자에게 /new 로 내 컴퓨터 페이지를 만들어 달라고 안내합니다")
+	}
+	unit = normUnit(unit)
+	if unit == "" {
+		return nil, errors.New("quotes 를 넣으려면 그 구절이 있는 단위(unit, list_document_units 의 unitId)도 넣어 주세요")
+	}
+	var qs []string
+	for _, q := range quotes {
+		if q = strings.TrimSpace(q); q != "" {
+			if utf8.RuneCountInString(q) > maxQuoteText {
+				return nil, fmt.Errorf("quotes 의 구절은 %d자까지입니다. 근거가 되는 문장이나 표의 한 줄만 넣어 주세요", maxQuoteText)
+			}
+			qs = append(qs, q)
+		}
+	}
+	if len(qs) > maxQuotes {
+		return nil, fmt.Errorf("quotes 는 %d개까지입니다", maxQuotes)
+	}
+	body, where, err := s.unitBody(ctx, docID, unit)
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range qs {
+		if !hasPassage(body, q) {
+			return nil, fmt.Errorf("\"%s\" 는 이 단위(%s)의 원문에 없습니다. get_document_unit 으로 읽은 글자 그대로 넣어 주세요. 원문 안의 표는 칸이 \" | \"로 이어진 한 줄로 적혀 있으니, 표의 숫자는 그 줄을 그대로 넣거나 원문 표 카드(get_document_table 의 표 번호를 add_table_card 에)로 올립니다", cut(q, 40), unit)
+		}
+	}
+	e := event{"type": "add_doc", "docId": docID, "unit": unit, "where": where}
+	if len(qs) > 0 {
+		e["quotes"] = qs
+	}
+	out, err := s.addCard(ctx, in, e)
+	if err != nil {
+		return nil, err
+	}
+	m := out.(map[string]any)
+	m["where"] = where
+	m["note"] = fmt.Sprintf("문서 카드에 근거 대목(%s, 구절 %d개)을 담았습니다. 화면은 그 단위의 원문에서 구절 앞뒤를 칠해 보이고, 자동 요약은 그 아래에 따로 둡니다.", where, len(qs))
+	return m, nil
 }
 
 func (s *svc) addDash(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -399,6 +524,17 @@ func (s *svc) addCompare(ctx context.Context, raw json.RawMessage) (any, error) 
 	for _, x := range in.Sources {
 		if err := needUUID("source_card_ids", x); err != nil {
 			return nil, err
+		}
+	}
+	if id, err := s.canvasID(in.CanvasID); err == nil && IsLocal(id) {
+		d, err := s.get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range in.Sources {
+			if c := findCard(d, x); c != nil && IsDocTable(str(c, "tableId")) {
+				return nil, errors.New("원문 표 카드는 비교 카드로 묶을 수 없습니다(계정 이름과 기간이 정리된 공시 표만 묶습니다). 원문 표의 값을 견주려면 calculate 나 add_calc_card 에서 doc_cell 로 계산합니다")
+			}
 		}
 	}
 	e := event{"type": "create_compare", "sources": in.Sources}

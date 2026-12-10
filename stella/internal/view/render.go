@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"stella/internal/report"
 )
 
 const (
@@ -242,6 +244,54 @@ func docLines(d map[string]any, w int) []string {
 	return out
 }
 
+// focusLines 는 문서 카드에 담긴 근거 대목을 그 단위의 원문에서 앞뒤와 함께 보인다. 칠한 구절은 따로 줄을 잡아 ▸ 를 붙이고 칠한다.
+func focusLines(u map[string]any, c *card, w int, color bool) []string {
+	where := c.where
+	if where == "" {
+		where = c.unit
+	}
+	out := []string{"근거 대목 · " + where}
+	if u == nil {
+		return append(out, "불러오는 중입니다…")
+	}
+	if e := str(u, "error"); e != "" {
+		return append(out, "원문을 읽지 못했습니다: "+e)
+	}
+	pieces, missing := report.Excerpt(str(u, "text"), c.quotes)
+	var plain strings.Builder
+	flush := func() {
+		t := strings.Trim(plain.String(), " ")
+		plain.Reset()
+		if strings.TrimSpace(t) == "" {
+			return
+		}
+		for _, l := range strings.Split(strings.Trim(t, "\n"), "\n") {
+			out = append(out, wrap(l, w)...)
+		}
+	}
+	for _, p := range pieces {
+		if !p.Mark {
+			plain.WriteString(p.Text)
+			continue
+		}
+		flush()
+		for _, l := range wrap(strings.Join(strings.Fields(p.Text), " "), w-2) {
+			if color {
+				l = hilite + l + reset
+			}
+			out = append(out, "▸ "+l)
+		}
+	}
+	flush()
+	if len(missing) > 0 {
+		out = append(out, "", "원문에서 찾지 못한 구절: "+strings.Join(missing, " / "))
+	}
+	if r := str(u, "reading"); r != "" {
+		out = append(out, r)
+	}
+	return out
+}
+
 // markWords 는 줄 안의 찾은 낱말을 칠한다. 대소문자는 가리지 않는다.
 func markWords(line string, words []string, color bool) string {
 	if !color {
@@ -358,7 +408,7 @@ func (m *model) detailLines(w int) []string {
 	if i, ok := m.colors[c.id]; ok && m.color {
 		lead, lw = lead+memoBar(i, true, true)+" ", lw+2
 	}
-	out := wrap(KindOf(c.kind).Name+"  "+m.title(c), w-lw)
+	out := wrap(c.kindOf().Name+"  "+m.title(c), w-lw)
 	for i := range out {
 		if i == 0 {
 			out[i] = lead + m.paint(bold, out[i])
@@ -393,6 +443,10 @@ func (m *model) detailLines(w int) []string {
 			}
 		}
 	case "doc":
+		if c.unit != "" {
+			out = append(out, focusLines(m.meta[unitKey(c.docID, c.unit)], c, w, m.color)...)
+			out = append(out, "", m.paint(dim, "── 문서 정보와 자동 요약(문서를 고르는 데 쓰는 요약이라 근거가 아닙니다)"))
+		}
 		out = append(out, docLines(m.meta["d:"+c.docID], w)...)
 		if f := m.found[c.docID]; f != nil {
 			out = append(out, foundLines(f, w, m.color)...)
@@ -486,7 +540,7 @@ func (m *model) listLines(w, h int) []string {
 			// 두 메모에 이어진 카드는 다른 메모 아래에 놓여도 제 색을 보인다.
 			ci, ok := m.colors[r.cardID]
 			all = append(all, memoBar(ci, ok, m.color)+
-				m.pick(i == m.sel && !m.detail, i == m.sel, lead, KindOf(c.kind), m.title(c), "", w-1))
+				m.pick(i == m.sel && !m.detail, i == m.sel, lead, c.kindOf(), m.title(c), "", w-1))
 		}
 		sel = m.sel
 	}
@@ -867,7 +921,7 @@ func (m *model) backLine() string {
 		return "← 결과 목록"
 	}
 	if c := m.current(); c != nil {
-		return "← 목록 · " + KindOf(c.kind).Short + " 「" + m.title(c) + "」"
+		return "← 목록 · " + c.kindOf().Short + " 「" + m.title(c) + "」"
 	}
 	return "← 목록"
 }

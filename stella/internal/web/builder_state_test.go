@@ -100,7 +100,7 @@ function loadTable() {}
 function keyName() { return ""; }
 function status(t) { said.push(t); }
 function dashMetric() { return ""; }`
-	names := append([]string{"sameIds", "bldOpen", "bldRestore", "fillNames"}, "newSlot", "prefillSlots", "slotName", "varOf")
+	names := append([]string{"sameIds", "bldOpen", "bldRestore", "fillNames"}, "isDocTable", "newSlot", "prefillSlots", "slotName", "varOf")
 	var got map[string]any
 	runJSAsync(t, names, prelude, `(async function () {
 		var out = {};

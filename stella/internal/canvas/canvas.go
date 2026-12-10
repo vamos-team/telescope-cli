@@ -274,6 +274,19 @@ func cardViewN(c map[string]any, n int) map[string]any {
 	if p, ok := c["vcol"]; ok && p != nil {
 		v["period_col"] = p
 	}
+	if str(c, "kind") == "table" && IsDocTable(str(c, "tableId")) {
+		v["table_source"] = "원문 표"
+		v["note"] = "원문 표 카드입니다. get_document_table 로 읽고, rows 는 그 결과 rows 의 순번입니다."
+	}
+	if str(c, "kind") == "doc" && str(c, "unit") != "" { // 근거 대목을 담은 문서 카드
+		v["unit"] = str(c, "unit")
+		if w := str(c, "where"); w != "" {
+			v["where"] = w
+		}
+		if qs := strs(c["quotes"]); len(qs) > 0 {
+			v["quotes"] = qs
+		}
+	}
 	if str(c, "kind") == "calc" { // 계산 카드는 규격만 담는다. 값은 볼 때마다 calculate 와 같은 길로 다시 계산한다
 		v["title"] = str(c, "title")
 		if sp, ok := c["spec"].(map[string]any); ok {
@@ -617,22 +630,28 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 		},
 		{
 			Name: "add_table_card",
-			Description: "공시 표를 페이지에 카드로 올립니다. 표 번호와, 그 표에서 보여 줄 행·열을 넣습니다. " +
-				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다. 이어서 link_cards 로 다른 카드와 잇거나 create_compare_card 로 표끼리 비교할 수 있습니다.",
+			Description: "표를 페이지에 카드로 올립니다. 공시 표는 표 번호와, 그 표에서 보여 줄 행·열을 넣습니다. " +
+				"번호에 \"#\"이 든 원문 표(공시 원문·IR 자료 안의 표, get_document_table 로 읽은 표)는 내 컴퓨터 페이지에만 올리고, rows 에 get_document_table 결과 rows 의 순번(0 은 머리 행이라 1부터)을 넣습니다. 원문 표 카드는 모든 열을 원문 글자 그대로 보이고 고른 행을 칠하며, cols 는 쓰지 않습니다. telescope 페이지에는 원문 표를 올리지 않습니다. " +
+				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다. 이어서 link_cards 로 다른 카드와 잇거나 create_compare_card 로 공시 표끼리 비교할 수 있습니다.",
 			Schema: tool.Object(withPos(map[string]any{
-				"table_id":   tool.Prop("string", "공시 표 번호입니다. 공시 표 검색 결과의 tableId 를 그대로 넣습니다."),
-				"rows":       arrayOf("integer", "카드에 담을 행 번호 목록입니다(하나 이상). 공시 표 본문의 각 행에 있는 r 값을 넣습니다."),
-				"cols":       arrayOf("integer", "카드에 담을 열 번호 목록입니다(하나 이상). 표의 cols 배열에서 0부터 센 순번입니다."),
-				"period_col": tool.Prop("integer", "처음에 골라 둘 기간 열 번호입니다. cols 에 넣은 번호 가운데 하나여야 합니다. 비우면 cols 가운데 가장 작은 번호가 됩니다."),
-			}), "table_id", "rows", "cols"),
+				"table_id":   tool.Prop("string", "표 번호입니다. 공시 표 검색 결과의 tableId, 또는 원문 표의 번호(get_document_table 의 tableId, \"#\" 포함)를 그대로 넣습니다."),
+				"rows":       arrayOf("integer", "카드에 담을 행 번호 목록입니다(하나 이상). 공시 표는 본문의 각 행에 있는 r 값, 원문 표는 rows 의 순번(1부터)을 넣습니다."),
+				"cols":       arrayOf("integer", "공시 표에서 카드에 담을 열 번호 목록입니다(공시 표는 하나 이상). 표의 cols 배열에서 0부터 센 순번입니다. 원문 표는 비웁니다."),
+				"period_col": tool.Prop("integer", "공시 표에서 처음에 골라 둘 기간 열 번호입니다. cols 에 넣은 번호 가운데 하나여야 합니다. 비우면 cols 가운데 가장 작은 번호가 됩니다."),
+			}), "table_id", "rows"),
 			Run: s.addTable,
 		},
 		{
 			Name: "add_document_card",
 			Description: "IR 자료, 공시 원문, 뉴스 같은 문서를 페이지에 카드로 올립니다. " +
+				"내 컴퓨터 페이지에서는 unit 과 quotes 로 근거 대목을 함께 담을 수 있습니다. 구절마다 그 단위의 원문에 글자 그대로 있는지 확인하고, 화면은 자동 요약 대신 그 단위의 원문에서 구절 앞뒤를 칠해 보입니다(자동 요약은 아래에 따로 둡니다). " +
+				"문서에서 읽은 사실과 숫자를 페이지에 올릴 때는 이렇게 근거 대목을 담습니다. 원문 안의 표는 칸이 \" | \"로 이어진 한 줄로 적혀 있어, 표의 숫자는 원문 표 카드(add_table_card)로 올리는 편이 읽기 쉽습니다. " +
+				"telescope 페이지의 문서 카드는 문서 번호만 담으므로 unit 과 quotes 를 넣으면 거절합니다. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"doc_id": tool.Prop("string", "문서 번호입니다. 문서 검색 결과의 id 를 글자 그대로 넣습니다."),
+				"unit":   tool.Prop("string", "근거 대목이 있는 단위 번호입니다(list_document_units 의 unitId, 예: p11, s24). 내 컴퓨터 페이지에서만 씁니다."),
+				"quotes": arrayOf("string", "그 단위의 원문에 글자 그대로 있는 근거 구절입니다(5개까지, 구절마다 300자까지). get_document_unit 으로 읽은 글을 고치지 않고 넣습니다."),
 			}), "doc_id"),
 			Run: s.addDoc,
 		},
@@ -785,7 +804,7 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 			Name: "mark_card",
 			Description: "내 컴퓨터 페이지(번호가 L 로 시작)의 카드에서 사용자가 눈여겨봐야 할 곳을 형광펜이나 굵게로 칠합니다. 근거가 된 값의 행, 주의해서 볼 낱말, IR 자료나 공시 원문의 대목, 사내 자료의 줄을 짚을 때 씁니다. " +
 				"칠한 곳은 브라우저 화면(대화 화면의 /open, 터미널의 stella page open)의 카드 맛보기와 펼친 내용에 함께 보이고, note 는 그 곳에 마우스를 올리면 보입니다. " +
-				"marks 의 한 항목에는 row(공시 표 카드의 행 번호 r), line(사내 자료 카드의 줄 번호), text(카드에 보이는 낱말이나 구절) 가운데 하나를 넣습니다. " +
+				"marks 의 한 항목에는 row(공시 표 카드의 행 번호 r, 원문 표 카드는 rows 의 순번), line(사내 자료 카드의 줄 번호), text(카드에 보이는 낱말이나 구절) 가운데 하나를 넣습니다. " +
 				"문서 카드에서 원문의 대목을 짚으려면 text 에 원문 글자 그대로의 구절을, unit 에 get_document_unit 으로 읽은 단위 번호(예: p11)를 넣습니다. 원문에 없는 구절은 받지 않습니다. " +
 				"기본은 에이전트가 전에 남긴 강조에 더하고, replace 가 true 면 에이전트의 강조를 이것으로 바꾸고, clear 가 true 면 에이전트의 강조를 모두 지웁니다. 사용자가 칠한 강조는 건드리지 않습니다. " +
 				"telescope 페이지에는 강조를 담을 자리가 없어 되지 않습니다. 사용자가 칠한 강조는 open_canvas 의 marks 와 canvas_changes 로 읽습니다.",
@@ -793,9 +812,9 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 				"card_id": tool.Prop("string", "칠할 카드의 card_id 입니다."),
 				"marks": map[string]any{"type": "array", "description": "칠할 곳의 목록입니다(카드 하나에 100개까지).",
 					"items": map[string]any{"type": "object", "properties": map[string]any{
-						"row":   tool.Prop("integer", "공시 표 카드에서 칠할 행 번호(r)입니다."),
+						"row":   tool.Prop("integer", "표 카드에서 칠할 행 번호입니다. 공시 표는 r, 원문 표는 rows 의 순번입니다."),
 						"line":  tool.Prop("integer", "사내 자료 카드에서 칠할 줄 번호입니다(1부터)."),
-						"text":  tool.Prop("string", "칠할 낱말이나 구절입니다(300자까지). 카드 제목, 메모, 표의 계정 이름, 문서 요약, 사내 자료 글에서 같은 글자를 모두 칠합니다."),
+						"text":  tool.Prop("string", "칠할 낱말이나 구절입니다(300자까지). 카드 제목, 메모, 표의 계정 이름과 칸, 문서 요약과 근거 대목, 사내 자료 글에서 같은 글자를 모두 칠합니다. 근거가 된 값 하나(예: 115,000)를 짚을 때도 씁니다."),
 						"unit":  tool.Prop("string", "문서 카드에서 원문 대목을 짚을 때 그 대목이 있는 단위 번호입니다(예: p11, s20)."),
 						"style": map[string]any{"type": "string", "enum": []string{"mark", "bold"}, "description": "mark 는 형광펜(기본), bold 는 굵게입니다."},
 						"note":  tool.Prop("string", "왜 봐야 하는지 짧게 적습니다(300자까지). 칠한 곳에 마우스를 올리면 보입니다."),

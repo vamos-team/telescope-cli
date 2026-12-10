@@ -103,7 +103,7 @@ func cleanMarks(c map[string]any, raw any, who string) ([]any, error) {
 		switch {
 		case m.Row != nil:
 			if kind != "table" {
-				return nil, fmt.Errorf("%d번째 강조: 행(row)은 공시 표 카드에만 칠할 수 있습니다", i+1)
+				return nil, fmt.Errorf("%d번째 강조: 행(row)은 표 카드(공시 표, 원문 표)에만 칠할 수 있습니다", i+1)
 			}
 			if *m.Row < 0 {
 				return nil, fmt.Errorf("%d번째 강조의 row 는 0 이상이어야 합니다", i+1)
@@ -354,17 +354,34 @@ func mm2in(m map[string]any) markIn {
 
 // checkPassage 는 문서의 한 단위에 text 가 글자 그대로 있는지 보고, 그 단위가 어디인지(제목과 쪽) 돌려준다.
 func (s *svc) checkPassage(ctx context.Context, docID, unit, text string) (string, error) {
-	n, err := strconv.ParseInt(docID, 10, 64)
-	if err != nil || n <= 0 {
-		return "", errors.New("이 문서는 telescope 에 원문 대목이 없어(뉴스 등) 대목을 짚을 수 없습니다. 낱말만 text 로 칠해 주세요")
-	}
-	unit = strings.TrimSpace(unit)
-	if i := strings.LastIndex(unit, "#"); i >= 0 {
-		unit = unit[i+1:]
-	}
 	text = strings.TrimSpace(text)
-	if unit == "" || text == "" {
+	if strings.TrimSpace(unit) == "" || text == "" {
+		if _, err := strconv.ParseInt(docID, 10, 64); err != nil {
+			return "", errNoPassage
+		}
 		return "", errors.New("원문 대목에는 unit 과 text 를 함께 넣어 주세요")
+	}
+	body, where, err := s.unitBody(ctx, docID, unit)
+	if err != nil {
+		return "", err
+	}
+	if !hasPassage(body, text) {
+		return "", fmt.Errorf("\"%s\" 는 이 단위(%s)의 원문에 없습니다. get_document_unit 으로 읽은 글자 그대로 넣어 주세요", cut(text, 40), normUnit(unit))
+	}
+	return where, nil
+}
+
+var errNoPassage = errors.New("이 문서는 telescope 에 원문 대목이 없어(뉴스 등) 대목을 짚을 수 없습니다. 낱말만 text 로 칠해 주세요")
+
+// unitBody 는 문서의 한 단위를 읽어 판독 표시를 뗀 본문과, 그 단위가 어디인지(쪽과 제목)를 돌려준다.
+func (s *svc) unitBody(ctx context.Context, docID, unit string) (body, where string, err error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(docID), 10, 64)
+	if err != nil || n <= 0 {
+		return "", "", errNoPassage
+	}
+	unit = normUnit(unit)
+	if unit == "" {
+		return "", "", errors.New("unit 을 넣어 주세요")
 	}
 	var u struct {
 		Title string `json:"title"`
@@ -372,21 +389,23 @@ func (s *svc) checkPassage(ctx context.Context, docID, unit, text string) (strin
 		Text  string `json:"text"`
 	}
 	if err := s.c.Do(ctx, http.MethodGet, fmt.Sprintf("/api/v1/documents/%d/units/%s", n, url.PathEscape(unit)), nil, nil, &u); err != nil {
-		return "", explain(err)
+		return "", "", explain(err)
 	}
-	body := strings.ReplaceAll(u.Text, vlmMark+" ", "")
+	body = strings.ReplaceAll(u.Text, vlmMark+" ", "")
 	body = strings.ReplaceAll(body, vlmMark, "")
-	if !strings.Contains(body, text) && !strings.Contains(squash(body), squash(text)) {
-		return "", fmt.Errorf("\"%s\" 는 이 단위(%s)의 원문에 없습니다. get_document_unit 으로 읽은 글자 그대로 넣어 주세요", cut(text, 40), unit)
-	}
-	where := strings.TrimSpace(u.Title)
+	where = strings.TrimSpace(u.Title)
 	if u.Page != nil {
 		where = strings.TrimSpace(fmt.Sprintf("%d쪽 %s", *u.Page, where))
 	}
 	if where == "" {
 		where = unit
 	}
-	return where, nil
+	return body, where, nil
+}
+
+// hasPassage 는 본문에 text 가 글자 그대로 있는지 본다. 줄바꿈과 겹친 빈칸의 차이는 봐준다.
+func hasPassage(body, text string) bool {
+	return strings.Contains(body, text) || strings.Contains(squash(body), squash(text))
 }
 
 // vlmMark 는 그림을 모델이 읽어 적은 글에 telescope 가 붙인 표시다.
