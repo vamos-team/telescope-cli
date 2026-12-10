@@ -41,7 +41,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
