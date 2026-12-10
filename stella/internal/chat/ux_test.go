@@ -324,8 +324,12 @@ func TestPickLinesFitOneRowEach(t *testing.T) {
 	pages := []Page{{ID: "1", Name: strings.Repeat("긴 페이지 이름 ", 10), Info: "메모 3"}, {ID: "2", Name: "짧은 이름"}}
 	for _, w := range []int{40, 80, 110} {
 		lines := ed.pickLines(title, pages, "2", 0, w)
-		if len(lines) != len(pages)+2 {
+		if len(lines) < len(pages)+2 {
 			t.Fatalf("너비 %d: 줄 수 %d", w, len(lines))
+		}
+		// 고른 줄의 설명은 자르지 않는다(넘치면 아랫줄로 접는다)
+		if !strings.Contains(visible(strings.Join(lines, "\n")), "메모 3") {
+			t.Errorf("너비 %d: 고른 페이지의 설명이 잘렸습니다", w)
 		}
 		for _, l := range lines {
 			// 줄 끝까지 채우면 터미널에 따라 줄이 넘어가므로 폭보다 좁아야 한다.

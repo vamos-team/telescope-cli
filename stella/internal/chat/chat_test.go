@@ -146,7 +146,7 @@ func TestSuggestCommands(t *testing.T) {
 	}
 	e := &lineEditor{}
 	found, picking := suggest("/")
-	for _, l := range e.menu(found, picking, 0, 40) {
+	for _, l := range e.menu(found, picking, 0, 40, 30) {
 		if width(l) > 40 {
 			t.Errorf("좁은 창에서 줄이 넘칩니다: %q", l)
 		}
