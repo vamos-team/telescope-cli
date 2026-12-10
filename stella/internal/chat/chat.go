@@ -40,6 +40,10 @@ type Session struct {
 	Pages func() (pages []Page, current string, err error)
 	// SetPage 는 작업할 페이지를 바꾸고 알릴 글을 돌려준다.
 	SetPage func(id string) (string, error)
+	// Reports 는 보고서 폴더의 지난 보고서를 새것부터 돌려준다(ID 는 파일 경로). dir 은 그 폴더다. nil 이면 /reports 를 쓰지 않는다.
+	Reports func() (list []Page, dir string, err error)
+	// OpenFile 은 파일이나 폴더를 기본 프로그램으로 띄운다.
+	OpenFile func(path string) error
 	// Home 은 첫 화면에 보일 정보를 모아 준다. nil 이면 페이지 이름만 보인다.
 	Home func() Home
 	// View 는 페이지 화면을 띄운다. 사용자가 카드를 골라 질문을 적고 나오면 그 질문을 돌려준다. nil 이면 쓰지 않는다.
@@ -313,6 +317,7 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
   페이지
     /view           터미널에서 페이지를 봅니다 (카드 보기, 표·문서 찾아 올리기, 지우기)
     /open           작업 중인 페이지를 브라우저에서 엽니다
+    /open 통신      이름의 일부나 번호로 그 페이지로 바꾼 뒤 엽니다
                     내 컴퓨터 페이지는 카드 옮기기·잇기·정리, 재무제표 조회, 강조 표시를 브라우저에서 합니다
     /page           내 페이지 목록에서 ↑↓ 로 고릅니다
     /page 통신      이름의 일부나 번호로 바로 바꿉니다 (none 을 넣으면 비웁니다)
@@ -322,6 +327,7 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /share          이 페이지를 함께 쓰는 사람을 봅니다 (telescope 페이지만)
     /report         페이지 내용으로 보고서를 만들어 브라우저에 띄웁니다
     /report 요청    원하는 방향을 붙입니다 (예: /report 3사 수익성 비교 중심으로)
+    /reports        지난 보고서를 목록에서 골라 브라우저로 엽니다 (/reports 폴더 는 보고서 폴더를 엽니다)
 
   대화
     /refresh        대화를 새로 시작합니다 (앞의 대화를 잊습니다. 페이지는 그대로입니다)
@@ -606,6 +612,11 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out)
 			continue
 		}
+		if f := strings.Fields(strings.ToLower(line)); len(f) > 0 && (f[0] == "/reports" || f[0] == "/보고서목록") {
+			s.reports(ed, st, live, f[1:])
+			fmt.Fprintln(s.Out)
+			continue
+		}
 		if strings.ToLower(line) == "/logout" {
 			if s.Logout == nil {
 				s.note(st, noteInfo, "여기서는 로그아웃할 수 없습니다. 대화 밖에서 stella logout 을 실행해 주세요.")
@@ -663,7 +674,7 @@ func (s *Session) Run(live bool) error {
 			if text, ok := s.Command(parts[0], parts[1:]); ok {
 				s.show(st, text)
 				// /page 통신 처럼 바로 바꿨으면 상자를 다시 보인다.
-				if c := strings.ToLower(parts[0]); (c == "page" || c == "canvas") && len(parts) > 1 && strings.HasPrefix(text, "✓ ") {
+				if c := strings.ToLower(parts[0]); (c == "page" || c == "canvas" || c == "open" || c == "열기") && len(parts) > 1 && strings.HasPrefix(text, "✓ ") {
 					hasCanvas = s.refreshBox(st, live)
 				}
 			} else {
@@ -747,4 +758,52 @@ func pageLabel(id, name string) string {
 		return name + " (내 컴퓨터)"
 	}
 	return id + "번 " + name
+}
+
+// reports 는 지난 보고서를 목록에서 골라 브라우저로 연다. "/reports 폴더" 는 보고서 폴더를 연다.
+// 파일을 띄우기만 하고 내용을 다시 읽어 작업하지 않는다.
+func (s *Session) reports(ed *lineEditor, st style, live bool, args []string) {
+	if s.Reports == nil || s.OpenFile == nil {
+		s.note(st, noteInfo, "여기서는 지난 보고서를 열 수 없습니다.")
+		return
+	}
+	list, dir, err := s.Reports()
+	if len(args) > 0 && (args[0] == "폴더" || args[0] == "folder") {
+		if dir == "" || s.OpenFile(dir) != nil {
+			s.note(st, noteErr, "보고서 폴더를 열지 못했습니다: "+dir)
+			return
+		}
+		s.note(st, noteOK, "보고서 폴더를 열었습니다: "+dir)
+		return
+	}
+	if err != nil {
+		s.note(st, noteErr, s.Explain(err))
+		return
+	}
+	if len(list) == 0 {
+		s.note(st, noteInfo, "아직 만든 보고서가 없습니다. /report 로 지금 페이지의 보고서를 만듭니다.")
+		return
+	}
+	if !live {
+		var b strings.Builder
+		b.WriteString("지난 보고서 (새것부터):")
+		for _, r := range list {
+			b.WriteString("\n  " + r.Name)
+			if r.Info != "" {
+				b.WriteString("  · " + r.Info)
+			}
+		}
+		s.note(st, noteInfo, b.String())
+		return
+	}
+	i := ed.pickWith("지난 보고서를 고릅니다 (새것부터)", list, "", "↑↓ 고르기 · Enter 열기 · q 그만두기")
+	if i < 0 {
+		s.note(st, noteInfo, "열지 않았습니다.")
+		return
+	}
+	if err := s.OpenFile(list[i].ID); err != nil {
+		s.note(st, noteErr, "보고서를 열지 못했습니다. 파일 위치: "+list[i].ID)
+		return
+	}
+	s.note(st, noteOK, "「"+list[i].Name+"」 보고서를 브라우저에서 열었습니다.")
 }

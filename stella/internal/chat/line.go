@@ -97,10 +97,11 @@ type command struct{ name, args, desc string }
 // commands 는 / 를 치면 보여 줄 명령들이다.
 var commands = []command{
 	{"/view", "", "터미널에서 페이지 보기 (카드 보기, 표·문서 찾아 올리기, 지우기)"},
-	{"/open", "", "작업 중인 페이지를 브라우저에서 열기 (내 컴퓨터 페이지는 재무제표 조회와 강조 표시도 됩니다)"},
+	{"/open", "통신", "작업 중인 페이지를 브라우저에서 열기. 이름의 일부나 번호를 붙이면 그 페이지로 바꾼 뒤 엽니다"},
 	{"/page", "통신", "작업할 페이지 고르기. 이름의 일부나 번호를 붙이면 바로 바꿉니다"},
 	{"/new", "3분기 실적 검토", "새 페이지 만들기 (telescope 페이지나 내 컴퓨터 페이지. telescope 페이지를 보던 중이면 내 컴퓨터로 복사도 됩니다)"},
 	{"/report", "3사 수익성 비교", "페이지 내용으로 보고서 만들기 (그림과 표가 든 파일을 브라우저에 띄웁니다)"},
+	{"/reports", "", "지난 보고서를 목록에서 골라 브라우저로 열기 (\"/reports 폴더\"는 보고서 폴더를 엽니다)"},
 	{"/share", "", "이 페이지를 함께 쓰는 사람 보기 (telescope 페이지만)"},
 	{"/model", "sonnet", "지금 모델 보기. 이름을 붙이면 바꿉니다 (opus, sonnet, haiku, default)"},
 	{"/refresh", "", "대화 새로 시작 (앞의 대화를 잊습니다. 페이지는 그대로입니다)"},
@@ -487,6 +488,20 @@ type Page struct{ ID, Name, Info string }
 
 // pick 은 목록을 보여 주고 방향키로 하나를 고르게 한다. 고르지 않았으면 -1 이다. current 는 지금 작업 중인 페이지의 번호다.
 func (e *lineEditor) pick(title string, pages []Page, current string) int {
+	return e.pickWith(title, pages, current, "")
+}
+
+// pickWith 는 pick 과 같고, 아래 안내 줄만 hint 로 바꾼다(빈 글이면 페이지 고르기 안내).
+func (e *lineEditor) pickWith(title string, pages []Page, current, hint string) int {
+	old := e.hint
+	if hint != "" {
+		e.hint = hint
+	}
+	defer func() { e.hint = old }()
+	return e.pickRaw(title, pages, current)
+}
+
+func (e *lineEditor) pickRaw(title string, pages []Page, current string) int {
 	if !e.raw() {
 		return -1
 	}

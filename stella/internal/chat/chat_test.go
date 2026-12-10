@@ -335,6 +335,36 @@ func TestChoicesFollowState(t *testing.T) {
 	}
 }
 
+func TestReportsListAndFolder(t *testing.T) {
+	var out bytes.Buffer
+	var opened []string
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("/reports\n/reports 폴더\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "7", "시험 페이지" },
+		Ask: func(context.Context, string, string, func(agent.Event)) (agent.Result, error) {
+			t.Error("모델을 부르면 안 됩니다")
+			return agent.Result{}, nil
+		},
+		Explain: func(err error) string { return err.Error() },
+		Reports: func() ([]Page, string, error) {
+			return []Page{{ID: "/r/a.html", Name: "3사 비교", Info: "12월 9일 · 사내 자료 포함"}}, "/r", nil
+		},
+		OpenFile: func(p string) error { opened = append(opened, p); return nil },
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"지난 보고서 (새것부터)", "3사 비교  · 12월 9일 · 사내 자료 포함", "보고서 폴더를 열었습니다: /r"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q 가 없습니다:\n%s", want, got)
+		}
+	}
+	if len(opened) != 1 || opened[0] != "/r" {
+		t.Errorf("연 것 %v", opened)
+	}
+}
+
 func TestOpenAlias(t *testing.T) {
 	for in, want := range map[string]string{
 		"page open": "/open", "Page Open": "/open", "stella page open": "/open", "/page open": "/open",

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -925,6 +927,13 @@ func runChat(o chatOpts) error {
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
 			case "open", "열기":
+				if len(args) > 0 { // "/open 통신": 그 페이지로 바꾼 뒤 연다
+					text := chatWords(capture(func() error { return runPage(args) }))
+					if !strings.HasPrefix(text, "✓ ") {
+						return text, true
+					}
+					return text + "\n" + chatWords(capture(func() error { return pageOpen(false) })), true
+				}
 				return chatWords(capture(func() error { return pageOpen(false) })), true
 			case "page", "canvas":
 				if len(args) == 1 && args[0] == "open" { // 대화 화면이 켜져 있는 동안 브라우저 화면도 떠 있게 기다리지 않는다
@@ -963,7 +972,14 @@ func runChat(o chatOpts) error {
 			}
 			return out, c.CanvasID, nil
 		},
-		SetPage: func(id string) (string, error) { return capture(func() error { return runPage([]string{id}) }), nil },
+		Reports: func() ([]chat.Page, string, error) {
+			cfg, _ := config.Load()
+			dir := reportDir(cfg)
+			list, err := listReports(dir, 30)
+			return list, dir, err
+		},
+		OpenFile: openFile,
+		SetPage:  func(id string) (string, error) { return capture(func() error { return runPage([]string{id}) }), nil },
 		Logout: func() error {
 			c, err := config.Load()
 			if err != nil {
@@ -1312,7 +1328,7 @@ func openView() (string, error) {
 	if canvas.IsLocal(id) {
 		open = func() error { return openLocalPage(id, user, run, report.ChartFetcher(c), calcRunner(c)) }
 	} else {
-		open = func() error { return exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run() }
+		open = func() error { return openFile(cfg.Server + "/#/canvas/" + url.PathEscape(id)) }
 	}
 	src := view.Source{
 		Canvas: func(ctx context.Context) (map[string]any, error) { return user.Read(ctx, id) },
@@ -1527,7 +1543,7 @@ func openLocalPage(id string, user *canvas.User, run func(ctx context.Context, n
 	if err != nil {
 		return err
 	}
-	return exec.Command("open", s.URL).Run()
+	return openFile(s.URL)
 }
 
 // pageOpen 은 작업 중인 페이지를 브라우저로 연다. 내 컴퓨터 페이지는 이 컴퓨터 안에 화면을 띄운다.
@@ -1542,10 +1558,10 @@ func pageOpen(wait bool) error {
 	}
 	id := cfg.CanvasID
 	if id == "" {
-		return errors.New("작업 중인 페이지가 없습니다. stella page 로 목록을 보고 stella page <번호> 로 정해 주세요")
+		return errors.New("작업 중인 페이지가 없습니다. stella page 로 목록을 보고 stella page <번호> 로 정해 주세요(대화 화면에서는 /open <이름이나 번호> 로 바로 열 수 있습니다)")
 	}
 	if !canvas.IsLocal(id) {
-		if err := exec.Command("open", cfg.Server+"/#/canvas/"+url.PathEscape(id)).Run(); err != nil {
+		if err := openFile(cfg.Server + "/#/canvas/" + url.PathEscape(id)); err != nil {
 			return errors.New("브라우저를 열지 못했습니다")
 		}
 		fmt.Println("✓ telescope 페이지를 브라우저에서 열었습니다.")
@@ -1558,7 +1574,7 @@ func pageOpen(wait bool) error {
 	if err != nil {
 		return err
 	}
-	if err := exec.Command("open", s.URL).Run(); err != nil {
+	if err := openFile(s.URL); err != nil {
 		fmt.Println("브라우저를 열지 못했습니다. 아래 주소를 브라우저에 붙여 넣어 주세요(이 컴퓨터에서만 열립니다).")
 		fmt.Println(s.URL)
 	} else {
@@ -1586,4 +1602,60 @@ func calcRunner(c *api.Client) func(ctx context.Context, sp *calc.Spec, o calc.O
 	return func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error) {
 		return calc.Run(ctx, c, sp, o)
 	}
+}
+
+// listReports 는 보고서 폴더의 .html 을 고친 시각이 새것부터 n 개 돌려준다. 이름은 파일 이름에서 날짜와 확장자를 뺀 것이다.
+// 사내 자료가 든 보고서는 앞부분에 적힌 표시로 가려 "사내 자료 포함"을 붙인다(내용은 읽어 쓰지 않는다).
+func listReports(dir string, n int) ([]chat.Page, error) {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	type rep struct {
+		path, name string
+		mod        time.Time
+	}
+	var rs []rep
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".html") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+		if len(name) > 11 && name[4] == '-' && name[7] == '-' && name[10] == ' ' {
+			name = name[11:]
+		}
+		rs = append(rs, rep{filepath.Join(dir, e.Name()), name, fi.ModTime()})
+	}
+	sort.Slice(rs, func(i, j int) bool { return rs[i].mod.After(rs[j].mod) })
+	if len(rs) > n {
+		rs = rs[:n]
+	}
+	out := make([]chat.Page, len(rs))
+	for i, r := range rs {
+		info := fmt.Sprintf("%d월 %d일 %02d:%02d", r.mod.Month(), r.mod.Day(), r.mod.Hour(), r.mod.Minute())
+		if reportHasInternal(r.path) {
+			info += " · 사내 자료 포함"
+		}
+		out[i] = chat.Page{ID: r.path, Name: r.name, Info: info}
+	}
+	return out, nil
+}
+
+// reportHasInternal 은 보고서 앞부분에 "사내 자료 포함" 표시가 있는지만 본다.
+func reportHasInternal(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 256<<10)
+	k, _ := io.ReadFull(f, buf)
+	return bytes.Contains(buf[:k], []byte(`class="flag">사내 자료 포함`))
 }
