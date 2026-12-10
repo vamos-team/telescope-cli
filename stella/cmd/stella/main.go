@@ -887,7 +887,7 @@ func runChat(o chatOpts) error {
 				dir = c.InternalDir
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
-				Resume: resume, Dialog: dialog, Model: model(), Question: agent.QuestionOf(ctx)}, on)
+				Resume: resume, Dialog: dialog, Model: model(), Questions: agent.QuestionsOf(ctx)}, on)
 		},
 		Account: func() chat.Account {
 			c, err := config.Load()

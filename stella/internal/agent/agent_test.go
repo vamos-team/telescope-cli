@@ -98,7 +98,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Question: "매출 추이를 정리해 주세요", Model: "sonnet"})
+	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Questions: []string{"매출 추이를 정리해 주세요", "", " SKT 매출 \x00"}, Model: "sonnet"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,8 +152,8 @@ func TestCommandWithInternalDir(t *testing.T) {
 			t.Fatalf("환경에 남았다: %s", kv)
 		}
 	}
-	if !slices.Contains(cmd.Env, canvas.QuestionEnv+"=매출 추이를 정리해 주세요") {
-		t.Fatal("이번 질문이 도구 서버에 넘어가지 않는다") // 질문 메모가 글자 그대로 적는다
+	if !slices.Contains(cmd.Env, canvas.QuestionsEnv+`=["매출 추이를 정리해 주세요","",""]`) {
+		t.Fatal("최근 질문이 도구 서버에 넘어가지 않는다") // 질문 메모가 고른 차례의 글을 그대로 적는다
 	}
 	cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -163,7 +163,8 @@ func TestCommandWithInternalDir(t *testing.T) {
 
 func TestCommandInteractiveNoDir(t *testing.T) {
 	fakeClaude(t, true)
-	t.Setenv(canvas.QuestionEnv, "바깥에서 남은 질문")
+	t.Setenv(canvas.QuestionsEnv, `["바깥에서 남은 질문"]`)
+	t.Setenv("STELLA_QUESTION", "예전 이름으로 남은 질문")
 	cmd, cleanup, err := Command(Options{Self: "/opt/stella"})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +190,7 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 		t.Fatalf("settings: hook %q, statusLine %q", hook, status)
 	}
 	for _, kv := range cmd.Env {
-		if strings.HasPrefix(kv, canvas.QuestionEnv+"=") {
+		if strings.HasPrefix(kv, canvas.QuestionsEnv+"=") || strings.HasPrefix(kv, "STELLA_QUESTION=") {
 			t.Fatalf("대화형 실행에 바깥 질문이 남았다: %s", kv)
 		}
 	}

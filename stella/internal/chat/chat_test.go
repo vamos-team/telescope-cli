@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -403,13 +404,14 @@ func TestNumberNewsCite(t *testing.T) {
 
 func TestQuestionReachesAgentWithoutStellaWording(t *testing.T) {
 	var out bytes.Buffer
-	var qs, prompts []string
+	var qs [][]string
+	var prompts []string
 	s := &Session{
 		Version: "t", User: "가나", In: strings.NewReader("/view\nSKT 이익이 왜 줄었어\n/report 3사 비교\nexit\n"), Out: &out,
 		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(ctx context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
-			qs, prompts = append(qs, agent.QuestionOf(ctx)), append(prompts, prompt)
-			return agent.Result{Text: "답"}, nil
+			qs, prompts = append(qs, agent.QuestionsOf(ctx)), append(prompts, prompt)
+			return agent.Result{Text: "답", SessionID: "s1"}, nil
 		},
 		Command: func(string, []string) (string, bool) { return "", false },
 		Explain: func(err error) string { return err.Error() },
@@ -420,8 +422,42 @@ func TestQuestionReachesAgentWithoutStellaWording(t *testing.T) {
 	if err := s.Run(true); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"왜 줄었어?", "SKT 이익이 왜 줄었어", ""}
-	if strings.Join(qs, "|") != strings.Join(want, "|") || !strings.Contains(prompts[0], "card_id 1111") {
+	// 차례마다 최근 질문을 새것부터 넘긴다. /report 차례는 빈 글로 한 칸을 차지한다
+	want := [][]string{{"왜 줄었어?"}, {"SKT 이익이 왜 줄었어", "왜 줄었어?"}, {"", "SKT 이익이 왜 줄었어", "왜 줄었어?"}}
+	if !reflect.DeepEqual(qs, want) || !strings.Contains(prompts[0], "card_id 1111") {
 		t.Errorf("질문 %q, 보낸 글 %q", qs, prompts)
+	}
+}
+
+func TestRecentQuestionsResetWithConversation(t *testing.T) {
+	var out bytes.Buffer
+	var qs [][]string
+	in := "질문1\n질문2\n/refresh\n캔버스에 올려 줘\n" + strings.Repeat("또\n", keepQuestions) + "exit\n"
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader(in), Out: &out,
+		Canvas: func() (string, string) { return "", "" },
+		Ask: func(ctx context.Context, _, _ string, _ func(agent.Event)) (agent.Result, error) {
+			qs = append(qs, agent.QuestionsOf(ctx))
+			return agent.Result{Text: "답", SessionID: "s1"}, nil
+		},
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+	}
+	if err := s.Run(true); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(qs[1], []string{"질문2", "질문1"}) {
+		t.Errorf("둘째 차례 %q", qs[1])
+	}
+	// 새 대화는 앞의 질문을 넘기지 않는다
+	if !reflect.DeepEqual(qs[2], []string{"캔버스에 올려 줘"}) {
+		t.Errorf("새 대화 첫 차례 %q", qs[2])
+	}
+	last := qs[len(qs)-1]
+	if len(last) != keepQuestions || last[0] != "또" || last[keepQuestions-1] != "또" {
+		t.Errorf("최근 %d개만 남아야 합니다: %q", keepQuestions, last)
+	}
+	if got := qs[len(qs)-2]; got[len(got)-1] != "캔버스에 올려 줘" {
+		t.Errorf("앞 차례 %q", got)
 	}
 }

@@ -79,23 +79,24 @@ type Options struct {
 	InternalDir string // 사내 자료 폴더. 비면 파일 읽기 도구를 주지 않는다. 있으면 claude 를 이 폴더에서 실행한다
 	Prompt      string // 비면 대화형
 	Model       string
-	Stream      bool   // 진행 사건을 한 줄씩 JSON 으로 받는다(stella 의 대화 화면이 쓴다). Prompt 가 있어야 한다
-	Resume      string // 이어 갈 대화 번호. 비면 새 대화
-	Dialog      bool   // 대화 화면에서 부르는 것인가(되묻기 지침이 달라진다)
-	Question    string // 사용자가 이번에 직접 친 글. 질문 메모가 글자 그대로 적는다. stella 가 덧붙인 안내는 넣지 않는다
+	Stream      bool     // 진행 사건을 한 줄씩 JSON 으로 받는다(stella 의 대화 화면이 쓴다). Prompt 가 있어야 한다
+	Resume      string   // 이어 갈 대화 번호. 비면 새 대화
+	Dialog      bool     // 대화 화면에서 부르는 것인가(되묻기 지침이 달라진다)
+	Questions   []string // 이 대화에서 사용자가 직접 친 최근 글. 0 번이 이번 차례다. 질문 메모가 고른 차례의 글을 그대로 적는다. stella 가 덧붙인 안내는 넣지 않는다
 }
 
 type questionKey struct{}
 
-// WithQuestion 은 이번 차례에 사용자가 직접 친 글을 ctx 에 싣는다(대화 화면 → 에이전트 실행).
-func WithQuestion(ctx context.Context, q string) context.Context {
-	return context.WithValue(ctx, questionKey{}, q)
+// WithQuestions 는 사용자가 이 대화에서 직접 친 최근 글을 ctx 에 싣는다(대화 화면 → 에이전트 실행).
+// 0 번이 이번 차례이고, 질문이 아닌 차례는 빈 글이다.
+func WithQuestions(ctx context.Context, qs []string) context.Context {
+	return context.WithValue(ctx, questionKey{}, qs)
 }
 
-// QuestionOf 는 WithQuestion 으로 실은 글을 꺼낸다. 없으면 빈 문자열이다.
-func QuestionOf(ctx context.Context) string {
-	q, _ := ctx.Value(questionKey{}).(string)
-	return q
+// QuestionsOf 는 WithQuestions 로 실은 글을 꺼낸다. 없으면 nil 이다.
+func QuestionsOf(ctx context.Context) []string {
+	qs, _ := ctx.Value(questionKey{}).([]string)
+	return qs
 }
 
 // 주지 않는 도구: 쓰기, 실행, 웹.
@@ -204,7 +205,7 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		args = append(args, "--model", opt.Model)
 	}
 	cmd := exec.Command(bin, args...)
-	cmd.Env = withQuestion(CleanEnv(os.Environ()), opt.Question)
+	cmd.Env = withQuestions(CleanEnv(os.Environ()), opt.Questions)
 	cmd.Dir = dir // 비면 지금 폴더. 그때는 파일 도구가 없다
 	return cmd, cleanup, nil
 }
@@ -225,23 +226,42 @@ func Settings(self string, interactive bool) string {
 	return string(b)
 }
 
-// withQuestion 은 이번 질문을 도구 서버에 넘긴다(질문 메모가 글자 그대로 적는다).
+// legacyQuestionEnv 는 예전에 이번 질문 하나만 넘기던 환경 변수다. 바깥에 남아 있으면 뺀다.
+const legacyQuestionEnv = "STELLA_QUESTION"
+
+// maxQuestionRunes 는 넘기는 글 하나의 최대 길이다. 질문 메모는 이보다 짧게 잘라 적는다.
+const maxQuestionRunes = 4000
+
+// withQuestions 는 이 대화의 최근 질문들을 JSON 배열로 도구 서버에 넘긴다(질문 메모가 고른 차례의 글을 그대로 적는다).
 // 바깥에서 들어온 같은 이름의 값은 늘 빼서, 대화형 실행에서는 질문이 없게 한다.
-func withQuestion(env []string, question string) []string {
+func withQuestions(env []string, qs []string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
-		if key, _, _ := strings.Cut(kv, "="); key != canvas.QuestionEnv {
+		if key, _, _ := strings.Cut(kv, "="); key != canvas.QuestionsEnv && key != legacyQuestionEnv {
 			out = append(out, kv)
 		}
 	}
-	q := strings.TrimSpace(question)
-	if q == "" || strings.ContainsRune(q, 0) {
+	list := make([]string, len(qs))
+	has := false
+	for i, q := range qs {
+		q = strings.TrimSpace(q)
+		if strings.ContainsRune(q, 0) {
+			q = ""
+		}
+		if r := []rune(q); len(r) > maxQuestionRunes {
+			q = string(r[:maxQuestionRunes])
+		}
+		list[i] = q
+		has = has || q != ""
+	}
+	if !has {
 		return out
 	}
-	if r := []rune(q); len(r) > 4000 {
-		q = string(r[:4000])
+	b, err := json.Marshal(list)
+	if err != nil {
+		return out
 	}
-	return append(out, canvas.QuestionEnv+"="+q)
+	return append(out, canvas.QuestionsEnv+"="+string(b))
 }
 
 // shellQuote 는 경로를 셸에서 한 낱말로 읽히게 감싼다.

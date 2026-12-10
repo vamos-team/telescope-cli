@@ -40,7 +40,7 @@ func TestStamps(t *testing.T) {
 	}
 
 	// 질문 메모: 도장만 빼고 묶음은 보낸다
-	q := e.run(t, "add_question_memo", `{"topic":"SKT 감가상각","with_question":false,"card_ids":["`+cardA+`","`+stampS+`"]}`)
+	q := e.run(t, "add_question_memo", `{"topic":"SKT 감가상각","card_ids":["`+cardA+`","`+stampS+`"]}`)
 	evs := e.lastEvents(t)
 	if len(evs) != 2 || evs[1]["target"] != cardA || !strings.Contains(q["note"].(string), "도장 1개") {
 		t.Errorf("질문 메모 = %v / %v", evs, q)

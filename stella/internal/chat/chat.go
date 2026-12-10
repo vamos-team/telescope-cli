@@ -426,8 +426,25 @@ func (s *Session) Once(ctx context.Context, text string, live bool) error {
 	if id, name := s.Canvas(); id != "" {
 		fmt.Fprintf(s.Out, "%s[%s]%s\n", st.dim, pageLabel(id, name), st.reset)
 	}
-	_, err := s.turn(agent.WithQuestion(ctx, view.Question(text)), st, text, "", live)
+	_, err := s.turn(agent.WithQuestions(ctx, []string{view.Question(text)}), st, text, "", live)
 	return err
+}
+
+// keepQuestions 는 질문 메모가 고를 수 있게 기억해 두는 최근 차례의 수다.
+const keepQuestions = 6
+
+// pushQuestion 은 이번 차례에 사용자가 친 글을 맨 앞에 넣고 최근 keepQuestions 개만 남긴다.
+// 에이전트가 세는 차례와 맞도록 질문이 아닌 차례(/report)도 빈 글로 한 칸을 차지한다.
+func pushQuestion(asked []string, q string) []string {
+	out := make([]string, 0, keepQuestions)
+	out = append(out, strings.TrimSpace(q))
+	for _, a := range asked {
+		if len(out) == keepQuestions {
+			break
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // quitWindow 는 Ctrl-C 를 두 번 눌러 끝낼 때, 두 번째를 기다리는 시간이다.
@@ -473,6 +490,7 @@ func (s *Session) Run(live bool) error {
 	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out, color: s.Color}
 	defer ed.restore()
 	resume := ""
+	var asked []string // 이 대화에서 에이전트에게 보낸 차례마다 사용자가 친 글(0 번이 가장 최근). 질문이 아닌 차례는 빈 글
 	for {
 		prompt := s.prompt(st, live)
 		hint := ""
@@ -544,7 +562,7 @@ func (s *Session) Run(live bool) error {
 			fmt.Fprintln(s.Out)
 			continue
 		case "/refresh", "/clear", "/새로":
-			resume = ""
+			resume, asked = "", nil
 			fmt.Fprintf(s.Out, "  %s── 새 대화 · 페이지는 그대로입니다 ──%s\n", st.dim, st.reset)
 			fmt.Fprintln(s.Out)
 			continue
@@ -555,7 +573,7 @@ func (s *Session) Run(live bool) error {
 			case "/login":
 				if s.login(ed, st, live) {
 					// 사람이 바뀌었을 수 있으니 대화를 새로 시작하고 첫 화면을 다시 보인다.
-					resume = ""
+					resume, asked = "", nil
 					fmt.Fprintln(s.Out)
 					hasCanvas = s.banner(st, live)
 					first = true
@@ -692,7 +710,11 @@ func (s *Session) Run(live bool) error {
 			case <-stopped:
 			}
 		}()
-		id, err := s.turn(agent.WithQuestion(ctx, question), st, line, resume, live)
+		if resume == "" {
+			asked = nil // 새 대화는 앞의 질문을 모른다
+		}
+		asked = pushQuestion(asked, question)
+		id, err := s.turn(agent.WithQuestions(ctx, asked), st, line, resume, live)
 		close(stopped)
 		cancel()
 		if id != "" {

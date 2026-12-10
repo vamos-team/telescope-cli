@@ -78,8 +78,9 @@ type svc struct {
 	local Local
 	pages Pages
 
-	mu   sync.Mutex
-	seen map[string]*snapshot // 마지막으로 읽은 상태(페이지 번호별)
+	mu    sync.Mutex
+	seen  map[string]*snapshot // 마지막으로 읽은 상태(페이지 번호별)
+	asked map[int]string       // 이번 실행에서 질문 메모에 붙인 질문의 차례 → 그 메모의 주제
 }
 
 // flexID 는 글이나 숫자로 온 페이지 번호를 받는다.
@@ -650,7 +651,7 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 		},
 		{
 			Name: "add_memo",
-			Description: "페이지에 메모 카드를 새로 만듭니다. " + privacyNote + " " +
+			Description: "페이지에 메모 카드를 새로 만듭니다. 분석을 올릴 때 결론 메모는 하나만, 3~5줄로 근거 카드에도 보이는 숫자와 사실만 적고 그 근거 카드와 잇습니다. 대화의 답을 그대로 옮겨 붙이지 않고, 긴 메모는 사용자가 부탁할 때만 씁니다. " + privacyNote + " " +
 				"새 메모의 card_id 와 놓인 좌표를 돌려줍니다. 메모를 근거 카드와 이으려면 이어서 link_cards 를 부릅니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"text": tool.Prop("string", "메모에 적을 글입니다(4000자까지). telescope 페이지면 사내 자료의 내용은 적지 않습니다."),
@@ -660,16 +661,17 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 		{
 			Name: "add_question_memo",
 			Description: "사용자의 질문으로 분석을 시작해 페이지에 카드를 올릴 때, 그 묶음의 맨 앞에 질문 메모를 만듭니다. " +
-				"메모 첫 줄에는 질문의 주제를 한 줄로 줄여 적고, 그 아래에는 사용자가 이번에 친 질문이 글자 그대로 붙습니다(질문은 도구가 넣으니 옮겨 적지 않습니다). " +
+				"메모 첫 줄에는 질문의 주제를 한 줄로 줄여 적습니다. question_turn 을 주면 그 차례에 사용자가 친 질문이 주제 아래에 글자 그대로 붙습니다(질문은 도구가 넣으니 옮겨 적지 않습니다). 비우면 주제만 남습니다. " +
 				"메모는 사용자 이름으로 남고, telescope 웹의 AI 카드 구성처럼 시작 카드들의 왼쪽에 놓여 시작 카드와 선으로 이어집니다. " +
 				"시작 카드는 묶음 안에서 다른 카드로부터 들어오는 선이 없는 카드입니다(보통 문서나 처음 올린 표). 비교 카드처럼 다른 카드를 거쳐 이어지는 카드는 넣지 않습니다. " +
-				"한 질문에 한 번만 부르고, 같은 주제의 메모가 이미 있으면 새로 만들지 않고 그 메모와 잇습니다. " +
-				"telescope 페이지에서 사용자의 질문에 사내 자료의 내용이 섞였으면 with_question 을 false 로 해 주제만 남기고, 주제에도 사내 자료의 내용을 적지 않습니다. " +
+				"분석 질문 하나에 한 번만 부르고, 같은 주제의 메모가 이미 있으면 새로 만들지 않고 그 메모와 잇습니다. 한 차례의 질문을 주제가 다른 두 메모에 붙이면 거절합니다. " +
+				"이번 메시지가 \"페이지에 올려 줘\", \"캔버스에 표현해 줄래?\"처럼 앞의 답을 올려 달라는 말이면 그 말을 질문으로 붙이지 않고, 원래 질문의 차례를 넣거나 비웁니다. " +
+				"telescope 페이지에서 그 질문에 사내 자료의 내용이 섞였으면 question_turn 을 비워 주제만 남기고, 주제에도 사내 자료의 내용을 적지 않습니다. " +
 				"새 메모의 card_id, 좌표, 적힌 글, 만든 선의 link_ids 를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"topic":         tool.Prop("string", "질문의 주제를 함축한 한 줄입니다(80자까지). 비슷한 질문끼리 묶여 보이게 회사, 기간, 대상을 담습니다. 예: SKT 2025년 영업이익 감소 원인"),
 				"card_ids":      arrayOf("string", "질문 메모와 이을 시작 카드의 card_id 목록입니다. 카드를 먼저 올린 뒤 부르면 그 카드들의 왼쪽에 놓입니다. 비우면 잇지 않습니다."),
-				"with_question": tool.Prop("boolean", "사용자가 친 질문을 주제 아래에 붙일지 정합니다. 기본은 true 입니다. 이번 문장이 \"페이지에 정리해 줘\"처럼 질문이 아니거나, telescope 페이지인데 사내 자료의 내용이 섞였으면 false 로 합니다."),
+				"question_turn": tool.Prop("integer", "주제 아래에 붙일 질문이 몇 번째 앞 메시지인지입니다. 이 대화에서 사용자가 보낸 메시지를 거꾸로 세어 0 은 이번 메시지, 1 은 바로 앞 메시지입니다(최근 6개까지). 그 분석을 처음 물은 메시지를 고릅니다. 어느 질문인지 분명하지 않으면 비워 주제만 남깁니다."),
 			}), "topic"),
 			Run: s.addQuestion,
 		},

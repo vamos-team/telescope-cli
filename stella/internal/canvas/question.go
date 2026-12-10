@@ -10,34 +10,56 @@ import (
 	"strings"
 )
 
-// QuestionEnv 는 이번 차례에 사용자가 친 문장을 도구에 넘기는 환경 변수다.
+// QuestionsEnv 는 사용자가 이 대화에서 친 최근 문장들을 도구에 넘기는 환경 변수다(JSON 글 배열).
+// 0 번이 이번 차례, 1 번이 바로 앞 차례다. 에이전트에게 보낸 차례마다 한 칸이고, 질문이 아닌 차례(/report 등)는 빈 글이다.
 // 에이전트 연결(internal/agent)이 claude 를 부를 때 넣고, 도구 서버는 그 아래에서 물려받는다.
-// 질문 메모의 질문은 에이전트가 옮겨 적지 않고 이 값을 그대로 쓴다.
-const QuestionEnv = "STELLA_QUESTION"
+// 질문 메모의 질문은 에이전트가 옮겨 적지 않고 고른 차례의 글을 그대로 쓴다.
+const QuestionsEnv = "STELLA_QUESTIONS"
 
 const (
 	maxTopic    = 80  // 주제 한 줄
 	maxQuestion = 500 // telescope 웹의 AI 카드 구성 입력과 같은 길이
 )
 
-// questionText 는 이번 질문을 돌려준다. 없으면 빈 문자열이다.
-func questionText() (text string, cut bool) {
-	q := strings.TrimSpace(os.Getenv(QuestionEnv))
-	if r := []rune(q); len(r) > maxQuestion {
-		return strings.TrimSpace(string(r[:maxQuestion])) + "…", true
+// questions 는 이 대화의 최근 질문들을 돌려준다. 받지 못했으면 nil 이다.
+func questions() []string {
+	var qs []string
+	if err := json.Unmarshal([]byte(os.Getenv(QuestionsEnv)), &qs); err != nil {
+		return nil
 	}
-	return q, false
+	return qs
+}
+
+// questionAt 은 turn 차례에 사용자가 친 질문을 돌려준다(길면 자른다).
+// 질문을 하나도 받지 못했으면(대화형 실행 등) 빈 글과 nil 이고, 그 차례가 없거나 질문이 아니면 오류다.
+func questionAt(turn int) (text string, cut bool, err error) {
+	qs := questions()
+	if len(qs) == 0 {
+		return "", false, nil
+	}
+	if turn < 0 || turn >= len(qs) {
+		return "", false, fmt.Errorf("question_turn %d 의 질문은 남아 있지 않습니다. 0(이번 메시지)부터 %d 사이에서 고르거나, 비워서 주제만 남겨 주세요", turn, len(qs)-1)
+	}
+	q := strings.TrimSpace(qs[turn])
+	if q == "" {
+		return "", false, fmt.Errorf("question_turn %d 차례는 사용자가 친 질문이 아니라(보고서 요청 등) 붙일 글이 없습니다. 분석을 시작한 질문의 차례를 고르거나, 비워서 주제만 남겨 주세요", turn)
+	}
+	if r := []rune(q); len(r) > maxQuestion {
+		return strings.TrimSpace(string(r[:maxQuestion])) + "…", true, nil
+	}
+	return q, false, nil
 }
 
 // addQuestion 은 분석의 시작이 되는 질문 메모를 만든다.
-// 주제(에이전트가 줄인 한 줄)와 사용자가 친 질문을 적고, 시작 카드와 같은 묶음으로 잇는다.
+// 주제(에이전트가 줄인 한 줄)와, question_turn 을 주면 그 차례에 사용자가 친 질문을 적고, 시작 카드와 같은 묶음으로 잇는다.
+// 한 번의 실행(대화의 한 차례) 안에서 같은 질문 줄을 주제가 다른 두 메모에 붙이지 않는다.
 // telescope 웹의 AI 카드 구성(#677)과 같이 메모를 묶음의 맨 왼쪽에 두고 시작 카드에만 선을 긋는다.
 func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error) {
 	var in struct {
 		posIn
 		Topic        string   `json:"topic"`
 		CardIDs      []string `json:"card_ids"`
-		WithQuestion *bool    `json:"with_question"`
+		QuestionTurn *int     `json:"question_turn"`
 	}
 	if err := decode(raw, &in); err != nil {
 		return nil, err
@@ -92,9 +114,14 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 
 	text := topic
 	question, clipped := "", false
-	if in.WithQuestion == nil || *in.WithQuestion {
-		question, clipped = questionText()
+	if in.QuestionTurn != nil {
+		if question, clipped, err = questionAt(*in.QuestionTurn); err != nil {
+			return nil, err
+		}
 		if question != "" {
+			if prev := s.questionUsed(*in.QuestionTurn); prev != "" && prev != topic {
+				return nil, fmt.Errorf("이 질문(question_turn %d)은 이번 차례에 이미 「%s」 메모에 붙였습니다. 같은 질문에서 나온 카드면 그 메모와 link_cards 로 잇고, 다른 질문이면 그 질문의 차례를 넣거나 question_turn 을 비워 주제만 남겨 주세요", *in.QuestionTurn, prev)
+			}
 			text += "\n\n질문: " + question
 		}
 	}
@@ -135,6 +162,9 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if question != "" {
+		s.useQuestion(*in.QuestionTurn, topic)
+	}
 	out := result(id, resp, retried)
 	out["card_id"], out["x"], out["y"] = cid, e["x"], e["y"]
 	out["text"] = text
@@ -161,10 +191,10 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 		out["link_ids"] = links
 	}
 	switch {
-	case in.WithQuestion != nil && !*in.WithQuestion:
-		notes = append(notes, "질문 글은 넣지 않고 주제만 적었습니다.")
+	case in.QuestionTurn == nil:
+		notes = append(notes, "question_turn 을 넣지 않아 질문 글 없이 주제만 적었습니다.")
 	case question == "":
-		notes = append(notes, "이번 질문을 받지 못해 주제만 적었습니다.")
+		notes = append(notes, "이 대화의 질문을 받지 못해 주제만 적었습니다.")
 	case clipped:
 		notes = append(notes, fmt.Sprintf("질문이 길어 앞 %d자만 적었습니다.", maxQuestion))
 	}
@@ -175,6 +205,25 @@ func (s *svc) addQuestion(ctx context.Context, raw json.RawMessage) (any, error)
 		out["note"] = strings.Join(notes, " ")
 	}
 	return out, nil
+}
+
+// questionUsed 는 이번 실행에서 turn 차례의 질문을 붙인 메모의 주제를 돌려준다. 없으면 빈 글이다.
+func (s *svc) questionUsed(turn int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.asked[turn]
+}
+
+// useQuestion 은 turn 차례의 질문을 topic 메모에 붙였다고 적어 둔다.
+func (s *svc) useQuestion(turn int, topic string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.asked == nil {
+		s.asked = map[int]string{}
+	}
+	if _, ok := s.asked[turn]; !ok {
+		s.asked[turn] = topic
+	}
 }
 
 // nearSpot 은 (x, y) 의 옆 열(step 이 음수면 왼쪽, 양수면 오른쪽)에서 다른 카드와 겹치지 않는 칸을 찾는다.
