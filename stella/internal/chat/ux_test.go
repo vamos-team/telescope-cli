@@ -355,3 +355,15 @@ func TestPageBoxKeepsCardsOfReadPageWhenOffline(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressHidesAsidesWithoutHangul(t *testing.T) {
+	p := &progress{st: style{}, w: 80}
+	p.say("Link the second table, then add the conclusion memo.")
+	if p.sub != "" {
+		t.Errorf("영어 혼잣말이 보입니다: %q", p.sub)
+	}
+	p.say("두 번째 표를 잇겠습니다.\nmore")
+	if p.sub != "두 번째 표를 잇겠습니다." {
+		t.Errorf("한국어 말: %q", p.sub)
+	}
+}

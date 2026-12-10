@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"stella/internal/agent"
 	"stella/internal/view"
@@ -166,12 +167,23 @@ func (p *progress) say(text string) {
 	if i := strings.IndexByte(text, '\n'); i >= 0 {
 		text = strings.TrimSpace(text[:i])
 	}
-	if text == "" {
+	// 모델이 도구 사이에 혼잣말을 영어로 남기는 때가 있다. 한글이 없는 말은 사용자에게 보이지 않는다.
+	if text == "" || !hasHangul(text) {
 		return
 	}
 	p.mu.Lock()
 	p.sub = plain(text)
 	p.mu.Unlock()
+}
+
+// hasHangul 은 글에 한글이 한 자라도 있는지다.
+func hasHangul(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // step 은 새 일을 알린다. 앞의 일은 끝난 줄로 남긴다. 같은 일이 이어지면 횟수만 올린다.
