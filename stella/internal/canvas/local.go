@@ -180,7 +180,7 @@ func (l Local) create(name, quarter string, from *detail) (*detail, error) {
 			}
 			n := map[string]any{}
 			for _, k := range []string{"id", "kind", "x", "y", "tableId", "rows", "cols", "vcol", "docId", "panel",
-				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId", "title", "spec", "docTable", "unit", "where", "quotes"} {
+				"text", "memo", "sources", "path", "from", "to", "summaryRunId", "analystViewRunId", "title", "spec", "docTable", "unit", "where", "quotes", "marks"} {
 				if v, ok := c[k]; ok && v != nil {
 					n[k] = v
 				}
@@ -324,7 +324,7 @@ func applyLocal(d *detail, e event) (bool, error) {
 		cols := sortedSet(ints(e["cols"]))
 		c := map[string]any{"kind": "table", "tableId": str(e, "tableId"), "rows": sortedSet(ints(e["rows"])), "cols": cols}
 		if IsDocTable(str(e, "tableId")) {
-			c["docTable"] = true // 원문 표 카드. 표는 get_document_table 로 읽고, rows 는 원문 표 rows 의 순번이다
+			c["docTable"] = true // 원문 표 카드. 표는 get_document_table 로 읽고, rows 는 원문 표의 행 번호 r(표 전체에서의 순번)이다
 		} else if len(cols) > 0 {
 			c["vcol"] = slicesMin(cols)
 		}

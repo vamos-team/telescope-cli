@@ -825,7 +825,7 @@ func (r *runner) docTable(ctx context.Context, c *api.Client, id string) (*docTa
 	return &t.t, t.err
 }
 
-// docNumber 는 원문 표의 칸 글을 숫자로 읽는다. 쉼표, 괄호 음수, 앞의 - 와 △(음수)를 받고, 끝의 % 는 비율로 본다.
+// docNumber 는 원문 표의 칸 글을 숫자로 읽는다. 쉼표, 괄호 음수, 앞의 - 와 △·−·–·—(음수)를 받고, 끝의 % 는 비율로 본다.
 // 그 밖의 글이 섞이면(단위, 날짜, 낱말) 읽지 않는다.
 func docNumber(cell string) (v float64, percent bool, err error) {
 	t := strings.TrimSpace(cell)
@@ -833,8 +833,11 @@ func docNumber(cell string) (v float64, percent bool, err error) {
 		t, percent = strings.TrimSpace(p), true
 	}
 	neg := false
-	if p, ok := strings.CutPrefix(t, "△"); ok {
-		t, neg = strings.TrimSpace(p), true
+	for _, m := range []string{"△", "−", "–", "—"} { // 원문 표의 음수 표시(△ 와 적재 쪽 _DASH_TEXT 의 대시들)
+		if p, ok := strings.CutPrefix(t, m); ok {
+			t, neg = strings.TrimSpace(p), true
+			break
+		}
 	}
 	v, err = parseNumber(t)
 	if err != nil {
@@ -857,17 +860,18 @@ func (r *runner) loadDocCell(ctx context.Context, name string, v VarSpec) ([]loa
 		return nil, fmt.Errorf("값 %s 의 원문 표 %s 를 telescope 에서 읽지 못했습니다: %w", name, ref.TableID, err)
 	}
 	if ref.Row >= len(t.Rows) {
-		return nil, fmt.Errorf("값 %s 의 원문 표 %s 에는 %d번째 행이 없습니다(행은 0~%d). get_document_table 결과 rows 의 순번을 넣어 주세요", name, ref.TableID, ref.Row, len(t.Rows)-1)
+		return nil, fmt.Errorf("값 %s 의 원문 표 %s 에는 %d번째 행이 없습니다(행은 0~%d). get_document_table 결과 행의 r 을 넣어 주세요", name, ref.TableID, ref.Row, len(t.Rows)-1)
 	}
 	row := t.Rows[ref.Row]
 	if ref.Col >= len(row) {
 		return nil, fmt.Errorf("값 %s 의 원문 표 %s %d번째 행에는 %d번째 칸이 없습니다(칸은 0~%d)", name, ref.TableID, ref.Row, ref.Col, len(row)-1)
 	}
 	cell := strings.TrimSpace(row[ref.Col])
-	label := ""
-	if len(row) > 0 {
-		label = strings.TrimSpace(row[0])
+	var header []string
+	if len(t.Rows) > 0 {
+		header = t.Rows[0]
 	}
+	label := DocRowLabel(header, row, ref.Col)
 	colName := ""
 	if len(t.Rows) > 0 && ref.Col < len(t.Rows[0]) {
 		colName = strings.TrimSpace(t.Rows[0][ref.Col])
@@ -885,7 +889,16 @@ func (r *runner) loadDocCell(ctx context.Context, name string, v VarSpec) ([]loa
 		u, unit = units["%"], "%"
 	} else if ru, rname, ok := rowUnit(label, u); ok {
 		u, unit = ru, rname
+	} else if !knownUnit(unit) {
+		// 단위를 모르면 배수 1의 개수로 셈하므로, 금액과 섞였을 때 틀린 결과가 조용히 나오지 않게 알린다.
+		what := "단위가 적혀 있지 않아"
+		if unit != "" {
+			what = "단위 " + unit + " 를 몰라"
+		}
+		r.warn(fmt.Sprintf("%s 는 원문 표에 %s 단위 없는 수로 셈했습니다. 금액이라면 단위를 원문에서 확인해 주세요", name, what))
 	}
+	// telescope 는 원문 표의 숫자를 검산하지 않는다(FilingDocumentTable). 결과에 늘 그렇다고 남긴다.
+	r.warn("원문 표(doc_cell)의 값은 telescope 가 검산하지 않은 글자 그대로의 값입니다. 같은 숫자가 공시 표에 있으면 cell 로 확인하는 편이 안전합니다")
 	x := f * u.mult
 	parts := []string{"원문 표"}
 	if s := strings.TrimSpace(t.Title); s != "" {
@@ -914,6 +927,47 @@ func (r *runner) loadDocCell(ctx context.Context, name string, v VarSpec) ([]loa
 }
 
 func squashSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// knownUnit 은 계산이 아는 단위인지 본다(비었으면 모른다).
+func knownUnit(u string) bool {
+	k := strings.ReplaceAll(strings.TrimSpace(u), " ", "")
+	if k == "" {
+		return false
+	}
+	_, ok := units[k]
+	return ok || strings.EqualFold(k, "krw")
+}
+
+// DocRowLabel 은 원문 표 한 행의 이름이다. 머리 행에서 첫 칸과 같은 이름(합쳐진 칸)이거나 빈 칸인 앞쪽 열을 이름 열로 보고,
+// 그 열들의 글을 col 앞까지 " · "로 잇는다(같은 글이 이어지면 한 번만). col 이 0 이하이면 이름 열을 모두 본다.
+// 예: 머리 "잔여만기 | 잔여만기 | 1년 이하", 행 "미상환 잔액 | 공모 | 1,173,360" → "미상환 잔액 · 공모".
+// 페이지의 원문 표 카드 안내도 같은 규칙을 쓴다.
+func DocRowLabel(header, row []string, col int) string {
+	n := 1
+	if len(header) > 0 {
+		h0 := strings.TrimSpace(header[0])
+		for n < len(header) {
+			h := strings.TrimSpace(header[n])
+			if h != "" && h != h0 {
+				break
+			}
+			n++
+		}
+	}
+	if col > 0 && col < n {
+		n = col
+	}
+	n = min(n, len(row))
+	var parts []string
+	for _, c := range row[:n] {
+		c = strings.TrimSpace(c)
+		if c == "" || (len(parts) > 0 && parts[len(parts)-1] == c) {
+			continue
+		}
+		parts = append(parts, c)
+	}
+	return strings.Join(parts, " · ")
+}
 
 // 금액 표 안에서도 표의 단위를 따르지 않는 행이다. 보고서(report.KeepUnit)와 같은 규칙이다.
 // report 가 calc 를 쓰므로 가져오지 않고 같은 식을 둔다.

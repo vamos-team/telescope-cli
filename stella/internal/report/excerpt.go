@@ -140,8 +140,8 @@ func Excerpt(text string, quotes []string) (pieces []Piece, missing []string) {
 }
 
 // DocTable 은 원문 표(get_document_table 의 결과)를 공시 표와 같은 모양(cols, rows 의 r·label·values)으로 바꾼다.
-// 첫 행을 머리로, 각 행의 첫 칸을 이름으로 본다. 값은 원문의 글자 그대로 둔다(단위를 바꾸지 않는다).
-// 행 번호 r 은 원문 표 rows 의 순번(0부터, 머리 행 포함)이라 카드에 고른 행 번호와 같다. t 는 첫 행부터 읽은 결과여야 한다.
+// 머리 행(r 0, 없으면 header)을 열 이름으로, 각 행의 첫 칸을 이름으로 본다. 값은 원문의 글자 그대로 둔다(단위를 바꾸지 않는다).
+// 행은 {r, cells} 모양이고 r 은 표 전체에서의 행 번호라 카드에 고른 행 번호와 같다. 예전 모양(칸 목록)이면 순번을 r 로 본다.
 func DocTable(t map[string]any) map[string]any {
 	rows, _ := t["rows"].([]any)
 	out := map[string]any{"doc": true, "tableId": t["tableId"], "unit": t["unit"], "origin": t["origin"]}
@@ -163,18 +163,39 @@ func DocTable(t map[string]any) map[string]any {
 		}
 		return s
 	}
+	type line struct {
+		r  int
+		cs []string
+	}
+	var lines []line
+	for i, x := range rows {
+		if m, ok := x.(map[string]any); ok {
+			r := i
+			if f, ok := m["r"].(float64); ok {
+				r = int(f)
+			} else if n, ok := m["r"].(int); ok {
+				r = n
+			}
+			lines = append(lines, line{r, cells(m["cells"])})
+			continue
+		}
+		lines = append(lines, line{i, cells(x)})
+	}
+	if h, ok := t["header"].([]any); ok && (len(lines) == 0 || lines[0].r != 0) {
+		lines = append([]line{{0, cells(h)}}, lines...)
+	}
 	width := 0
-	for _, x := range rows {
-		width = max(width, len(cells(x)))
+	for _, l := range lines {
+		width = max(width, len(l.cs))
 	}
 	cols := []any{}
 	var list []any
-	for i, x := range rows {
-		cs := cells(x)
+	for _, l := range lines {
+		cs := l.cs
 		for len(cs) < width {
 			cs = append(cs, "")
 		}
-		if i == 0 {
+		if l.r == 0 {
 			if len(cs) > 0 {
 				out["labelHead"] = cs[0]
 			}
@@ -191,7 +212,7 @@ func DocTable(t map[string]any) map[string]any {
 				vals = append(vals, c)
 			}
 		}
-		list = append(list, map[string]any{"r": float64(i), "label": label, "values": vals})
+		list = append(list, map[string]any{"r": float64(l.r), "label": label, "values": vals})
 	}
 	if list == nil {
 		list = []any{}

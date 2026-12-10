@@ -3,6 +3,7 @@ package calc
 import (
 	"errors"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,6 +140,9 @@ func unitOf(u string) unitInfo {
 	return unitInfo{1, 0, "count"}
 }
 
+// plainNumber 는 쉼표를 뺀 숫자 글의 모양이다: 부호, 숫자, 소수점만.
+var plainNumber = regexp.MustCompile(`^[+-]?(\d+(\.\d*)?|\.\d+)$`)
+
 // parseNumber 는 사람이 쓴 숫자 글을 읽는다. 쉼표, 괄호 음수, 앞뒤 공백을 받는다.
 func parseNumber(s string) (float64, error) {
 	t := strings.TrimSpace(s)
@@ -149,6 +153,9 @@ func parseNumber(s string) (float64, error) {
 	t = strings.ReplaceAll(t, ",", "")
 	if t == "" {
 		return 0, errors.New("빈 글")
+	}
+	if !plainNumber.MatchString(t) { // 1e3, 0x1p4, Inf 같은 글은 숫자로 받지 않는다
+		return 0, errors.New("숫자가 아님")
 	}
 	v, err := strconv.ParseFloat(t, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {

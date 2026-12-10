@@ -37,3 +37,13 @@ func TestDocTable(t *testing.T) {
 		t.Fatalf("짧은 행을 채우지 않았습니다: %v", r)
 	}
 }
+
+// get_document_table 의 {r, cells} 모양: 이어 읽은 쪽이면 header 를 머리로 쓰고, 행 번호는 r 을 그대로 쓴다.
+func TestDocTableRowNumbers(t *testing.T) {
+	got := DocTable(map[string]any{"tableId": "x#t1", "title": "[표]", "header": []any{"이름", "값"},
+		"rows": []any{map[string]any{"r": 60.0, "cells": []any{"가", "1,000"}}}})
+	rows := got["rows"].([]any)
+	if got["labelHead"] != "이름" || len(got["cols"].([]any)) != 1 || len(rows) != 1 || rows[0].(map[string]any)["r"] != 60.0 {
+		t.Fatalf("%v", got)
+	}
+}

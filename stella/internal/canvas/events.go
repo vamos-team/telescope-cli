@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"stella/internal/api"
+	"stella/internal/calc"
 	"stella/internal/picked"
 )
 
@@ -315,6 +316,9 @@ func (s *svc) addTable(ctx context.Context, raw json.RawMessage) (any, error) {
 	return s.addCard(ctx, in.posIn, e, extra...)
 }
 
+// DocTableShown 은 화면(브라우저, /view)이 원문 표 카드에서 읽어 보이는 행 수다(get_document_table 의 maxRows 최댓값).
+const DocTableShown = 200
+
 // IsDocTable 은 원문 표(공시 원문·IR 자료 안의 표, get_document_table 로 읽는 표)의 번호인지 본다. 공시 표 번호에는 # 이 없다.
 func IsDocTable(tableID string) bool { return strings.Contains(tableID, "#") }
 
@@ -333,7 +337,7 @@ func (s *svc) docTable(ctx context.Context, id string) (title string, rows [][]s
 	return strings.TrimSpace(t.Title), t.Rows, nil
 }
 
-// addDocTable 은 원문 표를 내 컴퓨터 페이지에 카드로 올린다. rows 는 get_document_table 결과 rows 의 순번이다(0 은 머리 행).
+// addDocTable 은 원문 표를 내 컴퓨터 페이지에 카드로 올린다. rows 는 get_document_table 결과 행의 r 이다(표 전체에서의 행 번호, 0 은 머리 행).
 func (s *svc) addDocTable(ctx context.Context, in posIn, tableID string, rows []int, gaveCols bool) (any, error) {
 	id, err := s.canvasID(in.CanvasID)
 	if err != nil {
@@ -343,7 +347,7 @@ func (s *svc) addDocTable(ctx context.Context, in posIn, tableID string, rows []
 		return nil, errors.New(errDocTableServer)
 	}
 	if len(rows) == 0 {
-		return nil, errors.New("원문 표에서 근거로 보일 행(rows)을 하나 이상 넣어 주세요. get_document_table 결과 rows 의 순번(0 은 머리 행)입니다")
+		return nil, errors.New("원문 표에서 근거로 보일 행(rows)을 하나 이상 넣어 주세요. get_document_table 결과 행의 r(0 은 머리 행)입니다")
 	}
 	title, all, err := s.docTable(ctx, tableID)
 	if err != nil {
@@ -351,10 +355,13 @@ func (s *svc) addDocTable(ctx context.Context, in posIn, tableID string, rows []
 	}
 	for _, r := range rows {
 		if r == 0 {
-			return nil, errors.New("rows 의 0 은 머리 행이라 고를 수 없습니다. 값이 있는 행의 순번(1부터)을 넣어 주세요")
+			return nil, errors.New("rows 의 0 은 머리 행이라 고를 수 없습니다. 값이 있는 행의 r(1부터)을 넣어 주세요")
 		}
 		if r < 0 || r >= len(all) {
-			return nil, fmt.Errorf("원문 표 %s 에는 %d번째 행이 없습니다(행은 0~%d). get_document_table 결과 rows 의 순번을 넣어 주세요", tableID, r, len(all)-1)
+			return nil, fmt.Errorf("원문 표 %s 에는 %d번째 행이 없습니다(행은 0~%d). get_document_table 결과 행의 r 을 넣어 주세요", tableID, r, len(all)-1)
+		}
+		if r >= DocTableShown {
+			return nil, fmt.Errorf("원문 표 카드는 앞의 %d행까지만 보여 %d번째 행을 칠할 수 없습니다. 그 값은 답에 원문 표 이름과 행·열 이름으로 적어 주세요", DocTableShown, r)
 		}
 	}
 	out, err := s.addCard(ctx, in, event{"type": "add_card", "tableId": tableID, "rows": rows, "cols": []int{}})
@@ -364,8 +371,8 @@ func (s *svc) addDocTable(ctx context.Context, in posIn, tableID string, rows []
 	m := out.(map[string]any)
 	var picked []string
 	for _, r := range sortedSet(append([]int{}, rows...)) {
-		if len(all[r]) > 0 {
-			picked = append(picked, cut(strings.TrimSpace(all[r][0]), 40))
+		if l := calc.DocRowLabel(all[0], all[r], 0); l != "" {
+			picked = append(picked, fmt.Sprintf("%d행 %s", r, cut(l, 40)))
 		}
 	}
 	note := "원문 표 카드로 올렸습니다(" + strings.TrimSpace("원문 표 "+title) + "; 고른 행: " + strings.Join(picked, ", ") + "). 표의 모든 열을 원문 글자 그대로 보이고 고른 행을 칠합니다. 값 하나를 짚으려면 mark_card 의 row 와 note 를 씁니다."
@@ -467,7 +474,11 @@ func (s *svc) addFocusedDoc(ctx context.Context, in posIn, docID, unit string, q
 	}
 	m := out.(map[string]any)
 	m["where"] = where
-	m["note"] = fmt.Sprintf("문서 카드에 근거 대목(%s, 구절 %d개)을 담았습니다. 화면은 그 단위의 원문에서 구절 앞뒤를 칠해 보이고, 자동 요약은 그 아래에 따로 둡니다.", where, len(qs))
+	if len(qs) == 0 {
+		m["note"] = fmt.Sprintf("문서 카드에 근거 대목(%s)을 담았습니다. 칠할 구절이 없어 화면은 그 단위의 원문 앞부분을 보이고, 자동 요약은 그 아래에 따로 둡니다.", where)
+	} else {
+		m["note"] = fmt.Sprintf("문서 카드에 근거 대목(%s, 구절 %d개)을 담았습니다. 화면은 그 단위의 원문에서 구절 앞뒤를 칠해 보이고, 자동 요약은 그 아래에 따로 둡니다.", where, len(qs))
+	}
 	return m, nil
 }
 
@@ -805,6 +816,17 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 			// 애널리스트 의견 카드는 서버에서 만든 실행 결과를 가리켜야 하므로 start_analyst_view 로만 올린다.
 			return nil, errors.New("애널리스트 의견 카드는 직접 올리지 않습니다. 사용자가 만들어 달라고 하면 start_analyst_view 로 서버에서 만들어 올려 주세요")
 		}
+		if t == "add_card" && IsDocTable(str(e, "tableId")) {
+			// 원문 표 카드는 행을 확인하는 전용 도구로만 올린다. telescope 페이지에는 올리지 않는다(웹 화면이 그리지 못한다).
+			if !IsLocal(id) {
+				return nil, errors.New(errDocTableServer)
+			}
+			return nil, errors.New("원문 표 카드는 add_table_card 로 올려 주세요(고른 행이 표에 있는지 확인합니다)")
+		}
+		if t == "add_doc" && (e["unit"] != nil || e["quotes"] != nil || e["where"] != nil) {
+			// 근거 대목은 원문에 글자 그대로 있는지 확인하는 전용 도구로만 담는다.
+			return nil, errors.New("근거 대목을 담은 문서 카드는 add_document_card 에 unit 과 quotes 를 넣어 올려 주세요(구절이 원문에 있는지 확인합니다)")
+		}
 		// 만든 사람은 telescope 서버처럼 정해 둔 값만 쓴다(내 컴퓨터 페이지는 질문 메모만 사용자 이름을 적는다)
 		delete(e, "createdBy")
 		field := ""
@@ -839,6 +861,25 @@ func (s *svc) sendRaw(ctx context.Context, raw json.RawMessage) (any, error) {
 			}
 			if err := refuseStamp(d, touched...); err != nil {
 				return nil, err
+			}
+		}
+	} else {
+		// 원문 표 카드의 행은 올릴 때만 확인하므로, 이벤트로 행을 더하거나 기간 열을 정하지 않는다.
+		var rowEdits []string
+		for _, e := range in.Events {
+			if t, _ := e["type"].(string); t == "add_rows" || t == "select_period" {
+				rowEdits = append(rowEdits, str(e, "cardId"))
+			}
+		}
+		if len(rowEdits) > 0 {
+			d, err := s.get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			for _, cid := range rowEdits {
+				if c := findCard(d, cid); c != nil && IsDocTable(str(c, "tableId")) {
+					return nil, errors.New("원문 표 카드의 행은 이벤트로 바꾸지 않습니다. 다른 행을 보이려면 remove_card 로 지우고 add_table_card 로 다시 올리고, 값 하나를 짚으려면 mark_card 를 씁니다")
+				}
 			}
 		}
 	}

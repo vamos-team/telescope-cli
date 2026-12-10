@@ -79,7 +79,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Name: "get_document_table",
 			Description: "공시 원문이나 IR 자료 안에 있는 표 하나를 읽습니다. 숫자를 검산하지 않은 글자 그대로의 표이므로 인용에는 쓸 수 있지만 계산과 비교에는 get_filing_table 의 값을 쓰는 편이 안전합니다. " +
 				"tableId 는 get_document_unit 결과의 tableIds 나 list_filing_tables 결과에서 받은 값 가운데 \"#\"이 들어 있는 번호입니다(예: \"dart:20260101000001#t12\" 모양). " +
-				"결과는 제목, 단위, 읽은 방법(origin: code 는 문서의 표를 그대로 읽은 것, vlm 은 그림을 모델이 읽은 것), 행마다의 칸 글자(rows)입니다. " +
+				"결과는 제목, 단위, 읽은 방법(origin: code 는 문서의 표를 그대로 읽은 것, vlm 은 그림을 모델이 읽은 것), 행마다의 행 번호 r 과 칸 글자 cells(rows)입니다. r 은 표 전체에서의 번호(0 은 머리 행)라 이어 읽어도 바뀌지 않고, 카드와 계산에는 이 r 을 넣습니다. " +
 				"행이 많으면 일부만 돌려주고 truncated 와 nextStartRow 로 알려 줍니다.",
 			Schema: tool.Object(map[string]any{
 				"tableId":  tool.Prop("string", "읽을 원문 표의 번호입니다. \"#\"을 포함한 값을 그대로 넣습니다."),
@@ -650,20 +650,31 @@ func (s *svc) getDocumentTable(ctx context.Context, args json.RawMessage) (any, 
 	}
 	total := len(t.Rows)
 	lo, hi := window(total, in.StartRow.offset(), in.MaxRows.or(defRows, maxRows))
-	rows := t.Rows[lo:hi]
-	for _, r := range rows {
-		for i := range r {
-			r[i] = clip(r[i], maxCellChars)
+	// 행마다 표 전체에서의 행 번호 r 을 붙인다(0 은 머리 행). 카드와 계산의 행 번호는 이 r 이다.
+	// startRow 로 이어 읽어도 번호가 어긋나지 않게 하고, 머리 행이 이 쪽에 없으면 header 로 따로 준다.
+	rows := make([]map[string]any, 0, hi-lo)
+	for i, r := range t.Rows[lo:hi] {
+		cells := make([]string, len(r))
+		for j := range r {
+			cells[j] = clip(r[j], maxCellChars)
 		}
+		rows = append(rows, map[string]any{"r": lo + i, "cells": cells})
 	}
 	out := map[string]any{
 		"tableId": t.TableID, "title": t.Title, "rows": rows,
 		"totalRows": total, "startRow": lo, "truncated": hi < total, "verified": false,
 	}
+	if lo > 0 && total > 0 {
+		head := make([]string, len(t.Rows[0]))
+		for j := range t.Rows[0] {
+			head[j] = clip(t.Rows[0][j], maxCellChars)
+		}
+		out["header"] = head
+	}
 	putStr(out, "unit", t.Unit)
 	putStr(out, "origin", t.Origin)
 	putVersion(out, t.Dataset)
-	note := "원문에서 글자 그대로 읽은 표입니다. 숫자를 검산하지 않았습니다."
+	note := "원문에서 글자 그대로 읽은 표입니다. 숫자를 검산하지 않았습니다. 행의 r 은 표 전체에서의 행 번호이고(0 은 머리 행), 카드(add_table_card 의 rows)와 계산(doc_cell 의 row)에는 이 r 을 넣습니다."
 	if hi < total {
 		out["nextStartRow"] = hi
 		note += fmt.Sprintf(" 전체 %d행 가운데 %d~%d번째 행만 담았습니다. 이어서 읽으려면 startRow 에 %d 을 넣어 다시 불러 주세요.", total, lo+1, hi, hi)

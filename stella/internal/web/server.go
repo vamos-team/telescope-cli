@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -267,7 +268,7 @@ func (s *Server) card(ctx context.Context, cardID, unit string) (map[string]any,
 	switch str("kind") {
 	case "table":
 		if canvas.IsDocTable(str("table_id")) { // 원문 표: 글자 그대로의 표를 공시 표와 같은 모양으로 바꿔 넘긴다
-			t, err := s.tool(ctx, "get_document_table", map[string]any{"tableId": str("table_id"), "maxRows": 200})
+			t, err := s.tool(ctx, "get_document_table", map[string]any{"tableId": str("table_id"), "maxRows": canvas.DocTableShown})
 			if err != nil {
 				return nil, err
 			}
@@ -303,6 +304,9 @@ func (s *Server) card(ctx context.Context, cardID, unit string) (map[string]any,
 const focusPages = 5 // 근거 대목을 찾으려고 읽는 단위 본문의 쪽 수(한 번에 2만 자)
 
 // focus 는 문서 카드에 담긴 근거 대목을 그 단위의 원문에서 칠해 보일 토막으로 만든다. 읽지 못하면 그 까닭을 담는다.
+// tableMarker 는 문서 단위의 글에서 표 자리를 가리키는 표시다. 예: [원문 표 ir:00159023:2021Q2#vp8-4-1]
+var tableMarker = regexp.MustCompile(`\[원문 표 [^\]\s]+\]`)
+
 func (s *Server) focus(ctx context.Context, docID, unit, where string, quotes any) map[string]any {
 	var qs []string
 	switch xs := quotes.(type) { // 페이지를 바로 읽으면 []string, JSON 을 거치면 []any 다
@@ -324,7 +328,9 @@ func (s *Server) focus(ctx context.Context, docID, unit, where string, quotes an
 			out["error"] = s.o.Explain(err)
 			return out
 		}
-		text.WriteString(fmt.Sprint(u["text"]))
+		if t, ok := u["text"].(string); ok {
+			text.WriteString(t)
+		}
 		if i == 0 {
 			if r, ok := u["reading"].(string); ok && r != "" {
 				out["reading"] = "그림을 모델이 읽은 글이라 숫자는 원문과 맞춰 볼 필요가 있습니다."
@@ -337,6 +343,11 @@ func (s *Server) focus(ctx context.Context, docID, unit, where string, quotes an
 		start = int(next)
 	}
 	pieces, missing := report.Excerpt(text.String(), qs)
+	for i := range pieces { // 원문의 표 자리 표시는 번호를 빼고 보인다(칠한 구절은 원문 그대로 둔다)
+		if !pieces[i].Mark {
+			pieces[i].Text = tableMarker.ReplaceAllString(pieces[i].Text, "[원문 표]")
+		}
+	}
 	out["pieces"] = pieces
 	if len(missing) > 0 {
 		out["missing"] = missing

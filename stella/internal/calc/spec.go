@@ -68,8 +68,8 @@ type CellRef struct {
 	Col     int    `json:"col"`
 }
 
-// DocCellRef 는 원문 표(번호에 # 이 든 표) 칸 하나다. Row 는 get_document_table 결과 rows 의 순번(0 은 머리 행),
-// Col 은 그 행의 칸 순번(0부터, 첫 칸은 보통 이름)이다. Text 를 주면 그 칸의 글과 맞는지 확인한다.
+// DocCellRef 는 원문 표(번호에 # 이 든 표) 칸 하나다. Row 는 get_document_table 결과 행의 r(표 전체에서의 행 번호, 0 은 머리 행),
+// Col 은 그 행의 칸 순번(0부터, 첫 칸은 보통 이름)이다. Text 는 그 칸의 글이고, 도구가 다시 읽은 칸과 맞는지 확인한다.
 // table_id 로 와도 받는다(tableId 로 옮겨 둔다).
 type DocCellRef struct {
 	TableID  string `json:"tableId"`
@@ -389,6 +389,10 @@ func (v *VarSpec) normalize(name string) error {
 		}
 		if c.Row < 1 || c.Col < 0 {
 			return fmt.Errorf("값 %s 의 doc_cell.row 는 1 이상(0 은 머리 행), col 은 0 이상이어야 합니다", name)
+		}
+		if c.Text == "" {
+			// 행 번호를 잘못 옮기면 다른 행의 값을 읽으므로, 그 칸의 글을 함께 받아 맞춰 본다.
+			return fmt.Errorf("값 %s 의 doc_cell.text 에 그 칸의 글(get_document_table 에서 읽은 숫자 글 그대로)을 넣어 주세요. 도구가 그 칸을 다시 읽어 맞는지 확인합니다", name)
 		}
 		if len([]rune(c.Text)) > maxText {
 			return fmt.Errorf("값 %s 의 doc_cell.text 는 그 칸의 숫자 글만 넣어 주세요", name)

@@ -958,9 +958,9 @@ func TestDocCell(t *testing.T) {
 	c := f.server(t)
 	res, err := run(t, c, `{"vars":{
 		"a":{"doc_cell":{"tableId":"`+id+`","row":1,"col":3,"text":"115,000"}},
-		"b":{"doc_cell":{"table_id":"`+id+`","row":2,"col":3}},
-		"d":{"doc_cell":{"tableId":"`+id+`","row":3,"col":3}},
-		"r":{"doc_cell":{"tableId":"`+id+`","row":4,"col":3}}},
+		"b":{"doc_cell":{"table_id":"`+id+`","row":2,"col":3,"text":"100,000"}},
+		"d":{"doc_cell":{"tableId":"`+id+`","row":3,"col":3,"text":"△5,000"}},
+		"r":{"doc_cell":{"tableId":"`+id+`","row":4,"col":3,"text":"4.1%"}}},
 		"rows":[{"name":"합","expr":"a + b + d","format":"amount"},{"name":"이자율","expr":"r","format":"percent"}]}`, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -994,9 +994,9 @@ func TestDocCell(t *testing.T) {
 	// text 가 칸과 다르거나, 숫자가 아닌 칸이거나, 없는 칸이면 계산하지 않는다
 	for _, bad := range []string{
 		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":3,"text":"15,000"}}`,
-		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":1}}`,
-		`{"doc_cell":{"tableId":"` + id + `","row":9,"col":3}}`,
-		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":9}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":1,"text":"2023.10.18"}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":9,"col":3,"text":"1"}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":9,"text":"1"}}`,
 	} {
 		if _, err := run(t, c, `{"vars":{"x":`+bad+`},"rows":[{"name":"x","expr":"x"}]}`, Options{}); err == nil {
 			t.Errorf("받았습니다: %s", bad)
@@ -1004,7 +1004,8 @@ func TestDocCell(t *testing.T) {
 	}
 	// 머리 행, # 없는 번호, 단위를 덧붙인 것은 규격에서 막는다
 	for _, bad := range []string{
-		`{"doc_cell":{"tableId":"` + id + `","row":0,"col":3}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":0,"col":3,"text":"발행액"}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":3}}`, // 칸의 글(text)이 없으면 행을 잘못 옮겨도 모른다
 		`{"doc_cell":{"tableId":"20260318000532:D320000","row":1,"col":3}}`,
 		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":3},"unit":"억원"}`,
 		`{"cell":{"tableId":"` + id + `","row":1,"col":3}}`,
@@ -1015,6 +1016,59 @@ func TestDocCell(t *testing.T) {
 	}
 	if d := docNumberOK("(1,234)"); d != -1234 {
 		t.Errorf("괄호 음수 %v", d)
+	}
+	if d := docNumberOK("−1,234"); d != -1234 {
+		t.Errorf("− 음수 %v", d)
+	}
+	for _, bad := range []string{"1e3", "0x1p4", "Inf", "-", "12원"} {
+		if _, _, err := docNumber(bad); err == nil {
+			t.Errorf("숫자로 읽었습니다: %q", bad)
+		}
+	}
+	// 검산하지 않은 값이라는 알림은 늘 붙는다
+	found := false
+	for _, w := range res.Warnings {
+		found = found || strings.Contains(w, "검산하지 않은")
+	}
+	if !found {
+		t.Errorf("검산하지 않은 값이라는 알림이 없습니다: %v", res.Warnings)
+	}
+}
+
+// 첫 칸이 합쳐진 원문 표는 이름 열을 이어 행을 가른다. 단위를 모르면 알린다.
+func TestDocCellMergedLabel(t *testing.T) {
+	const id = "dart:20261116002081#t310"
+	f := &fake{docs: map[string]any{id: map[string]any{
+		"tableId": id, "title": "미상환 잔액", "unit": "", "origin": "code",
+		"rows": [][]string{
+			{"잔여만기", "잔여만기", "1년 이하", "합 계"},
+			{"미상환 잔액", "공모", "1,173,360", "5,153,360"},
+			{"미상환 잔액", "합계", "1,173,360", "5,560,880"},
+		}}}}
+	c := f.server(t)
+	res, err := run(t, c, `{"vars":{
+		"a":{"doc_cell":{"tableId":"`+id+`","row":1,"col":2,"text":"1,173,360"}},
+		"b":{"doc_cell":{"tableId":"`+id+`","row":2,"col":2,"text":"1,173,360"}}},
+		"rows":[{"name":"차","expr":"b - a"}]}`, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := map[string]string{}
+	for _, in := range res.Inputs {
+		src[in.Var] = in.Source
+	}
+	if !strings.Contains(src["a"], "미상환 잔액 · 공모 · 1년 이하") || !strings.Contains(src["b"], "미상환 잔액 · 합계 · 1년 이하") {
+		t.Fatalf("행 이름이 갈리지 않습니다: %v", src)
+	}
+	warned := false
+	for _, w := range res.Warnings {
+		warned = warned || strings.Contains(w, "단위가 적혀 있지 않아")
+	}
+	if !warned {
+		t.Errorf("단위를 모른다는 알림이 없습니다: %v", res.Warnings)
+	}
+	if got := DocRowLabel([]string{"채권명", "발행일"}, []string{"제87-1회", "2023.10.18"}, 0); got != "제87-1회" {
+		t.Errorf("이름 열이 아닌 칸을 이었습니다: %q", got)
 	}
 }
 

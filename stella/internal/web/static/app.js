@@ -384,7 +384,7 @@
   }
   function tableTitle(t) {
     if (!t) return "";
-    if (t.doc) return str(t.title); // 원문 표는 "원문 표 · 표 제목"
+    if (t.doc) return str(t.title).replace(/^원문 표 · /, "") || "원문 표"; // 종류 이름("원문 표")은 옆의 표시가 보이므로 제목만 씁니다
     var s = [t.company, t.title].filter(Boolean).join(" ");
     if (t.basis) s += " (" + t.basis + ")";
     return s;
@@ -2604,7 +2604,9 @@
     body.textContent = "";
     var form = h("div", { class: "bld" });
     body.appendChild(form);
-    form.appendChild(h("p", { class: "hint", text: P.ids.length ? "고른 카드 " + P.ids.length + "장으로 엽니다. 값 칸에 쓸 수 있는 것은 미리 담았습니다." : BLD[P.name].empty }));
+    var docOnly = P.ids.filter(function (id) { return isDocTable(state.byId[id]); }).length;
+    form.appendChild(h("p", { class: "hint", text: (P.ids.length ? "고른 카드 " + P.ids.length + "장으로 엽니다. 값 칸에 쓸 수 있는 것은 미리 담았습니다." : BLD[P.name].empty) +
+      (docOnly ? " 원문 표 카드 " + docOnly + "장은 여기서 값으로 쓸 수 없어 뺐습니다. 원문 표의 값은 대화에서 계산을 부탁해 주세요." : "") }));
     if (P.undo) form.appendChild(h("p", { class: "hint undo" }, "다른 카드를 골라 새로 채웠습니다. ",
       h("button", { type: "button", class: "linkbtn", "data-k": P.name + "Undo", text: "이전 설정으로 되돌리기", onclick: function () { bldRestore(P); } })));
     if (P.name === "cmp") {
@@ -2940,7 +2942,7 @@
         var vals = r.values || [];
         return h("tr", { class: pick[no] && !only ? "pick" : null, "data-r": no }, h("td", { text: str(r.label) }), cols.map(function (ci) { return h("td", { text: sc.fmt(vals[ci], r.label) }); }));
       });
-      wrap.appendChild(h("table", { class: "t" }, h("thead", null, head), h("tbody", null, rows)));
+      wrap.appendChild(h("table", { class: t.doc ? "t doc" : "t" }, h("thead", null, head), h("tbody", null, rows)));
       meta.textContent = t.doc
         ? ["원문 표(검산하지 않은 글자 그대로)", t.unit ? "단위 " + t.unit : "", t.note].filter(Boolean).join(" · ")
         : [t.basis, sc.label ? "단위 " + sc.label : "", sc.changed && sc.rawUsed() ? "주당 금액·주식 수·비율 행은 그대로" : ""].filter(Boolean).join(" · ");
