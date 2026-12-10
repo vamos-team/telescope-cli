@@ -74,10 +74,9 @@ type activity struct {
 }
 
 type svc struct {
-	c          *api.Client
-	local      Local
-	current    func() string
-	setCurrent func(id string) error
+	c     *api.Client
+	local Local
+	pages Pages
 
 	mu   sync.Mutex
 	seen map[string]*snapshot // 마지막으로 읽은 상태(페이지 번호별)
@@ -107,14 +106,14 @@ var (
 	uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
-// canvasID 는 입력의 번호, 없으면 지금 보고 있는 페이지 번호를 돌려준다.
+// canvasID 는 입력의 번호, 없으면 작업 중인 페이지 번호를 돌려준다.
 func (s *svc) canvasID(given flexID) (string, error) {
-	id := string(given)
-	if id == "" && s.current != nil {
-		id = strings.TrimSpace(s.current())
+	id := strings.TrimSpace(string(given))
+	if id == "" {
+		id, _ = s.cur()
 	}
 	if id == "" {
-		return "", errors.New("지금 보고 있는 페이지가 없습니다. list_canvases 로 번호를 찾아 open_canvas 로 먼저 열어 주세요")
+		return "", errors.New(noWorking)
 	}
 	if !digits.MatchString(id) && !IsLocal(id) {
 		return "", fmt.Errorf("페이지 번호는 숫자(telescope 페이지)이거나 L 로 시작하는 번호(내 컴퓨터 페이지)여야 합니다: %q", id)
@@ -356,8 +355,8 @@ func (s *svc) list(ctx context.Context, raw json.RawMessage) (any, error) {
 		views = append(views, summaryView(x))
 	}
 	out["canvases"] = views
-	if s.current != nil {
-		out["current_canvas_id"] = s.current()
+	if id, _ := s.cur(); id != "" {
+		out["current_canvas_id"] = id
 	}
 	return out, nil
 }
@@ -374,6 +373,15 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if err := decode(raw, &in); err != nil {
 		return nil, err
+	}
+	if s.pages.Agent {
+		// 작업 중인 페이지는 사용자만 바꾼다. 에이전트는 페이지가 없을 때만, 어디에 만들지 밝혀서 만든다
+		if cur, name := s.cur(); cur != "" {
+			return nil, fmt.Errorf("작업 중인 페이지 %s가 있어 새 페이지를 만들지 않았습니다. 새 페이지는 사용자가 /new 로 만듭니다. 새 페이지가 필요하면 사용자에게 /new 로 만들어 달라고 알려 주세요", Label(cur, name))
+		}
+		if w := strings.TrimSpace(in.Where); w != "telescope" && w != "local" {
+			return nil, errors.New("where 에 telescope(서버 페이지) 또는 local(내 컴퓨터 페이지)을 넣어 주세요. 어디에 만들지 밝혀야 만듭니다")
+		}
 	}
 	switch strings.TrimSpace(in.Where) {
 	case "local":
@@ -403,10 +411,10 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 	id := string(m.ID)
 	out := summaryView(m)
 	s.remember(&snapshot{CanvasID: id, Name: m.Name, ReadAt: now(), Cards: map[string]snapCard{}, Links: map[string]snapLink{}})
-	if err := s.setCur(id); err != nil {
-		out["note"] = "페이지는 만들었지만 지금 보는 페이지로 저장하지 못했습니다: " + err.Error()
+	if err := s.setCur(id, m.Name); err != nil {
+		out["note"] = "페이지는 만들었지만 작업 중인 페이지로 저장하지 못했습니다: " + err.Error()
 	} else {
-		out["note"] = "새 페이지를 만들고 지금 보는 페이지로 정했습니다."
+		out["note"] = "새 페이지를 만들고 작업 중인 페이지로 정했습니다."
 	}
 	return out, nil
 }
@@ -442,23 +450,16 @@ func (s *svc) createLocal(ctx context.Context, name, quarter, from string) (any,
 	out["card_count"] = len(d.Cards)
 	snap := snapshotOf(id, d)
 	s.remember(snap)
-	notes := []string{"내 컴퓨터 페이지를 만들고 지금 보는 페이지로 정했습니다. 이 페이지는 사용자 컴퓨터에만 저장되고 telescope 서버로 보내지 않습니다."}
+	notes := []string{"내 컴퓨터 페이지를 만들고 작업 중인 페이지로 정했습니다. 이 페이지는 사용자 컴퓨터에만 저장되고 telescope 서버로 보내지 않습니다."}
 	notes = append(notes, d.Warnings...)
 	if src != nil {
 		notes = append(notes, fmt.Sprintf("페이지 %s 에서 카드 %d장과 연결 %d개를 복사해 왔습니다. 원래 페이지는 그대로입니다.", from, len(d.Cards), len(d.Links)))
 	}
-	if err := s.setCur(id); err != nil {
-		notes = append(notes, "지금 보는 페이지로 저장하지 못했습니다: "+err.Error())
+	if err := s.setCur(id, d.Meta.Name); err != nil {
+		notes = append(notes, "작업 중인 페이지로 저장하지 못했습니다: "+err.Error())
 	}
 	out["note"] = strings.Join(notes, " ")
 	return out, nil
-}
-
-func (s *svc) setCur(id string) error {
-	if s.setCurrent == nil {
-		return nil
-	}
-	return s.setCurrent(id)
 }
 
 func (s *svc) open(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -513,8 +514,22 @@ func (s *svc) open(ctx context.Context, raw json.RawMessage) (any, error) {
 	if len(d.Warnings) > 0 {
 		out["warnings"] = d.Warnings
 	}
-	if err := s.setCur(id); err != nil {
-		notes = append(notes, "지금 보는 페이지로 저장하지 못했습니다: "+err.Error())
+	// 작업 중인 페이지는 사용자만 바꾼다. 정해진 페이지가 없을 때만 연 페이지로 정한다
+	switch cur, name := s.cur(); {
+	case cur == id:
+		if _, saved := s.pages.Current(); saved != d.Meta.Name && d.Meta.Name != "" {
+			_ = s.setCur(id, d.Meta.Name) // 이름을 모르거나 바뀌었으면 채운다(질문마다 붙는 알림이 이 이름을 쓴다)
+		}
+	case cur != "":
+		notes = append(notes, fmt.Sprintf("이 페이지는 읽기만 했습니다. 작업 중인 페이지는 그대로 %s이고, 카드와 메모는 그 페이지에만 올립니다. 이 페이지에 올려야 하면 사용자에게 /page 로 작업 중인 페이지를 바꿔 달라고 알려 주세요.", Label(cur, name)))
+		out["working_page"] = Label(cur, name)
+	default:
+		if err := s.setCur(id, d.Meta.Name); err != nil {
+			notes = append(notes, "작업 중인 페이지로 저장하지 못했습니다: "+err.Error())
+		} else {
+			notes = append(notes, "작업 중인 페이지가 없어 이 페이지를 작업 중인 페이지로 정했습니다.")
+			out["working_page"] = Label(id, d.Meta.Name)
+		}
 	}
 	if len(notes) > 0 {
 		out["note"] = strings.Join(notes, " ")
@@ -532,7 +547,7 @@ func decode(raw json.RawMessage, v any) error {
 	return nil
 }
 
-const canvasIDDesc = "페이지 번호입니다. telescope 페이지는 숫자, 내 컴퓨터 페이지는 L 로 시작합니다(예: L7f3a9c12). 비우면 지금 보고 있는 페이지(open_canvas 로 마지막에 연 것)를 씁니다."
+const canvasIDDesc = "페이지 번호입니다. telescope 페이지는 숫자, 내 컴퓨터 페이지는 L 로 시작합니다(예: L7f3a9c12). 비우면 작업 중인 페이지를 씁니다. 카드와 메모를 올리고 고치는 도구는 작업 중인 페이지에만 씁니다."
 
 // 메모 도구의 사내 자료 안내. 페이지가 어디에 있느냐에 따라 다르다.
 const privacyNote = "telescope 페이지(번호가 숫자)의 글은 서버에 저장되고 함께 쓰는 사람 모두에게 보이므로 사내 자료의 내용을 적지 않습니다. " +
@@ -555,11 +570,10 @@ func arrayOf(kind, description string) map[string]any {
 	return p
 }
 
-// Tools 는 페이지 도구 묶음을 돌려준다.
-// current 는 지금 보고 있는 페이지 번호(비어 있을 수 있다), setCurrent 는 바꾼 번호를 저장한다.
-// loc 은 내 컴퓨터 페이지를 둘 곳이다.
-func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id string) error) []tool.Tool {
-	s := &svc{c: c, local: loc, current: current, setCurrent: setCurrent, seen: map[string]*snapshot{}}
+// Tools 는 페이지 도구 묶음을 돌려준다. loc 은 내 컴퓨터 페이지를 둘 곳이고, p 는 작업 중인 페이지를 읽고 정하는 곳이다.
+// p.Agent 가 참이면(에이전트에게 주는 묶음) 쓰는 도구를 작업 중인 페이지에만 쓰게 감싼다.
+func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
+	s := &svc{c: c, local: loc, pages: p, seen: map[string]*snapshot{}}
 	out := []tool.Tool{
 		{
 			Name: "list_canvases",
@@ -574,9 +588,9 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 		{
 			Name: "create_canvas",
-			Description: "새 페이지를 만들고 지금 보는 페이지로 정합니다. 사용자가 새 페이지를 분명히 부탁했을 때만 부릅니다. " +
-				"where 가 telescope(기본값)면 서버에 만들고 만든 사람이 소유자가 됩니다. 이때 이름은 서버에 저장되므로 사내 자료의 내용을 적지 않습니다. " +
-				"where 가 local 이면 사용자 컴퓨터에만 저장되는 내 컴퓨터 페이지를 만듭니다. 사내 자료를 메모와 사내 자료 카드로 정리하고 싶다고 할 때 씁니다. " +
+			Description: "작업 중인 페이지가 없을 때만 새 페이지를 만들고 작업 중인 페이지로 정합니다. 작업 중인 페이지가 있으면 만들지 않습니다(새 페이지는 사용자가 /new 로 만듭니다). " +
+				"where 에 어디에 만들지 꼭 넣습니다. telescope 면 서버에 만들고 만든 사람이 소유자가 됩니다. 이때 이름은 서버에 저장되므로 사내 자료의 내용을 적지 않습니다. " +
+				"local 이면 사용자 컴퓨터에만 저장되는 내 컴퓨터 페이지를 만듭니다. " +
 				"from_canvas_id 를 넣으면 그 페이지의 카드와 연결을 한 번 복사해 와서 시작합니다(원래 페이지는 바뀌지 않고, 이후 서로 맞춰지지 않습니다). " +
 				"돌려주는 canvas_id 로 바로 카드 추가 도구(add_table_card, add_memo 등)를 부를 수 있습니다.",
 			Schema: tool.Object(map[string]any{
@@ -584,14 +598,14 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 				"quarter":    tool.Prop("string", "페이지가 다루는 분기입니다. \"2026년 1분기\" 모양으로 적습니다. telescope 페이지에는 반드시 넣고, 내 컴퓨터 페이지에는 비워도 됩니다."),
 				"editor_ids": arrayOf("integer", "편집 권한으로 바로 초대할 사용자의 숫자 ID 목록입니다(telescope 페이지만). 비우면 나만 씁니다."),
 				"where": map[string]any{"type": "string", "enum": []string{"telescope", "local"},
-					"description": "telescope 는 서버 페이지(기본값), local 은 내 컴퓨터 페이지입니다."},
+					"description": "telescope 는 서버 페이지, local 은 내 컴퓨터 페이지입니다. 꼭 넣습니다."},
 				"from_canvas_id": tool.Prop("string", "내 컴퓨터 페이지를 만들 때 카드와 연결을 복사해 올 페이지 번호입니다. 비우면 빈 페이지로 시작합니다."),
-			}),
+			}, "where"),
 			Run: s.create,
 		},
 		{
 			Name: "open_canvas",
-			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽고 지금 보는 페이지로 정합니다. " +
+			Description: "페이지 하나를 열어 카드, 연결, 메모를 읽습니다. 다른 페이지를 열어도 작업 중인 페이지는 바뀌지 않고(읽기만 합니다), 작업 중인 페이지가 없을 때만 연 페이지가 작업 중인 페이지가 됩니다. " +
 				"카드마다 card_id, 종류(table 공시 표, doc 자료, dash 대시보드, memo 메모, compare 비교, chart 시각화, file 사내 자료, calc 계산(내 컴퓨터 페이지만, title 과 계산 규격 spec), summary 웹 AI 정리, analyst_view 애널리스트 의견(모델 기반 참고 의견), stamp 사용자가 찍은 반응 도장(stamp_name 이 도장 이름)), 좌표, 메모 글을 돌려주고, " +
 				"summary 와 analyst_view 카드는 telescope 웹 화면의 AI 가 만든 카드(AI 정리, 예측 모델의 투자의견)입니다. 이 도구와는 따로 만든 것이라 근거로 인용하지 않고, 필요하면 그 카드가 이어진 근거 카드를 직접 읽어 확인합니다. " +
 				"stamp 카드는 근거가 아니고 잇거나 메모를 달 수 없습니다. \"수정 필요\", \"검토 요청\" 같은 도장은 가까운 카드를 다시 살펴볼 신호로 읽습니다. " +
@@ -820,5 +834,11 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 	}
 	out = append(out, analystTools(s)...)
-	return append(out, shareTools(s)...)
+	out = append(out, shareTools(s)...)
+	if p.Agent {
+		for i := range out {
+			out[i] = s.guard(out[i])
+		}
+	}
+	return out
 }

@@ -72,7 +72,7 @@ func shareEnv(t *testing.T) (*shareServer, *User, func(name, args string) (map[s
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	c := api.New(srv.URL, func() (string, error) { return "test-token", nil })
-	tools := Tools(c, Local{}, func() string { return "9" }, func(string) error { return nil })
+	tools := Tools(c, Local{}, Pages{Current: func() (string, string) { return "9", "" }})
 	call := func(name, args string) (map[string]any, error) {
 		for _, tl := range tools {
 			if tl.Name == name {

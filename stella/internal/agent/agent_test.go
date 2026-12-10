@@ -124,6 +124,11 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if got := flag(t, args, "--append-system-prompt"); !strings.HasPrefix(got, SystemPrompt(dir)) || !strings.Contains(got, "[지금 작업 중인 페이지]") {
 		t.Fatal("시스템 지침이 다르다")
 	}
+	// 질문 하나로 끝내는 실행에도 질문마다 작업 중인 페이지를 알리는 훅을 건다(화면 아래 줄은 없다)
+	hook, status := settingsOf(t, flag(t, args, "--settings"))
+	if hook != "'/opt/stella' hook prompt" || status != "" {
+		t.Fatalf("settings: hook %q, statusLine %q", hook, status)
+	}
 	path := flag(t, args, "--mcp-config")
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -179,6 +184,10 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 	if got := flag(t, args, "--disallowedTools"); got != "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" {
 		t.Fatalf("disallowedTools = %s", got)
 	}
+	hook, status := settingsOf(t, flag(t, args, "--settings"))
+	if hook != "'/opt/stella' hook prompt" || status != "'/opt/stella' statusline" {
+		t.Fatalf("settings: hook %q, statusLine %q", hook, status)
+	}
 	for _, kv := range cmd.Env {
 		if strings.HasPrefix(kv, canvas.QuestionEnv+"=") {
 			t.Fatalf("대화형 실행에 바깥 질문이 남았다: %s", kv)
@@ -231,5 +240,45 @@ func TestCommandBadDirAndDashPrompt(t *testing.T) {
 	}
 	if got := flag(t, cmd.Args, "-p"); strings.HasPrefix(got, "-") || strings.TrimSpace(got) != "--help 가 뭔가요" {
 		t.Fatalf("질문 = %q", got)
+	}
+}
+
+// settingsOf 는 --settings 값에서 질문마다 부르는 훅 명령과 화면 아래 줄 명령을 꺼낸다.
+func settingsOf(t *testing.T, raw string) (hook, status string) {
+	t.Helper()
+	var st struct {
+		Hooks struct {
+			UserPromptSubmit []struct {
+				Hooks []struct {
+					Type    string `json:"type"`
+					Command string `json:"command"`
+				} `json:"hooks"`
+			} `json:"UserPromptSubmit"`
+		} `json:"hooks"`
+		StatusLine *struct {
+			Command string `json:"command"`
+		} `json:"statusLine"`
+	}
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		t.Fatalf("settings 를 읽지 못했다: %v (%s)", err, raw)
+	}
+	if len(st.Hooks.UserPromptSubmit) != 1 || len(st.Hooks.UserPromptSubmit[0].Hooks) != 1 || st.Hooks.UserPromptSubmit[0].Hooks[0].Type != "command" {
+		t.Fatalf("UserPromptSubmit 훅 모양이 다르다: %s", raw)
+	}
+	hook = st.Hooks.UserPromptSubmit[0].Hooks[0].Command
+	if st.StatusLine != nil {
+		status = st.StatusLine.Command
+	}
+	return hook, status
+}
+
+func TestCanvasNoteHasNoPage(t *testing.T) {
+	for _, one := range []bool{true, false} {
+		n := CanvasNote(one)
+		for _, w := range []string{"작업 중인 페이지: …", "/page", "/new", "거절"} {
+			if !strings.Contains(n, w) {
+				t.Fatalf("oneShot=%v: %q 가 없다", one, w)
+			}
+		}
 	}
 }

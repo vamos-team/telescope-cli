@@ -79,7 +79,6 @@ type Options struct {
 	InternalDir string // 사내 자료 폴더. 비면 파일 읽기 도구를 주지 않는다. 있으면 claude 를 이 폴더에서 실행한다
 	Prompt      string // 비면 대화형
 	Model       string
-	Canvas      string // 지금 작업 중인 페이지("177번 「이름」", "내 컴퓨터 페이지 L7f3a9c12 「이름」"). 비면 정해진 페이지가 없다
 	Stream      bool   // 진행 사건을 한 줄씩 JSON 으로 받는다(stella 의 대화 화면이 쓴다). Prompt 가 있어야 한다
 	Resume      string // 이어 갈 대화 번호. 비면 새 대화
 	Dialog      bool   // 대화 화면에서 부르는 것인가(되묻기 지침이 달라진다)
@@ -187,16 +186,11 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 		"--mcp-config", path, "--strict-mcp-config",
 		"--restricted",
 		"--tools", builtin,
-		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(opt.Canvas, strings.TrimSpace(opt.Prompt) != "" && !opt.Dialog),
+		"--append-system-prompt", SystemPrompt(dir)+CanvasNote(strings.TrimSpace(opt.Prompt) != "" && !opt.Dialog),
 		"--allowedTools", "mcp__stella",
 		"--disallowedTools", strings.Join(deny, ","),
 	)
-	if strings.TrimSpace(opt.Prompt) == "" {
-		// 대화 화면 아래에 지금 어느 페이지에서 작업 중인지 늘 보이게 한다. 페이지를 바꾸면 따라 바뀐다
-		st, _ := json.Marshal(map[string]any{"statusLine": map[string]any{
-			"type": "command", "command": shellQuote(opt.Self) + " statusline"}})
-		args = append(args, "--settings", string(st))
-	}
+	args = append(args, "--settings", Settings(opt.Self, strings.TrimSpace(opt.Prompt) == ""))
 	if opt.Stream && strings.TrimSpace(opt.Prompt) != "" {
 		args = append(args, "--output-format", "stream-json", "--verbose")
 	}
@@ -213,6 +207,22 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 	cmd.Env = withQuestion(CleanEnv(os.Environ()), opt.Question)
 	cmd.Dir = dir // 비면 지금 폴더. 그때는 파일 도구가 없다
 	return cmd, cleanup, nil
+}
+
+// Settings 는 claude 에 넘기는 설정이다.
+//
+// 질문마다 작업 중인 페이지를 알리는 훅(stella hook prompt)을 건다. 이어 가는 대화(--resume)는 처음 덧붙인
+// 시스템 지침을 그대로 쓰므로, 사용자가 대화 중에 페이지를 바꾸면 지침의 페이지가 낡는다. 훅의 알림은 차례마다 새로 붙는다.
+// 대화형이면 화면 아래 줄에 작업 중인 페이지를 늘 보이게 한다.
+func Settings(self string, interactive bool) string {
+	m := map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{
+		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": shellQuote(self) + " hook prompt", "timeout": 10}}},
+	}}}
+	if interactive {
+		m["statusLine"] = map[string]any{"type": "command", "command": shellQuote(self) + " statusline"}
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 // withQuestion 은 이번 질문을 도구 서버에 넘긴다(질문 메모가 글자 그대로 적는다).

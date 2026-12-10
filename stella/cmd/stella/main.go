@@ -73,6 +73,8 @@ func main() {
 		err = runModel(args[1:])
 	case "statusline":
 		runStatusline()
+	case "hook": // Claude Code 가 질문마다 부른다(사용 안내에는 보이지 않는다)
+		runHook(args[1:])
 	case "claude":
 		err = runClaude()
 	case "version", "--version", "-v":
@@ -126,29 +128,41 @@ telescope 페이지에 정리합니다.
 `)
 }
 
-// tools 는 에이전트에게 주는 도구 묶음이다.
-func tools(cfg *config.Config) []tool.Tool {
+// tools 는 도구 묶음이다. agent 가 참이면 에이전트에게 주는 묶음이라, 작업 중인 페이지를 사용자만 바꾸게 막는다.
+// 작업 중인 페이지는 부를 때마다 설정 파일에서 새로 읽는다(도구 서버가 떠 있는 동안 사용자가 /page, /new 로 바꿀 수 있다).
+func tools(cfg *config.Config, agent bool) []tool.Tool {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
-	current := func() string { return cfg.CanvasID }
-	setCurrent := func(id string) error {
-		if cfg.CanvasID != id {
-			cfg.CanvasName = "" // 이름은 다음 실행 때 다시 채운다
+	current := func() (string, string) {
+		if f, err := config.Load(); err == nil {
+			return f.CanvasID, f.CanvasName
 		}
-		cfg.CanvasID = id
-		return cfg.Save()
+		return cfg.CanvasID, cfg.CanvasName
+	}
+	set := func(id, name string) error {
+		f, err := config.Load()
+		if err != nil {
+			return err
+		}
+		f.CanvasID, f.CanvasName = id, name
+		if err := f.Save(); err != nil {
+			return err
+		}
+		cfg.CanvasID, cfg.CanvasName = id, name
+		return nil
 	}
 	var out []tool.Tool
 	out = append(out, telescope.Tools(c)...)
-	out = append(out, canvas.Tools(c, localPages(cfg), current, setCurrent)...)
+	out = append(out, canvas.Tools(c, localPages(cfg), canvas.Pages{Current: current, Set: set, Agent: agent})...)
 	out = append(out, analyst.Tools(c)...)
 	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
 	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.InternalDir), Page: func(ctx context.Context) (*report.Page, error) {
-		if cfg.CanvasID == "" {
+		id, _ := current()
+		if id == "" {
 			return nil, nil
 		}
-		return reportPage(ctx, c, localPages(cfg), cfg.CanvasID)
+		return reportPage(ctx, c, localPages(cfg), id)
 	}})...)
 	return out
 }
@@ -437,7 +451,7 @@ func runTools() error {
 	if err != nil {
 		return err
 	}
-	for _, t := range tools(cfg) {
+	for _, t := range tools(cfg, true) {
 		first := strings.SplitN(t.Description, "\n", 2)[0]
 		fmt.Printf("%-24s %s\n", t.Name, first)
 	}
@@ -451,7 +465,7 @@ func runMCP() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return mcp.Serve(ctx, os.Stdin, os.Stdout, "stella", version, tools(cfg))
+	return mcp.Serve(ctx, os.Stdin, os.Stdout, "stella", version, tools(cfg, true))
 }
 
 // modelName 은 입력한 모델 이름을 다듬는다. default 와 빈 글은 Claude Code 기본값이다.
@@ -525,9 +539,9 @@ func chatArgs(args []string) chatOpts {
 	return o
 }
 
-// callTool 은 도구 하나를 이름으로 불러 결과를 map 으로 받는다.
+// callTool 은 도구 하나를 이름으로 불러 결과를 map 으로 받는다. 사용자가 한 일(/new, 페이지 목록)에 쓴다.
 func callTool(cfg *config.Config, name string, args map[string]any) (map[string]any, error) {
-	for _, t := range tools(cfg) {
+	for _, t := range tools(cfg, false) {
 		if t.Name != name {
 			continue
 		}
@@ -622,6 +636,39 @@ func runStatusline() {
 		}
 	}
 	fmt.Println(line)
+}
+
+// runHook 은 Claude Code 의 훅으로 불린다. "prompt"(질문을 보낼 때)면 작업 중인 페이지를 알리는 글을 낸다.
+// 서버를 부르지 않고 설정에 저장한 값만 쓴다. 무엇이 잘못돼도 질문을 막지 않게 늘 올바른 JSON 을 내고 0 으로 끝낸다.
+func runHook(args []string) {
+	defer func() {
+		if recover() != nil {
+			fmt.Println("{}")
+		}
+	}()
+	if len(args) == 0 || args[0] != "prompt" {
+		fmt.Println("{}")
+		return
+	}
+	cfg, err := config.Load()
+	fmt.Println(string(promptHook(cfg, err)))
+}
+
+// promptHook 은 질문마다 붙는 알림(UserPromptSubmit 의 additionalContext)이다. 설정을 읽지 못했으면 알림 없이 낸다.
+func promptHook(cfg *config.Config, err error) []byte {
+	if err != nil || cfg == nil {
+		return []byte("{}")
+	}
+	fact := "작업 중인 페이지가 없습니다"
+	if cfg.CanvasID != "" {
+		fact = "작업 중인 페이지: " + canvas.Label(cfg.CanvasID, cfg.CanvasName)
+	}
+	b, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName": "UserPromptSubmit", "additionalContext": fact}})
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
 }
 
 func canvasName(list []map[string]any, id string) string {
@@ -778,27 +825,35 @@ func runChat(o chatOpts) error {
 			return err
 		}
 	}
-	// current 는 설정을 다시 읽어 지금 페이지를 돌려준다(에이전트가 대화 중에 바꿀 수 있다). 이름이 비면 한 번 채운다
+	// current 는 설정을 다시 읽어 작업 중인 페이지를 돌려준다(대화 중에 /page, /new 로 바꿀 수 있다). 화면을 그릴 때마다 부르므로 서버를 부르지 않는다
 	current := func() (string, string) {
 		c, err := config.Load()
 		if err != nil || c.CanvasID == "" || c.Server == "" {
 			return "", ""
 		}
-		if c.CanvasName == "" {
-			if list, err := canvasList(c); err == nil {
-				if name := canvasName(list, c.CanvasID); name != "" {
-					c.CanvasName = name
-					_ = c.Save()
-				} else {
-					c.CanvasID = ""
-					_ = c.Save()
-					return "", ""
-				}
-			}
-		}
 		return c.CanvasID, c.CanvasName
 	}
-	current()
+	// verify 는 작업 중인 페이지가 아직 있는지 목록으로 확인하고 이름을 채운다. 켤 때와 질문마다 한 번 부른다.
+	// 목록을 받았는데 없으면(지워졌거나 볼 수 없게 됨) 비우고, 목록을 받지 못했으면 그대로 둔다
+	verify := func() {
+		c, err := config.Load()
+		if err != nil || c.CanvasID == "" || c.Server == "" {
+			return
+		}
+		list, err := canvasList(c)
+		if err != nil {
+			return
+		}
+		id, name := c.CanvasID, canvasName(list, c.CanvasID)
+		if canvasLabel(list, c.CanvasID) == "" {
+			id, name = "", ""
+		}
+		if c.CanvasID != id || c.CanvasName != name {
+			c.CanvasID, c.CanvasName = id, name
+			_ = c.Save()
+		}
+	}
+	verify()
 	once, err := modelName(o.model)
 	if err != nil {
 		return err
@@ -825,16 +880,14 @@ func runChat(o chatOpts) error {
 		Canvas: current,
 		Model:  model,
 		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
-			label := ""
-			if id, nm := current(); id != "" {
-				label = pageTag(id, nm)
-			}
+			// 작업 중인 페이지가 지워졌으면 이번 질문의 알림(stella hook prompt)이 "없습니다"가 되게 먼저 비운다
+			verify()
 			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
 			if c, err := config.Load(); err == nil {
 				dir = c.InternalDir
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
-				Canvas: label, Resume: resume, Dialog: dialog, Model: model(), Question: agent.QuestionOf(ctx)}, on)
+				Resume: resume, Dialog: dialog, Model: model(), Question: agent.QuestionOf(ctx)}, on)
 		},
 		Account: func() chat.Account {
 			c, err := config.Load()
@@ -1396,11 +1449,7 @@ func runClaude() error {
 	if err != nil {
 		return err
 	}
-	label := ""
-	if cfg.CanvasID != "" {
-		label = pageTag(cfg.CanvasID, cfg.CanvasName)
-	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir, Canvas: label})
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir})
 	if err != nil {
 		return err
 	}

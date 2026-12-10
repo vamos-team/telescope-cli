@@ -172,6 +172,8 @@ type env struct {
 	f       *fake
 	tools   map[string]tool.Tool
 	current string
+	name    string // 작업 중인 페이지의 이름
+	agent   bool   // 에이전트에게 주는 묶음으로 만든다
 	url     string
 }
 
@@ -195,7 +197,9 @@ func setup(t *testing.T) *env {
 func (e *env) reload() {
 	c := api.New(e.url, func() (string, error) { return "tok", nil })
 	e.tools = map[string]tool.Tool{}
-	for _, x := range Tools(c, e.local, func() string { return e.current }, func(id string) error { e.current = id; return nil }) {
+	pages := Pages{Current: func() (string, string) { return e.current, e.name },
+		Set: func(id, name string) error { e.current, e.name = id, name; return nil }, Agent: e.agent}
+	for _, x := range Tools(c, e.local, pages) {
 		e.tools[x.Name] = x
 	}
 }

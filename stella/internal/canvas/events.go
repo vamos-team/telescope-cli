@@ -740,7 +740,7 @@ func (s *svc) addFile(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if !IsLocal(id) {
-		return nil, errors.New("사내 자료 카드는 내 컴퓨터 페이지에만 올릴 수 있습니다. create_canvas 에 where 를 local 로 넣어 내 컴퓨터 페이지를 먼저 만들거나 열어 주세요")
+		return nil, errors.New("사내 자료 카드는 내 컴퓨터 페이지에만 올릴 수 있습니다. 사용자에게 /new 로 내 컴퓨터 페이지를 만들거나 /page 로 내 컴퓨터 페이지를 골라 달라고 알려 주세요")
 	}
 	if in.From < 0 || in.To < 0 || (in.To > 0 && in.From > in.To) {
 		return nil, errors.New("from 과 to 는 1부터 세는 줄 번호이고, from 이 to 보다 클 수 없습니다")
