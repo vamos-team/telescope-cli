@@ -20,6 +20,7 @@ import (
 
 	"stella/internal/analyst"
 	"stella/internal/api"
+	"stella/internal/prose"
 	"stella/internal/tool"
 )
 
@@ -97,7 +98,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 			"sections": map[string]any{
 				"type": "array", "description": "본문의 장입니다. 차례대로 번호가 붙습니다.",
 				"items": map[string]any{"type": "object", "required": []string{"title", "blocks"}, "properties": map[string]any{
-					"title": tool.Prop("string", "장 제목입니다."),
+					"title": tool.Prop("string", "장 제목입니다. 번호는 자동으로 붙으니 \"1.\", \"Ⅱ.\" 같은 번호를 넣지 않습니다."),
 					"blocks": map[string]any{"type": "array", "description": "장의 본문입니다. 글, 그림, 표, 인용을 차례로 넣습니다.",
 						"items": map[string]any{"type": "object", "required": []string{"type"}, "properties": map[string]any{
 							"type":    map[string]any{"type": "string", "enum": []string{"text", "note", "chart", "table", "quote", "analyst", "calc"}, "description": "블록의 종류입니다."},
@@ -182,7 +183,8 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, errors.New("입력을 읽지 못했습니다. title 과 sections 를 정해진 모양으로 넣어 주세요")
 	}
-	in.Title = strings.TrimSpace(in.Title)
+	in.Title = prose.Tidy(strings.TrimSpace(in.Title))
+	in.Lead = prose.Tidy(in.Lead)
 	if in.Title == "" {
 		return nil, errors.New("title 을 넣어 주세요")
 	}
@@ -242,7 +244,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 		}
 	}
 	for si, s := range in.Sections {
-		sec := Section{Title: strings.TrimSpace(s.Title)}
+		sec := Section{Title: prose.Tidy(sectionTitle(s.Title))}
 		for bi, b := range s.Blocks {
 			if total++; total > maxBlocks {
 				return nil, fmt.Errorf("블록은 모두 %d개까지 넣을 수 있습니다", maxBlocks)
@@ -251,7 +253,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 			switch b.Type {
 			case "text", "note":
 				if strings.TrimSpace(b.Text) != "" {
-					texts = append(texts, pending{si, len(sec.Blocks), at, b.Text, b.Type == "note"})
+					texts = append(texts, pending{si, len(sec.Blocks), at, prose.Tidy(b.Text), b.Type == "note"})
 					sec.Blocks = append(sec.Blocks, Block{Note: b.Type == "note"})
 				}
 			case "chart":
@@ -405,6 +407,15 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("보고서를 저장하지 못했습니다(%s)", w.o.Dir)
 	}
 	out := map[string]any{"path": path, "charts": charts, "tables": tables, "quotes": quotes, "calcs": calcs}
+	// 다듬으면 좋을 문장. 보고서는 이미 저장했으니 사용자에게 알릴 필요는 없고, 이어지는 답과 다음 보고서에서 고쳐 쓴다
+	all := []string{in.Lead}
+	for _, t := range texts {
+		all = append(all, t.text)
+	}
+	if issues := prose.Lint(strings.Join(all, "\n"), 8); len(issues) > 0 {
+		out["polish"] = issues
+		out["polishNote"] = "너무 길거나 영어가 섞인 문장입니다. 보고서는 저장됐으니 사용자에게 따로 알리지 않아도 되고, 이어지는 답과 다음 보고서에서 이 버릇을 고쳐 씁니다."
+	}
 	if len(calcWarnings) > 0 {
 		out["calcWarnings"] = calcWarnings // 보고서에도 적혔다. 사용자에게 알릴 만한 것이 있으면 함께 알린다
 	}
@@ -1040,4 +1051,17 @@ func (w *writer) analyst(ctx context.Context, b blockIn) (*Analyst, error) {
 		a.Types = append(a.Types, t.Name)
 	}
 	return a, nil
+}
+
+// 장 제목 앞에 에이전트가 붙인 번호. 장 번호는 화면이 따로 붙이므로 겹치지 않게 지운다.
+// "2025년 손익", "3.5% 성장"처럼 숫자로 시작하는 제목은 건드리지 않도록 번호 뒤에 빈칸이 있어야 지운다.
+var sectionNo = regexp.MustCompile(`^(?:\(?\d{1,2}[.)．]|\d{1,2}\s*[-–—:]|제\s*\d{1,2}\s*장[.:]?|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+[.)]?|(?:XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)[.)])\s+`)
+
+// sectionTitle 은 장 제목을 다듬는다. 번호를 지워 빈 글이 되면 원래 제목을 그대로 쓴다.
+func sectionTitle(t string) string {
+	t = strings.TrimSpace(t)
+	if s := strings.TrimSpace(sectionNo.ReplaceAllString(t, "")); s != "" {
+		return s
+	}
+	return t
 }

@@ -17,6 +17,8 @@ import (
 	"stella/internal/api"
 	"stella/internal/calc"
 	"stella/internal/picked"
+
+	"stella/internal/prose"
 )
 
 // newUUID 는 UUID v4 를 만든다.
@@ -514,6 +516,7 @@ func (s *svc) addMemo(ctx context.Context, raw json.RawMessage) (any, error) {
 	if strings.TrimSpace(in.Text) == "" {
 		return nil, errors.New("메모에 적을 글(text)을 넣어 주세요")
 	}
+	in.Text = prose.Tidy(in.Text) // 뜻을 바꾸지 않는 범위에서 띄어쓰기와 번역투를 다듬는다
 	if err := checkMemo(in.Text); err != nil {
 		return nil, err
 	}
@@ -741,6 +744,7 @@ func (s *svc) updateMemo(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, err
 	}
+	in.Text = prose.Tidy(in.Text)
 	if err := errors.Join(needUUID("target_id", in.TargetID), checkMemo(in.Text)); err != nil {
 		return nil, err
 	}

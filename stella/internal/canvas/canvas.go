@@ -670,7 +670,7 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 		},
 		{
 			Name: "add_memo",
-			Description: "페이지에 메모 카드를 새로 만듭니다. 분석을 올릴 때 결론 메모는 하나만, 3~5줄로 근거 카드에도 보이는 숫자와 사실만 적고 그 근거 카드와 잇습니다. 대화의 답을 그대로 옮겨 붙이지 않고, 긴 메모는 사용자가 부탁할 때만 씁니다. " + privacyNote + " " +
+			Description: "페이지에 메모 카드를 새로 만듭니다. 분석을 올릴 때 결론 메모는 하나만, 3~5줄로 근거 카드에도 보이는 숫자와 사실만 적고 그 근거 카드와 잇습니다. 대화의 답을 그대로 옮겨 붙이지 않고, 긴 메모는 사용자가 부탁할 때만 씁니다. 메모는 적은 글자 그대로 보이니 표, #, ** 같은 기호 없이 짧은 줄과 \"- \"로 씁니다. " + privacyNote + " " +
 				"새 메모의 card_id 와 놓인 좌표를 돌려줍니다. 메모를 근거 카드와 이으려면 이어서 link_cards 를 부릅니다.",
 			Schema: tool.Object(withPos(map[string]any{
 				"text": tool.Prop("string", "메모에 적을 글입니다(4000자까지). telescope 페이지면 사내 자료의 내용은 적지 않습니다."),

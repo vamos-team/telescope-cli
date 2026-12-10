@@ -10,6 +10,8 @@ import (
 	"html/template"
 	"regexp"
 	"strings"
+
+	"stella/internal/prose"
 )
 
 // Doc 는 보고서 한 편이다.
@@ -132,7 +134,7 @@ var (
 // inline 은 글 한 줄을 안전한 HTML 로 바꾼다. ==구절== 은 칠하고, **낱말** 은 굵게 하고, [[이름]] 은 그 이름의 근거로 가는 고리가 된다.
 // refs 에 없는 이름은 missing 에 적는다.
 func inline(text string, refs map[string]int, missing *[]string) template.HTML {
-	out := html.EscapeString(text)
+	out := html.EscapeString(prose.Bind(text)) // "1조 732억원" 같은 묶음은 줄이 바뀌어도 떨어지지 않게 한다
 	out = reMark.ReplaceAllString(out, `<mark>$1</mark>`)
 	out = reBold.ReplaceAllString(out, `<strong>$1</strong>`)
 	out = strings.ReplaceAll(out, "**", "") // 짝이 맞지 않는 기호는 걷어 낸다
@@ -156,9 +158,17 @@ func paras(text string, refs map[string]int, missing *[]string) []Para {
 	var out []Para
 	var cur []string
 	var items []template.HTML
+	// split 은 이어진 줄을 한 문단으로 모은 뒤, 길면 문장 경계에서 길이가 고르게 나눈다(글자는 그대로)
+	split := func(lines []string) []Para {
+		var ps []Para
+		for _, p := range prose.SplitPara(strings.Join(lines, " ")) {
+			ps = append(ps, Para{Text: inline(p, refs, missing)})
+		}
+		return ps
+	}
 	flush := func() {
 		if len(cur) > 0 {
-			out = append(out, Para{Text: inline(strings.Join(cur, " "), refs, missing)})
+			out = append(out, split(cur)...)
 			cur = nil
 		}
 		if len(items) > 0 {
@@ -174,7 +184,7 @@ func paras(text string, refs map[string]int, missing *[]string) []Para {
 			flush()
 		case strings.HasPrefix(line, "- "), strings.HasPrefix(line, "• "), strings.HasPrefix(line, "* "):
 			if len(cur) > 0 {
-				out = append(out, Para{Text: inline(strings.Join(cur, " "), refs, missing)})
+				out = append(out, split(cur)...)
 				cur = nil
 			}
 			items = append(items, inline(strings.TrimSpace(line[strings.Index(line, " "):]), refs, missing))
@@ -200,8 +210,16 @@ func HTML(d *Doc) ([]byte, error) {
 }
 
 var page = template.Must(template.New("report").Funcs(template.FuncMap{
-	"indent": func(n int) int { return 14 + n*14 },
-	"num":    func(i int) int { return i + 1 },
+	"indent":    func(n int) int { return 14 + n*14 },
+	"splitPara": prose.SplitPara, // 서버가 준 긴 글은 문장 경계에서 문단만 나눈다(글자는 그대로)
+	"clauses": func(t string) template.HTML { // 제목은 마디 사이에서 먼저 줄을 바꾼다
+		var parts []string
+		for _, c := range prose.Clauses(t) {
+			parts = append(parts, `<span class="cl">`+html.EscapeString(c)+`</span>`)
+		}
+		return template.HTML(strings.Join(parts, " "))
+	},
+	"num": func(i int) int { return i + 1 },
 }).Parse(`<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -211,16 +229,18 @@ var page = template.Must(template.New("report").Funcs(template.FuncMap{
 <style>
 :root { --ink:#1f2933; --sub:#5f6b7a; --line:#e3e7ec; --soft:#f5f7f9; --accent:#4f7cac; }
 * { box-sizing: border-box; }
-body { margin:0; background:#eef1f4; color:var(--ink); font:16px/1.75 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break:keep-all; }
+body { margin:0; background:#eef1f4; color:var(--ink); font:16px/1.75 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break:keep-all; overflow-wrap:break-word; }
 main { max-width:860px; margin:32px auto; background:#fff; padding:56px 64px 48px; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
 header { border-bottom:2px solid var(--ink); padding-bottom:20px; margin-bottom:28px; }
-h1 { font-size:28px; line-height:1.35; margin:0 0 10px; letter-spacing:-.3px; }
+h1 { font-size:28px; line-height:1.35; margin:0 0 10px; letter-spacing:-.3px; text-wrap:balance; }
 .meta { color:var(--sub); font-size:13px; }
 .flag { display:inline-block; margin-top:10px; padding:2px 10px; border:1px solid #c9a15a; color:#8a6418; background:#fdf6e7; border-radius:3px; font-size:12.5px; }
 .lead { margin:0 0 32px; padding:16px 20px; background:var(--soft); border-left:4px solid var(--accent); font-size:17px; }
 .lead p { margin:0 0 6px; } .lead p:last-child { margin:0; }
 h2 { font-size:20px; margin:40px 0 12px; padding-bottom:6px; border-bottom:1px solid var(--line); }
 h2 .no { color:var(--accent); margin-right:8px; }
+.cl { display:inline-block; } /* 제목의 마디는 통째로 다음 줄로 넘긴다. 한 줄보다 긴 마디만 안에서 줄을 바꾼다 */
+p, li, .lead { text-wrap:pretty; } h2, h3 { text-wrap:balance; }
 p { margin:0 0 12px; }
 strong { font-weight:700; color:#16202b; }
 ul { margin:0 0 14px; padding-left:22px; } li { margin:2px 0; }
@@ -302,18 +322,18 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 <body>
 <main>
 <header>
-<h1>{{.Title}}</h1>
+<h1>{{clauses .Title}}</h1>
 <div class="meta">{{.Made}} 작성{{if .Page}} · {{.PageWhere}} 「{{.Page}}」 기준{{end}} · stella</div>
 {{if .Internal}}<div class="flag">사내 자료 포함 · 밖으로 보내기 전에 확인이 필요합니다</div>{{end}}
 </header>
 {{if .Lead}}<section class="lead">{{template "paras" .Lead}}</section>{{end}}
 {{range $i, $s := .Sections}}
 <section>
-{{if $s.Title}}<h2><span class="no">{{num $i}}</span>{{$s.Title}}</h2>{{end}}
+{{if $s.Title}}<h2><span class="no">{{num $i}}</span>{{clauses $s.Title}}</h2>{{end}}
 {{range $s.Blocks}}
 {{if .Figure}}{{with .Figure}}
 <figure id="ev-{{.No}}">
-<h3><span class="ev">근거 {{.No}}</span>{{.Title}}</h3>
+<h3><span class="ev">근거 {{.No}}</span>{{clauses .Title}}</h3>
 {{if .Subtitle}}<div class="sub">{{.Subtitle}}</div>{{end}}
 {{if .Legend}}<div class="legend">{{range .Legend}}<span><i style="background:{{.Color}}"></i>{{.Name}}</span>{{end}}</div>{{end}}
 {{if .Cards}}<div class="cards">{{range .Cards}}<div class="card"><div class="k">{{.Name}}{{if .Period}} · {{.Period}}{{end}}</div><div class="v">{{.Value}}{{if .Unit}}<small>{{.Unit}}</small>{{end}}</div>{{if .Change}}<div class="c {{if .Up}}up{{else}}down{{end}}">{{.Change}}</div>{{end}}</div>{{end}}</div>{{end}}
@@ -324,7 +344,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 </figure>
 {{end}}{{else if .Table}}{{with .Table}}
 <figure id="ev-{{.No}}">
-<h3><span class="ev">근거 {{.No}}</span>{{.Title}}{{if .OnPage}}<span class="onpage">페이지 카드</span>{{end}}</h3>
+<h3><span class="ev">근거 {{.No}}</span>{{clauses .Title}}{{if .OnPage}}<span class="onpage">페이지 카드</span>{{end}}</h3>
 <div class="scroll"><table><thead><tr>{{range .Head}}<th{{if .Num}} class="n"{{end}}>{{.Text}}</th>{{end}}</tr></thead><tbody>
 {{range .Rows}}<tr{{if .Mark}} class="hl"{{end}}><td class="lab" style="padding-left:{{indent .Depth}}px">{{.Label}}</td>{{range .Cells}}<td class="{{if .Num}}n{{else}}t{{end}}{{if .Mark}} hlc{{end}}">{{.Text}}</td>{{end}}</tr>
 {{end}}</tbody></table></div>
@@ -334,7 +354,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 </figure>
 {{end}}{{else if .Quote}}{{with .Quote}}
 <figure id="ev-{{.No}}" class="quote">
-<h3><span class="ev">근거 {{.No}}</span>{{.Title}}{{if .OnPage}}<span class="onpage">페이지 카드</span>{{end}}</h3>
+<h3><span class="ev">근거 {{.No}}</span>{{clauses .Title}}{{if .OnPage}}<span class="onpage">페이지 카드</span>{{end}}</h3>
 <div class="sub">{{.Where}}</div>
 <blockquote>{{.Body}}</blockquote>
 {{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
@@ -342,7 +362,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 </figure>
 {{end}}{{else if .Calc}}{{with .Calc}}
 <figure id="ev-{{.No}}" class="calc">
-<h3><span class="ev">근거 {{.No}}</span>{{.Title}}</h3>
+<h3><span class="ev">근거 {{.No}}</span>{{clauses .Title}}</h3>
 <div class="sub">{{.Subtitle}}</div>
 {{if .Legend}}<div class="legend">{{range .Legend}}<span><i style="background:{{.Color}}"></i>{{.Name}}</span>{{end}}</div>{{end}}
 {{.SVG}}
@@ -361,7 +381,7 @@ footer { margin-top:44px; padding-top:14px; border-top:1px solid var(--line); fo
 {{if .Price}}<div class="kv">현재 주가 {{.Price}}</div>{{end}}
 {{if .Agenda}}<div class="kv">쟁점 {{range $i, $a := .Agenda}}{{if $i}} · {{end}}{{$a}}{{end}}</div>{{end}}
 {{if .Types}}<div class="kv">주로 본 근거 {{range $i, $a := .Types}}{{if $i}} · {{end}}{{$a}}{{end}}</div>{{end}}
-{{if or .AITitle .AIBody}}<details><summary>웹 AI가 풀어 쓴 글 (근거로 쓰지 않습니다)</summary>{{if .AITitle}}<p><b>{{.AITitle}}</b></p>{{end}}{{if .AIBody}}<p>{{.AIBody}}</p>{{end}}</details>{{end}}
+{{if or .AITitle .AIBody}}<details><summary>웹 AI가 풀어 쓴 글 (근거로 쓰지 않습니다)</summary>{{if .AITitle}}<p><b>{{.AITitle}}</b></p>{{end}}{{range splitPara .AIBody}}<p>{{.}}</p>{{end}}</details>{{end}}
 {{if .Caption}}<figcaption>{{.Caption}}</figcaption>{{end}}
 <div class="src">{{.Note}}{{if .Missing}} 입력에 없던 것: {{.Missing}}.{{end}}</div>
 </aside>

@@ -187,7 +187,7 @@ func TestWriteReport(t *testing.T) {
 		"<p>첫 문단입니다. 이어지는 줄입니다.</p>",
 		"가나통신 매출·영업이익 &lt;추이&gt;", `<svg class="chart"`, "매출(억원)", "영업이익률(%)", "170,992", "6.3%",
 		"전년 대비 -4.7%", "전년 대비 -3.9%p", "값이 없는 칸 1개", "근거 공시 표 1개", "가장 늦은 공시 접수일 2026-03-10",
-		"1  다라통신", "17,099,200.50", "(879)", "그림을 모델이 읽은 표", "분기별 가입자</h3>", "가나통신 연결 손익계산서<span",
+		"1  다라통신", "17,099,200.50", "(879)", "그림을 모델이 읽은 표", "분기별 가입자</span></h3>", "가나통신 연결 손익계산서<span",
 		`<div class="note">`,
 	} {
 		if !strings.Contains(h, want) {
@@ -333,6 +333,29 @@ func TestReportAnalystBox(t *testing.T) {
 		_, err := run(t, o, c, map[string]any{"title": "x", "sections": []map[string]any{{"title": "x", "blocks": []map[string]any{tc.block}}}})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: %v", tc.block, err)
+		}
+	}
+}
+
+func TestSectionTitleDropsNumber(t *testing.T) {
+	cases := map[string]string{
+		"3. 4분기를 움직일 AIDC 요인": "4분기를 움직일 AIDC 요인",
+		"1) 결론":               "결론",
+		"(2) 비용":              "비용",
+		"Ⅲ. 전망":               "전망",
+		"II. 위험":              "위험",
+		"제2장 손익":              "손익",
+		"4 - 남은 과제":           "남은 과제",
+		"2025년 손익":            "2025년 손익",
+		"3.5% 성장의 뜻":          "3.5% 성장의 뜻",
+		"5G 가입자":              "5G 가입자",
+		"Q3 실적":               "Q3 실적",
+		"I.":                  "I.",
+		"  매출  ":              "매출",
+	}
+	for in, want := range cases {
+		if got := sectionTitle(in); got != want {
+			t.Errorf("sectionTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

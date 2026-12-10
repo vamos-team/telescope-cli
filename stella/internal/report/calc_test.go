@@ -191,7 +191,7 @@ func TestWriteReportCalc(t *testing.T) {
 		"<td class=\"lab\">KT 영업이익률</td><td class=\"n\">3.1%</td><td class=\"n\">7.5%</td>",
 		"<code>영업이익률 = op / rev * 100</code>", "계산에 쓴 값 8개", "telescope 주요 지표 op", "표 tbl-SKT2025",
 		// 값 하나짜리 계산: 표 칸, 직접 넣은 값, 사내 자료
-		`<figure id="ev-2" class="calc">`, "목표와 계획</h3>", `<th class="n">값</th>`, "53.7%", "1,234억원",
+		`<figure id="ev-2" class="calc">`, "목표와 계획</span></h3>", `<th class="n">값</th>`, "53.7%", "1,234억원",
 		"[tbl-9#r3c0]", "직접 넣은 값 · 사용자가 말한 내년 목표", `<span class="badge">직접 넣은 값</span>`,
 		"사내 자료 · 사업계획.csv 3번째 줄", `<span class="badge">사내 자료</span>`,
 		"이 보고서에 싣지 않은 카드: 계산 1장",

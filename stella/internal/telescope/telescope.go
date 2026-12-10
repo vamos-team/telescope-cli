@@ -54,7 +54,8 @@ func Tools(c *api.Client) []tool.Tool {
 				"tableId 는 search_filing_tables, list_filing_tables, get_dashboard, get_document_unit 의 결과에서 받은 값을 그대로 넣습니다(예: \"20260101000001:D000001\" 모양). " +
 				"결과는 회사, 제목, 접수번호(rceptNo), 접수일, 기간, 단위, 열 이름(cols)과 열마다의 기간(colPeriods), 행(행 번호 r, 계정 이름 label, 들여쓰기 depth, 열 순서대로의 값 values)입니다. " +
 				"행이 많으면 일부만 돌려주고 truncated 와 nextStartRow 로 알려 주므로, 이어서 읽으려면 startRow 에 nextStartRow 를 넣어 다시 부릅니다. " +
-				"표 번호가 \"#\"을 포함하면 원문 표이므로 get_document_table 을 씁니다.",
+				"표 번호가 \"#\"을 포함하면 원문 표이므로 get_document_table 을 씁니다." +
+				"답에서 이 표의 칸을 근거로 붙일 때는 문장 끝에 [표번호#r행c열] 로 적습니다. 행은 rows 의 r, 열은 cols 의 순서 번호(0부터)입니다(예: [20260318000532:D320000#r12c0]). 도구로 읽은 칸에만 붙입니다.",
 			Schema: tool.Object(map[string]any{
 				"tableId":  tool.Prop("string", "읽을 표의 번호입니다."),
 				"startRow": tool.Prop("integer", "몇 번째 행부터 돌려받을지입니다(0부터). 기본 0입니다."),
@@ -93,6 +94,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적, 뉴스)의 목록을 보거나 제목과 회사로 찾습니다. 본문 내용으로는 찾지 않습니다. " +
 				"kind 로 종류를, company 로 회사를, q 로 제목의 낱말을 좁힙니다. 공시 원문, IR 자료, 잠정실적이 먼저 나오고 뉴스는 그 뒤에 붙으므로, 뉴스를 보려면 kind 에 news 를 넣습니다. " +
 				"결과는 문서마다 문서 번호(documentId), 종류, 회사, 제목, 발행일, 원문 주소(url), 검색어에 맞은 이유(why)이고, 공시 원문은 자동 요약의 첫 문장(summaryPreview)이 붙을 수 있습니다. 자동 요약은 문서를 고르는 데만 씁니다. " +
+				"뉴스 기사를 근거로 붙일 때는 [news:기사번호](documentId 그대로)로 적습니다. 뉴스는 흐름을 말할 때만 근거로 쓰고, 숫자의 근거는 공시 표와 문서로 붙입니다. " +
 				"문서의 본문은 documentId 로 list_document_units 를 불러 목차를 본 뒤 get_document_unit 으로 읽습니다. 페이지에 문서 카드를 올릴 때도 이 documentId 를 씁니다. " +
 				"뉴스(kind news)는 documentId 가 news: 로 시작하고, 요약과 원문 주소만 있어 본문을 읽지 못합니다. 뉴스는 검색어 낱말이 제목, 요약, 본문 가운데 어디엔가 모두 들어간 기사 가운데 최신 50건까지 나오고(어디서 맞았는지는 why), company 는 SKT, SKB, KT, LGU+ 표기만 맞습니다. 뉴스 검색어는 10낱말, 200자까지입니다. 뉴스는 흐름을 보는 데만 쓰고 숫자는 공시와 IR 자료로 확인합니다.",
 			Schema: tool.Object(map[string]any{
@@ -133,6 +135,7 @@ func Tools(c *api.Client) []tool.Tool {
 		{
 			Name: "get_document_unit",
 			Description: "문서의 본문 단위 하나(공시의 절 하나, IR 자료의 쪽 하나)를 읽습니다. " +
+				"답에서 이 대목을 근거로 붙일 때는 문장 끝에 [doc:문서번호#단위번호] 로 적습니다(예: [doc:20#p11]). " +
 				"documentId 와 unitId 는 list_document_units 결과에서 받은 값을 넣습니다. " +
 				"결과는 제목, 쪽 번호, 본문(text), 본문에 나오는 표 번호(tableIds)입니다. 본문의 표 자리에는 표 번호와 제목만 있으므로, 표의 내용은 tableIds 의 번호 가운데 \"#\"이 있는 것은 get_document_table 로, 없는 것은 get_filing_table 로 읽습니다. " +
 				"본문이 길면 일부만 돌려주고 truncated 와 nextStartChar 로 알려 주므로, 이어서 읽으려면 startChar 에 nextStartChar 를 넣어 다시 부릅니다.",
@@ -149,6 +152,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Description: "telescope에 적재된 문서(공시 원문, IR 자료, 잠정실적)에서 질문과 뜻이 가까운 대목을 찾습니다. 뉴스는 여기서 찾지 않으니 list_documents 에 kind news 와 낱말을 넣어 제목으로 찾습니다. 낱말이 달라도 뜻이 가까우면 찾으므로, 어떤 내용이 어느 문서 어디에 있는지 모를 때 가장 먼저 씁니다. " +
 				"q 에는 찾는 내용을 평소 말이나 핵심 낱말로 넣습니다. company 로 한 회사의 문서만 볼 수 있습니다. " +
 				"결과는 대목마다 문서 번호(documentId), 회사, 문서 종류, 분기(period), 단위 번호(unitId), 쪽이나 절, 그 대목의 글(text), 딸린 표 번호(tableIds)입니다. " +
+				"답에서 이 대목을 근거로 붙일 때는 문장 끝에 [doc:문서번호#단위번호] 로 적습니다(예: [doc:20#p11]). " +
 				"이어서 할 일: 대목의 앞뒤를 읽으려면 documentId 와 unitId 로 get_document_unit 을 부릅니다. tableIds 의 번호 가운데 \"#\"이 있는 것은 get_document_table 로, 없는 것은 get_filing_table 로 표를 읽습니다. " +
 				"같은 회사, 같은 분기의 숫자는 search_filing_tables 나 get_dashboard 로 확인하고, 계산과 비교에는 그쪽 숫자를 씁니다. " +
 				"주의: 결과는 가장 가까운 대목일 뿐이어서 관련이 없는 대목이 섞일 수 있고, 점수(score)만으로는 맞는지 가릴 수 없습니다. 글을 읽고 판단합니다. 질문에 적은 연도나 분기로 걸러 주지 않으므로 period 를 확인합니다. " +
@@ -165,6 +169,7 @@ func Tools(c *api.Client) []tool.Tool {
 			Description: "문서 하나의 본문 전체에서 낱말이 그대로 나오는 곳을 빠짐없이 찾습니다. 어느 문서인지 이미 알 때, 그리고 search_documents 로 찾지 못한 내용이 그 문서에 정말 없는지 확인할 때 씁니다. " +
 				"IR 자료는 목차가 \"1쪽, 2쪽\"뿐이라 어느 쪽에 무엇이 있는지 알 수 없으므로, 읽을 쪽을 고르기 전에 이 도구로 찾습니다. 뜻이 비슷한 말은 찾지 못하므로 같은 뜻의 낱말을 여러 개 넣습니다(예: \"해킹, 침해, 유심, 보상, 과징금\"). " +
 				"documentId 는 list_documents 결과의 documentId 입니다. 여러 문서를 한 번에 찾지는 못하므로 문서마다 부릅니다. " +
+				"답에서 이 대목을 근거로 붙일 때는 문장 끝에 [doc:문서번호#단위번호] 로 적습니다(예: [doc:20#p11]). " +
 				"결과는 낱말이 나온 단위마다 번호(unitId), 쪽 번호나 절 제목, 맞은 줄(lines), 그 단위의 표 번호(tableIds, 표가 많으면 수만 tableCount 로)입니다. 맞은 줄은 일부이므로 내용은 get_document_unit 으로 그 단위를 읽어 확인합니다.",
 			Schema: tool.Object(map[string]any{
 				"documentId": tool.Prop("string", docIDHelp),
@@ -186,7 +191,8 @@ func Tools(c *api.Client) []tool.Tool {
 				"metrics 에는 지표 이름을 넣습니다. 자주 쓰는 것은 rev(매출), op(영업이익), ni(당기순이익), A(자산총계), L(부채총계), E(자본총계), cfo(영업활동 현금흐름), capex(유형자산 취득)이고, 전체 목록과 분기 값이 있는지는 list_metric_keys 로 확인합니다. " +
 				"companies 를 비우면 SKT, KT, LGU+ 세 회사만 돌려줍니다(SK브로드밴드는 이름을 넣어야 나옵니다). 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
 				"결과는 값 목록(지표 metric, 회사, 연결·별도 구분 basis(consolidated 는 연결, separate 는 별도), 기간, 값, 단위, tableId)과 값이 없는 칸의 사유(missing)입니다. " +
-				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다. 계산으로 낸 값(예: 4분기 = 연간 - 3분기 누적)은 tableId 가 없고 derived.inputs 에 계산에 쓴 값과 그 근거 표 번호가 있습니다.",
+				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다. 계산으로 낸 값(예: 4분기 = 연간 - 3분기 누적)은 tableId 가 없고 derived.inputs 에 계산에 쓴 값과 그 근거 표 번호가 있습니다. " +
+				"답에서 이 값에는 근거 표시를 붙이지 않고 \"telescope 지표, ○○ 표\"처럼 말로 출처를 적습니다. tableId 만 대괄호로 적으면 근거로 풀리지 않습니다. 칸을 근거로 붙이려면 get_filing_table 로 그 행을 읽고 [표번호#r행c열] 로 붙입니다.",
 			Schema: tool.Object(map[string]any{
 				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 SKT, KT, LGU+ 입니다."),
 				"metrics":   tool.Prop("string", "지표 이름 목록입니다. 쉼표로 구분합니다(예: \"rev,op\"). 비우면 전체입니다."),

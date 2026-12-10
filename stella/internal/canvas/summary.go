@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"stella/internal/view"
+
+	"stella/internal/prose"
 )
 
 // 요약 메모: 사용자가 고른 카드를 "정리해 줘", "요약해 줘"라고 하면 에이전트가 직접 쓴 요약을 메모 카드로 붙인다.
@@ -41,7 +43,7 @@ func cleanLine(s string) string {
 	for _, p := range []string{"- ", "• ", "· ", "* "} {
 		s = strings.TrimPrefix(s, p)
 	}
-	return strings.TrimSpace(s)
+	return prose.Tidy(strings.TrimSpace(s))
 }
 
 type summaryPoint struct {

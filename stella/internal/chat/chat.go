@@ -14,6 +14,8 @@ import (
 
 	"stella/internal/agent"
 	"stella/internal/view"
+
+	"stella/internal/prose"
 )
 
 // Session 은 대화 화면이 바깥에서 받아 쓰는 것들이다.
@@ -423,7 +425,15 @@ func (s *Session) turn(ctx context.Context, st style, text, resume string, live 
 		default:
 			s.note(st, noteErr, "시간 안에 근거를 다 확인하지 못했습니다. 확인하지 못한 근거는 번호로만 보입니다.")
 		}
-		fmt.Fprintln(s.Out, strings.Join(evidenceLines(st, cites, found), "\n"))
+		ev := evidenceLines(st, cites, found)
+		if limit > 0 { // 긴 근거는 번호 뒤에 맞춰 낱말 단위로 줄을 바꾼다
+			var wrapped []string
+			for _, l := range ev {
+				wrapped = append(wrapped, prose.Wrap(l, limit+2, "        ")...)
+			}
+			ev = wrapped
+		}
+		fmt.Fprintln(s.Out, strings.Join(ev, "\n"))
 	}
 	if res.Model != "" && res.Model != s.shown {
 		s.shown = res.Model
