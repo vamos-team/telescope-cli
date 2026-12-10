@@ -15,7 +15,7 @@ type Config struct {
 	ReportDir   string `json:"report_dir"`   // 보고서를 저장하는 폴더. 비면 문서 폴더 아래 stella
 	ExpiresAt   int64  `json:"expires_at"`   // 토큰 만료 시각(유닉스 초). 지나면 로그인 유지 토큰으로 새로 받는다
 	KeepUntil   int64  `json:"keep_until"`   // 비밀번호 없이 로그인이 유지되는 기한(유닉스 초)
-	CanvasID    string `json:"canvas_id"`    // 지금 보고 있는 페이지
+	CanvasID    string `json:"canvas_id"`    // 작업 중인 페이지(사용자가 /page, /new 로 정함)
 	CanvasName  string `json:"canvas_name"`  // 그 페이지의 이름(화면 표시용)
 	Model       string `json:"model"`        // 에이전트 모델(예: opus, sonnet, haiku). 비면 Claude Code 의 기본값
 }

@@ -24,7 +24,8 @@ type Pages struct {
 	Agent bool
 }
 
-const noWorking = "작업 중인 페이지가 없습니다. list_canvases 로 페이지를 찾아 open_canvas 로 열면 그 페이지가 작업 중인 페이지가 됩니다"
+const noWorking = "작업 중인 페이지가 없습니다. 대화 중이면 어느 페이지에 올릴지 사용자에게 먼저 물어봅니다(list_canvases 로 후보를 보여 줄 수 있습니다). " +
+	"정해진 페이지를 open_canvas 로 열면 그 페이지가 작업 중인 페이지가 되고, 사용자가 /page 나 /new 로 정해도 됩니다"
 
 // readOnly 는 다른 페이지를 읽어도 되는 도구다. 나머지 페이지 도구는 작업 중인 페이지에만 쓴다.
 // create_canvas 는 따로 막는다(작업 중인 페이지가 있으면 만들지 않는다).

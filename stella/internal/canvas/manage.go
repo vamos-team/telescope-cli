@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -60,6 +61,37 @@ func (u *User) Info(ctx context.Context, id string) (*PageInfo, error) {
 	return p, nil
 }
 
+// Check 는 페이지가 아직 있는지 보고 이름을 돌려준다. 지워졌거나 더는 볼 수 없으면 gone 이 참이다.
+// 목록(최근 200개까지만 받음)이 아니라 페이지 하나를 직접 읽어 판단한다. 내 컴퓨터 페이지는 파일이 있는지로 본다.
+// 서버에 닿지 않는 것처럼 알 수 없을 때는 err 를 돌려주고 gone 은 거짓이다.
+func (u *User) Check(ctx context.Context, id string) (name string, gone bool, err error) {
+	if IsLocal(id) {
+		if u.s.local.Dir == "" {
+			return "", false, errors.New(errNoLocal)
+		}
+		if _, e := os.Stat(u.s.local.path(id)); os.IsNotExist(e) {
+			return "", true, nil
+		}
+		d, e := u.s.local.load(id)
+		if e != nil {
+			return "", false, e
+		}
+		return d.Meta.Name, false, nil
+	}
+	if !digits.MatchString(id) {
+		return "", true, nil
+	}
+	var d detail
+	e := u.s.c.Do(ctx, http.MethodGet, base+"/"+id, nil, nil, &d)
+	if api.IsCode(e, "C002") || api.IsCode(e, "K001") {
+		return "", true, nil
+	}
+	if e != nil {
+		return "", false, explain(e)
+	}
+	return d.Meta.Name, false, nil
+}
+
 // cleanName 은 새 이름을 다듬고 확인한다.
 func cleanName(name string) (string, error) {
 	name = strings.Join(strings.Fields(name), " ")
@@ -72,13 +104,13 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
-// CleanQuarter 는 "2026년 3분기" 모양으로 다듬고 확인한다. "2026 3", "2026년 3분기" 모두 받는다.
+// looseQuarter 는 사용자가 치는 분기 모양이다: "2026 3", "2026년 3분기", "2026년3분기", "2026 3분기".
+var looseQuarter = regexp.MustCompile(`^(\d{4})\s*년?\s*([1-4])\s*(분기)?$`)
+
+// CleanQuarter 는 "2026년 3분기" 모양으로 다듬고 확인한다. "2026 3", "2026년3분기" 같은 모양도 받는다.
 func CleanQuarter(q string) (string, error) {
-	f := strings.Fields(q)
-	if len(f) == 2 {
-		y := strings.TrimSuffix(f[0], "년")
-		n := strings.TrimSuffix(f[1], "분기")
-		q = y + "년 " + n + "분기"
+	if m := looseQuarter.FindStringSubmatch(strings.TrimSpace(q)); m != nil {
+		q = m[1] + "년 " + m[2] + "분기"
 	}
 	if !quarterRe.MatchString(q) {
 		return "", errors.New("분기는 \"2026년 3분기\"처럼 넣어 주세요")
@@ -99,7 +131,7 @@ func (u *User) Rename(ctx context.Context, id, name string, p Pages) (string, er
 		var out summary
 		err = u.s.c.Do(ctx, http.MethodPatch, base+"/"+id, nil, map[string]any{"name": name}, &out)
 		if api.IsCode(err, "K002") {
-			return "", errors.New("이 페이지는 보기 권한만 있어 이름을 바꿀 수 없습니다 (K002)")
+			return "", errors.New("이 페이지는 보기 권한만 있어 이름을 바꿀 수 없습니다")
 		}
 		if err != nil {
 			return "", explain(err)
@@ -131,7 +163,7 @@ func (u *User) SetQuarter(ctx context.Context, id, quarter string) (string, erro
 	var out summary
 	err = u.s.c.Do(ctx, http.MethodPut, base+"/"+id+"/quarter", nil, map[string]any{"quarter": quarter}, &out)
 	if api.IsCode(err, "K002") {
-		return "", errors.New("분기는 이 페이지를 만든 사람만 바꿀 수 있습니다 (K002)")
+		return "", errors.New("분기는 이 페이지를 만든 사람만 바꿀 수 있습니다")
 	}
 	if err != nil {
 		return "", explain(err)
@@ -156,7 +188,7 @@ func (u *User) Delete(ctx context.Context, id string, p Pages) (trash string, er
 		}
 		err = u.s.c.Do(ctx, http.MethodDelete, base+"/"+id, nil, nil, nil)
 		if api.IsCode(err, "K002") {
-			return "", errors.New("페이지는 만든 사람만 지울 수 있습니다 (K002)")
+			return "", errors.New("페이지는 만든 사람만 지울 수 있습니다")
 		}
 		if err != nil {
 			return "", explain(err)

@@ -630,7 +630,7 @@ func (s *Session) Run(live bool) error {
 				continue
 			}
 			if len(pages) == 0 {
-				s.note(st, noteInfo, "아직 페이지가 없습니다. \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
+				s.note(st, noteInfo, "아직 페이지가 없습니다. /new 로 만들 수 있습니다.")
 				fmt.Fprintln(s.Out)
 				continue
 			}
@@ -742,12 +742,16 @@ func (s *Session) Run(live bool) error {
 		if resume == "" {
 			asked = nil // 새 대화는 앞의 질문을 모른다
 		}
+		before := asked
 		asked = pushQuestion(asked, question)
 		id, err := s.turn(agent.WithQuestions(ctx, asked), st, line, resume, live)
 		close(stopped)
 		cancel()
 		if id != "" {
 			resume = id
+		} else if err != nil {
+			// 대화 번호를 받기 전에 실패했으면 에이전트가 이 메시지를 기록하지 못했으니, 차례 목록에서도 뺀다(question_turn 이 밀리지 않게)
+			asked = before
 		}
 		if err != nil {
 			if ctx.Err() != nil {

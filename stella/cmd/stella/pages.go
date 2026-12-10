@@ -197,7 +197,11 @@ func (pc *pageCmd) quarter(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(pc.out, "✓ 「%s」 페이지의 기준 분기를 바꿨습니다: %s → %s\n", p.Name, p.Quarter, q)
+	if p.Quarter == "" {
+		fmt.Fprintf(pc.out, "✓ 「%s」 페이지의 기준 분기를 %s(으)로 정했습니다.\n", p.Name, q)
+	} else {
+		fmt.Fprintf(pc.out, "✓ 「%s」 페이지의 기준 분기를 바꿨습니다: %s → %s\n", p.Name, p.Quarter, q)
+	}
 	return nil
 }
 
@@ -251,6 +255,15 @@ func (pc *pageCmd) remove(args []string) error {
 	}
 	fmt.Fprintln(pc.out, deleteDone(p, trash, working))
 	return nil
+}
+
+// isManage 는 stella page 뒤의 낱말이 페이지 관리(이름, 분기, 지우기) 명령인지 본다.
+func isManage(word string) bool {
+	switch strings.ToLower(word) {
+	case "rename", "quarter", "delete", "rm", "이름", "지우기":
+		return true
+	}
+	return false
 }
 
 // managePage 는 stella page rename/quarter/delete 를 실행한다. 맞는 하위 명령이 아니면 handled 가 false 다.

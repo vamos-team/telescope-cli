@@ -296,3 +296,51 @@ func TestAgentHasNoPageManageTools(t *testing.T) {
 		}
 	}
 }
+
+// Check 는 목록 대신 페이지를 직접 읽어 있는지 본다. 없거나 볼 수 없을 때만 gone 이고, 서버에 닿지 않으면 알 수 없다고 돌려준다.
+func TestCheckPage(t *testing.T) {
+	u, ps, loc, _ := manageEnv(t, "owner")
+	name, gone, err := u.Check(t.Context(), "9")
+	if err != nil || gone || name != "검토 판" {
+		t.Fatalf("있는 페이지: %q %v %v", name, gone, err)
+	}
+	if _, gone, err := u.Check(t.Context(), "12"); err != nil || !gone {
+		t.Fatalf("없는 페이지: %v %v", gone, err)
+	}
+	ps.gone = true
+	if _, gone, _ := u.Check(t.Context(), "9"); !gone {
+		t.Fatal("지운 페이지를 있다고 봤습니다")
+	}
+	d, err := loc.create("내 판", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := string(d.Meta.ID)
+	if name, gone, err := u.Check(t.Context(), id); err != nil || gone || name != "내 판" {
+		t.Fatalf("내 컴퓨터 페이지: %q %v %v", name, gone, err)
+	}
+	if _, err := u.Delete(t.Context(), id, Pages{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, gone, err := u.Check(t.Context(), id); err != nil || !gone {
+		t.Fatalf("휴지통으로 옮긴 페이지: %v %v", gone, err)
+	}
+	// 서버에 닿지 않으면 지웠다고 보지 않는다
+	off := ForUser(api.New("http://127.0.0.1:1", func() (string, error) { return "tok", nil }), loc)
+	if _, gone, err := off.Check(t.Context(), "9"); err == nil || gone {
+		t.Fatalf("닿지 않는 서버: %v %v", gone, err)
+	}
+}
+
+func TestCleanQuarterLoose(t *testing.T) {
+	for in, want := range map[string]string{"2026년3분기": "2026년 3분기", "2026 3": "2026년 3분기", "2026년 3분기": "2026년 3분기", " 2026 3분기 ": "2026년 3분기"} {
+		if got, err := CleanQuarter(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"2026년 5분기", "3분기", "26 3"} {
+		if _, err := CleanQuarter(bad); err == nil {
+			t.Errorf("받았습니다: %q", bad)
+		}
+	}
+}

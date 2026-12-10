@@ -567,6 +567,22 @@ func callTool(cfg *config.Config, name string, args map[string]any) (map[string]
 	return nil, errors.New("도구를 찾지 못했습니다: " + name)
 }
 
+// localList 는 내 컴퓨터 페이지만 담은 목록이다(서버 목록을 받지 못했을 때 내 컴퓨터 페이지를 고르는 데 쓴다).
+func localList(cfg *config.Config) ([]map[string]any, error) {
+	out, err := callTool(cfg, "list_canvases", map[string]any{"filter": "mine"})
+	if err != nil {
+		return nil, err
+	}
+	var list []map[string]any
+	arr, _ := out["canvases"].([]any)
+	for _, x := range arr {
+		if m, ok := x.(map[string]any); ok && canvas.IsLocal(fmt.Sprint(m["canvas_id"])) {
+			list = append(list, m)
+		}
+	}
+	return list, nil
+}
+
 func canvasList(cfg *config.Config) ([]map[string]any, error) {
 	out, err := callTool(cfg, "list_canvases", map[string]any{})
 	if err != nil {
@@ -745,14 +761,20 @@ func runPage(args []string) error {
 	}
 	list, err := canvasList(cfg)
 	if err != nil {
-		return err
+		// 서버에 닿지 않아도 내 컴퓨터 페이지는 이름을 바꾸거나 지울 수 있다
+		if len(args) < 2 || !isManage(args[0]) || !canvas.IsLocal(args[1]) {
+			return err
+		}
+		if list, err = localList(cfg); err != nil {
+			return err
+		}
 	}
 	if ok, err := managePage(cfg, list, args); ok {
 		return err
 	}
 	if len(args) == 0 {
 		if len(list) == 0 {
-			fmt.Println("아직 페이지가 없습니다. stella 에서 \"새 페이지를 만들어 줘\"라고 하면 만들어 줍니다.")
+			fmt.Println("아직 페이지가 없습니다. stella 대화 화면에서 /new 로 만들 수 있습니다.")
 			return nil
 		}
 		for _, m := range list {
@@ -843,19 +865,21 @@ func runChat(o chatOpts) error {
 		}
 		return c.CanvasID, c.CanvasName
 	}
-	// verify 는 작업 중인 페이지가 아직 있는지 목록으로 확인하고 이름을 채운다. 켤 때와 질문마다 한 번 부른다.
-	// 목록을 받았는데 없으면(지워졌거나 볼 수 없게 됨) 비우고, 목록을 받지 못했으면 그대로 둔다
+	// verify 는 작업 중인 페이지가 아직 있는지 그 페이지를 직접 읽어 확인하고 이름을 채운다. 켤 때와 질문마다 한 번 부른다.
+	// 목록은 최근 200개까지만 오므로 쓰지 않는다. 지워졌거나 더는 볼 수 없으면 비우고, 확인하지 못했으면 그대로 둔다
 	verify := func() {
 		c, err := config.Load()
 		if err != nil || c.CanvasID == "" || c.Server == "" {
 			return
 		}
-		list, err := canvasList(c)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		name, gone, err := pageUser(c).Check(ctx, c.CanvasID)
 		if err != nil {
 			return
 		}
-		id, name := c.CanvasID, canvasName(list, c.CanvasID)
-		if canvasLabel(list, c.CanvasID) == "" {
+		id := c.CanvasID
+		if gone {
 			id, name = "", ""
 		}
 		if c.CanvasID != id || c.CanvasName != name {
@@ -990,6 +1014,10 @@ func runChat(o chatOpts) error {
 		Command: func(cmd string, args []string) (string, bool) {
 			switch cmd {
 			case "open", "열기":
+				if len(args) > 0 && isManage(args[0]) {
+					// /open 은 페이지를 고르고 열기만 한다. 이름 바꾸기와 지우기는 확인을 받는 /page 로만 한다
+					return "/open 으로는 페이지를 고치거나 지우지 않습니다. 이름 바꾸기와 지우기는 /page rename, /page delete 로, 분기 바꾸기는 /page quarter 로 해 주세요.", true
+				}
 				if len(args) > 0 { // "/open 통신": 그 페이지로 바꾼 뒤 연다
 					text := chatWords(capture(func() error { return runPage(args) }))
 					if !strings.HasPrefix(text, "✓ ") {
@@ -1001,6 +1029,10 @@ func runChat(o chatOpts) error {
 			case "page", "canvas":
 				if len(args) == 1 && args[0] == "open" { // 대화 화면이 켜져 있는 동안 브라우저 화면도 떠 있게 기다리지 않는다
 					return chatWords(capture(func() error { return pageOpen(false) })), true
+				}
+				if len(args) > 0 && (args[0] == "delete" || args[0] == "rm") {
+					// 대화 화면의 지우기는 이름을 입력받는 /page delete 로만 한다(여기로 오면 --yes 로 확인 없이 지울 수 있다)
+					return "여기서는 페이지를 지울 수 없습니다. 대화 밖에서 stella page delete <번호> 를 실행해 주세요.", true
 				}
 				return chatWords(capture(func() error { return runPage(args) })), true
 			case "status":
