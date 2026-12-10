@@ -159,6 +159,7 @@ func TestRouteLinkManyCards(t *testing.T) {
 	}
 	runJS(t, []string{"linkPorts", "routeLink", "cardRect", "linkGeom"}, `(function () {
 		var CARD_W = 260, rects = {}, cards = [];
+		function cardW() { return CARD_W; }
 		var seed = 7; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
 		for (var i = 0; i < 200; i++) {
 			var c = {card_id: "c" + i, x: (i % 20) * 340 + Math.round(rnd() * 40), y: Math.floor(i / 20) * 160 + Math.round(rnd() * 30)};

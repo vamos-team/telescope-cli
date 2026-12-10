@@ -40,6 +40,7 @@
       <li>Shift를 누른 채 누르거나 끌면 여러 장을 고릅니다. ⌘/Ctrl 을 누른 채 눌러도 됩니다.</li>
       <li>카드 오른쪽의 점을 끌어 다른 카드에 놓으면 잇습니다.</li>
       <li>빈 곳을 끌면 판이 움직이고, ⌘/Ctrl 을 누른 채 휠을 돌리면 크기가 바뀝니다.</li>
+      <li>작게 볼 때와 정리한 뒤에는 카드가 제목과 핵심 몇 줄만 있는 요약 모양으로 보입니다. 오른쪽 아래 "카드"에서 늘 자세히나 늘 요약으로 바꿉니다.</li>
       <li>고친 것은 바로 저장되고, 대화 화면에서 다음에 물으면 stella 가 바뀐 내용을 읽고 답합니다.</li>
     </ul>
     <b>단축키</b>
@@ -99,6 +100,13 @@
       <option value="억원">억원</option>
       <option value="조원">조원</option>
     </select>
+    <span class="vsep" aria-hidden="true"></span>
+    <span id="lvSeg" class="seg lvseg" role="group" aria-label="카드 모양" title="카드 모양: 자동이면 작게 볼 때(80% 아래)는 요약 카드로, 크게 볼 때(85% 이상)는 자세한 카드로 보입니다. 정리하면 요약 카드로 놓습니다. 이 브라우저에만 기억하고 페이지에는 저장하지 않습니다.">
+      <span class="lvlab" aria-hidden="true">카드</span>
+      <button id="lvAuto" type="button" data-lv="auto" aria-pressed="true" title="배율에 맞춰 요약과 자세히를 오갑니다. 정리하면 요약으로 보입니다">자동</button>
+      <button id="lvFull" type="button" data-lv="full" aria-pressed="false" title="늘 내용 맛보기까지 있는 자세한 카드로 보입니다">자세히</button>
+      <button id="lvSum" type="button" data-lv="sum" aria-pressed="false" title="늘 제목과 핵심 몇 줄만 있는 요약 카드로 보입니다">요약</button>
+    </span>
     <span class="vsep" aria-hidden="true"></span>
     <button id="btnOut" type="button" title="작게 봅니다 (−)" aria-label="작게 보기">－</button>
     <button id="btnZoom" type="button" class="zoom" title="누르면 100% 로 돌아갑니다" aria-label="지금 배율, 누르면 100% 로 돌아갑니다">100%</button>

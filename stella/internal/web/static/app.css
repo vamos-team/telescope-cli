@@ -133,7 +133,7 @@ main { grid-column: 2; grid-row: 2; display: flex; min-height: 0; min-width: 0; 
 #board { position: relative; overflow: hidden; cursor: grab; outline: none;
   background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 22px 22px; }
 #board.panning { cursor: grabbing; }
-#world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#world { position: absolute; left: 0; top: 0; transform-origin: 0 0; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 #links { position: absolute; left: 0; top: 0; overflow: visible; width: 1px; height: 1px; }
 #links path.hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
 #links path.vis { fill: none; stroke-linecap: round; stroke: var(--line-strong); stroke-width: 1.4; pointer-events: none; }
@@ -190,7 +190,7 @@ body.sliding .card { transition: left var(--dur-slow) var(--ease), top var(--dur
 .ohead .ot .k { margin: 0 4px 2px 0; }
 .ohead .ot b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; font-weight: 600; word-break: break-word; }
 .ohead .tools2 { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-items: center; position: relative; max-width: 62%; }
-.ohead .tools2 button { padding: 2px 8px; font-size: 12.5px; }
+.ohead .tools2 button { padding: 2px 8px; font-size: 13px; }
 .ohead .pen.mark[aria-pressed="true"] { background: var(--mark); color: var(--text); border-color: var(--line-strong); }
 .ohead .pen.bold { font-weight: 700; }
 .ohead .x { float: none; }
@@ -208,7 +208,7 @@ body.sliding .card { transition: left var(--dur-slow) var(--ease), top var(--dur
 .k.doc { background: var(--doc); color: var(--doc-t); } .k.file { background: var(--file); color: var(--file-t); }
 .k.summary { background: var(--summary); color: var(--summary-t); } .k.other { background: var(--other); color: var(--other-t); }
 .k.ai { background: var(--ai); color: var(--ai-t); }
-.aib { display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 5px; margin: 0 0 4px 4px; border: 1px solid var(--ai-t); color: var(--ai-t); vertical-align: 1px; }
+.aib { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 5px; margin: 0 0 4px 4px; border: 1px solid var(--ai-t); color: var(--ai-t); vertical-align: 1px; }
 /* 불러오는 동안의 자리: 회색 막대 세 줄 */
 .skel { padding: 2px 0; }
 .skel i { display: block; height: 8px; margin: 6px 0; border-radius: 4px; width: 92%;
@@ -237,12 +237,12 @@ pre.lines .n { color: var(--muted); user-select: none; }
 .tw { overflow-x: auto; }
 /* 그림(대시보드·비교 카드). 그리기는 보고서와 같다 */
 .chartbox svg { width: 100%; height: auto; display: block; margin-top: 4px; }
-.chartbox svg .grid { stroke: var(--line); stroke-width: 1; }
-.chartbox svg .axis { stroke: #9aa5b1; stroke-width: 1; }
-.chartbox svg .ref { stroke: #9aa5b1; stroke-width: 1; stroke-dasharray: 4 4; }
+.chartbox svg .grid { stroke: var(--line); stroke-width: 1; shape-rendering: crispEdges; }
+.chartbox svg .axis { stroke: #9aa5b1; stroke-width: 1; shape-rendering: crispEdges; }
+.chartbox svg .ref { stroke: #9aa5b1; stroke-width: 1; stroke-dasharray: 4 4; shape-rendering: crispEdges; }
 .chartbox svg text { font-family: inherit; }
 .chartbox svg .ax { font-size: 11px; fill: var(--muted); }
-.chartbox svg .val { font-size: 10.5px; fill: var(--text); }
+.chartbox svg .val { font-size: 11px; fill: var(--text); }
 .chartbox svg .lbl { font-size: 13px; fill: var(--text); }
 .chartbox svg .b { font-weight: 700; }
 .chartbox .legend { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--text); margin-top: 4px; white-space: normal; }
@@ -250,7 +250,7 @@ pre.lines .n { color: var(--muted); user-select: none; }
 .chartbox .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 6px; }
 .chartbox .kpi { border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; white-space: normal; }
 .chartbox .kpi b { display: block; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
-.chartbox .kpi .up { color: var(--up); font-size: 11.5px; } .chartbox .kpi .down { color: var(--down); font-size: 11.5px; }
+.chartbox .kpi .up { color: var(--up); font-size: 12px; } .chartbox .kpi .down { color: var(--down); font-size: 12px; }
 .card .s .chartbox div { white-space: normal; }
 .chartbox.small .kpis { grid-template-columns: 1fr 1fr; } .chartbox.small .kpi b { font-size: 13px; }
 .chartbox.small .legend { font-size: 11px; }
@@ -451,3 +451,33 @@ button.linkbtn:hover { color: var(--text); }
   .tpanel, .tpanel.show { translate: none; }
   #selBar { animation: none; }
 }
+
+/* ---- 요약 카드: 작게 볼 때와 정리한 뒤의 접힌 카드. 좁고 짧게, 글자는 크게 해 55~70% 배율에서도 읽힌다 ---- */
+.card > .sm { display: none; }
+#world.lv-sum .card:not(.open) { width: 200px; padding: 8px 10px 9px; }
+#world.lv-sum .card.sel:not(.open) { padding: 7px 9px 8px; }
+#world.lv-sum .card:not(.open) > .t, #world.lv-sum .card:not(.open) > .s, #world.lv-sum .card:not(.open) > .m,
+#world.lv-sum .card:not(.open) > .by { display: none; }
+#world.lv-sum .card:not(.open) > .sm { display: block; }
+#world.lv-sum .card:not(.open) > .k { font-size: 13px; padding: 1px 8px; margin-bottom: 5px; }
+#world.lv-sum .card:not(.open) > .aib { font-size: 12px; }
+/* 강조 수는 작은 점으로(마우스를 올리면 무엇을 칠했는지 보인다) */
+#world.lv-sum .card:not(.open) > .mkcount { width: 10px; height: 10px; padding: 0; margin: 0 0 1px 6px; border-radius: 50%; font-size: 0; vertical-align: middle;
+  background: var(--summary-t); box-shadow: 0 0 0 2px var(--mark); }
+.sm .aib { margin: 0 0 4px; font-size: 12px; }
+.sm .st { font-size: 16px; line-height: 1.3; font-weight: 600; color: var(--text); word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sm .sl { display: flex; gap: 6px; align-items: baseline; margin-top: 4px; font-size: 14px; line-height: 1.35; color: var(--muted); min-width: 0; }
+.sm .sl span { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sm .sl b { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.sm .sl.mk { background: var(--mark); border-radius: 4px; } .sm .sl.mk.ai { background: var(--ai); }
+.sm .sl.bd span, .sm .sl.bd b { font-weight: 700; }
+.sm .skel i { height: 10px; }
+/* 모양을 바꿀 때 짧게 겹쳐 흐려졌다 나타난다(움직임 줄이기 설정이면 위의 규칙이 끈다) */
+#world.lvswap .card:not(.open) { animation: lvIn 180ms var(--ease); }
+@keyframes lvIn { from { opacity: .35; } to { opacity: 1; } }
+/* 보기 묶음의 카드 모양 고르기 */
+.lvseg { align-items: center; flex-wrap: nowrap; }
+.lvseg .lvlab { padding: 0 6px 0 8px; font-size: 12px; color: var(--muted); border-right: 1px solid var(--line); align-self: stretch; display: flex; align-items: center; }
+.cluster .lvseg > button { padding: 3px 8px; font-size: 12px; }
+@media (max-width: 699px) { .lvseg .lvlab { display: none; } .cluster .lvseg > button { padding: 3px 6px; } }
