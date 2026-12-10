@@ -336,3 +336,26 @@ func TestReportAnalystBox(t *testing.T) {
 		}
 	}
 }
+
+func TestSectionTitleDropsNumber(t *testing.T) {
+	cases := map[string]string{
+		"3. 4분기를 움직일 AIDC 요인": "4분기를 움직일 AIDC 요인",
+		"1) 결론":               "결론",
+		"(2) 비용":              "비용",
+		"Ⅲ. 전망":               "전망",
+		"II. 위험":              "위험",
+		"제2장 손익":              "손익",
+		"4 - 남은 과제":           "남은 과제",
+		"2025년 손익":            "2025년 손익",
+		"3.5% 성장의 뜻":          "3.5% 성장의 뜻",
+		"5G 가입자":              "5G 가입자",
+		"Q3 실적":               "Q3 실적",
+		"I.":                  "I.",
+		"  매출  ":              "매출",
+	}
+	for in, want := range cases {
+		if got := sectionTitle(in); got != want {
+			t.Errorf("sectionTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

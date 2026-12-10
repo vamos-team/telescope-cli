@@ -97,7 +97,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 			"sections": map[string]any{
 				"type": "array", "description": "본문의 장입니다. 차례대로 번호가 붙습니다.",
 				"items": map[string]any{"type": "object", "required": []string{"title", "blocks"}, "properties": map[string]any{
-					"title": tool.Prop("string", "장 제목입니다."),
+					"title": tool.Prop("string", "장 제목입니다. 번호는 자동으로 붙으니 \"1.\", \"Ⅱ.\" 같은 번호를 넣지 않습니다."),
 					"blocks": map[string]any{"type": "array", "description": "장의 본문입니다. 글, 그림, 표, 인용을 차례로 넣습니다.",
 						"items": map[string]any{"type": "object", "required": []string{"type"}, "properties": map[string]any{
 							"type":    map[string]any{"type": "string", "enum": []string{"text", "note", "chart", "table", "quote", "analyst", "calc"}, "description": "블록의 종류입니다."},
@@ -242,7 +242,7 @@ func (w *writer) run(ctx context.Context, args json.RawMessage) (any, error) {
 		}
 	}
 	for si, s := range in.Sections {
-		sec := Section{Title: strings.TrimSpace(s.Title)}
+		sec := Section{Title: sectionTitle(s.Title)}
 		for bi, b := range s.Blocks {
 			if total++; total > maxBlocks {
 				return nil, fmt.Errorf("블록은 모두 %d개까지 넣을 수 있습니다", maxBlocks)
@@ -1040,4 +1040,17 @@ func (w *writer) analyst(ctx context.Context, b blockIn) (*Analyst, error) {
 		a.Types = append(a.Types, t.Name)
 	}
 	return a, nil
+}
+
+// 장 제목 앞에 에이전트가 붙인 번호. 장 번호는 화면이 따로 붙이므로 겹치지 않게 지운다.
+// "2025년 손익", "3.5% 성장"처럼 숫자로 시작하는 제목은 건드리지 않도록 번호 뒤에 빈칸이 있어야 지운다.
+var sectionNo = regexp.MustCompile(`^(?:\(?\d{1,2}[.)．]|\d{1,2}\s*[-–—:]|제\s*\d{1,2}\s*장[.:]?|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+[.)]?|(?:XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)[.)])\s+`)
+
+// sectionTitle 은 장 제목을 다듬는다. 번호를 지워 빈 글이 되면 원래 제목을 그대로 쓴다.
+func sectionTitle(t string) string {
+	t = strings.TrimSpace(t)
+	if s := strings.TrimSpace(sectionNo.ReplaceAllString(t, "")); s != "" {
+		return s
+	}
+	return t
 }
