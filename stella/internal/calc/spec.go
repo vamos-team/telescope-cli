@@ -39,7 +39,7 @@ type Spec struct {
 	Chart *ChartSpec         `json:"chart,omitempty"`
 }
 
-// VarSpec 은 값의 출처 하나다. metric, cell, number, internal 가운데 꼭 하나를 쓴다.
+// VarSpec 은 값의 출처 하나다. metric, cell, doc_cell, number, internal 가운데 꼭 하나를 쓴다.
 type VarSpec struct {
 	// metric: telescope 주요 지표
 	Metric    string   `json:"metric,omitempty"`
@@ -50,6 +50,8 @@ type VarSpec struct {
 	Basis     string   `json:"basis,omitempty"` // consolidated(기본) | separate
 	// cell: 공시 표 칸 하나
 	Cell *CellRef `json:"cell,omitempty"`
+	// doc_cell: 원문 표(공시 원문·IR 자료 안의 표) 칸 하나
+	DocCell *DocCellRef `json:"doc_cell,omitempty"`
 	// number: 사용자가 말한 숫자
 	Number *float64 `json:"number,omitempty"`
 	// internal: 사내 자료 파일의 한 줄
@@ -64,6 +66,17 @@ type CellRef struct {
 	TableID string `json:"tableId"`
 	Row     int    `json:"row"`
 	Col     int    `json:"col"`
+}
+
+// DocCellRef 는 원문 표(번호에 # 이 든 표) 칸 하나다. Row 는 get_document_table 결과 rows 의 순번(0 은 머리 행),
+// Col 은 그 행의 칸 순번(0부터, 첫 칸은 보통 이름)이다. Text 를 주면 그 칸의 글과 맞는지 확인한다.
+// table_id 로 와도 받는다(tableId 로 옮겨 둔다).
+type DocCellRef struct {
+	TableID  string `json:"tableId"`
+	TableID2 string `json:"table_id,omitempty"`
+	Row      int    `json:"row"`
+	Col      int    `json:"col"`
+	Text     string `json:"text,omitempty"`
 }
 
 // InternalRef 는 사내 자료 폴더 안 파일의 한 줄이다. Text 는 그 줄에 실제로 있는 숫자 글이다.
@@ -90,6 +103,7 @@ type ChartSpec struct {
 const (
 	KindMetric   = "metric"
 	KindCell     = "cell"
+	KindDocCell  = "doc_cell"
 	KindNumber   = "number"
 	KindInternal = "internal"
 )
@@ -109,6 +123,8 @@ func (v VarSpec) Kind() string {
 		return KindMetric
 	case v.Cell != nil:
 		return KindCell
+	case v.DocCell != nil:
+		return KindDocCell
 	case v.Number != nil:
 		return KindNumber
 	case v.Internal != nil:
@@ -274,13 +290,13 @@ func (sp *Spec) varNames() []string {
 // normalize 는 출처 하나를 검사하고 기본값을 채운다.
 func (v *VarSpec) normalize(name string) error {
 	n := 0
-	for _, has := range []bool{v.Metric != "", v.Cell != nil, v.Number != nil, v.Internal != nil} {
+	for _, has := range []bool{v.Metric != "", v.Cell != nil, v.DocCell != nil, v.Number != nil, v.Internal != nil} {
 		if has {
 			n++
 		}
 	}
 	if n != 1 {
-		return fmt.Errorf("값 %s 에는 metric, cell, number, internal 가운데 꼭 하나만 넣어 주세요", name)
+		return fmt.Errorf("값 %s 에는 metric, cell, doc_cell, number, internal 가운데 꼭 하나만 넣어 주세요", name)
 	}
 	v.Unit = strings.TrimSpace(v.Unit)
 	v.Note = strings.TrimSpace(v.Note)
@@ -350,13 +366,35 @@ func (v *VarSpec) normalize(name string) error {
 			return fmt.Errorf("값 %s 의 cell.tableId 를 넣어 주세요", name)
 		}
 		if strings.Contains(c.TableID, "#") {
-			return fmt.Errorf("값 %s 의 표 번호에 \"#\"이 있습니다. 원문 표는 계산에 쓰지 않고 공시 표(get_filing_table 로 읽는 표)만 씁니다", name)
+			return fmt.Errorf("값 %s 의 표 번호에 \"#\"이 있습니다. 원문 표의 칸은 cell 이 아니라 doc_cell 로 넣어 주세요", name)
 		}
 		if c.Row < 0 || c.Col < 0 {
 			return fmt.Errorf("값 %s 의 cell.row 와 cell.col 은 0 이상이어야 합니다", name)
 		}
 		if v.Unit != "" || v.Note != "" || len(v.Companies) > 0 || v.From != "" || v.To != "" || v.Freq != "" || v.Basis != "" {
 			return fmt.Errorf("값 %s 는 cell 이라 tableId, row, col 만 넣습니다(단위는 표에서 읽습니다)", name)
+		}
+	case KindDocCell:
+		c := v.DocCell
+		if c.TableID == "" {
+			c.TableID = c.TableID2
+		}
+		c.TableID2 = ""
+		c.TableID, c.Text = strings.TrimSpace(c.TableID), strings.TrimSpace(c.Text)
+		if c.TableID == "" {
+			return fmt.Errorf("값 %s 의 doc_cell.tableId 를 넣어 주세요", name)
+		}
+		if !strings.Contains(c.TableID, "#") {
+			return fmt.Errorf("값 %s 의 표 번호에 \"#\"이 없습니다. 공시 표의 칸은 doc_cell 이 아니라 cell 로 넣어 주세요", name)
+		}
+		if c.Row < 1 || c.Col < 0 {
+			return fmt.Errorf("값 %s 의 doc_cell.row 는 1 이상(0 은 머리 행), col 은 0 이상이어야 합니다", name)
+		}
+		if len([]rune(c.Text)) > maxText {
+			return fmt.Errorf("값 %s 의 doc_cell.text 는 그 칸의 숫자 글만 넣어 주세요", name)
+		}
+		if v.Unit != "" || v.Note != "" || len(v.Companies) > 0 || v.From != "" || v.To != "" || v.Freq != "" || v.Basis != "" {
+			return fmt.Errorf("값 %s 는 doc_cell 이라 tableId, row, col, text 만 넣습니다(단위는 표에서 읽습니다)", name)
 		}
 	case KindNumber, KindInternal:
 		if len(v.Companies) > 0 || v.From != "" || v.To != "" || v.Freq != "" || v.Basis != "" {

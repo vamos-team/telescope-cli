@@ -111,6 +111,7 @@ type runner struct {
 	mu       sync.Mutex
 	warnings []string
 	tables   map[string]*tableOnce
+	docs     map[string]*docTableOnce
 
 	namesOnce sync.Once
 	names     map[string]string // 지표 번호 → 사람이 읽는 이름
@@ -169,7 +170,7 @@ func Run(ctx context.Context, c *api.Client, sp *Spec, o Options) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
-	r := &runner{c: c, o: o, tables: map[string]*tableOnce{}}
+	r := &runner{c: c, o: o, tables: map[string]*tableOnce{}, docs: map[string]*docTableOnce{}}
 
 	// 식에 쓰인 값만 읽는다.
 	used := map[string]bool{}
@@ -421,6 +422,8 @@ func (r *runner) load(ctx context.Context, name string, v VarSpec) ([]loaded, er
 		return r.loadMetric(ctx, name, v)
 	case KindCell:
 		return r.loadCell(ctx, name, v)
+	case KindDocCell:
+		return r.loadDocCell(ctx, name, v)
 	case KindNumber:
 		u := unitOf(v.Unit)
 		x := *v.Number * u.mult
@@ -791,6 +794,126 @@ func (r *runner) loadCell(ctx context.Context, name string, v VarSpec) ([]loaded
 	return []loaded{{dim: u.dim, in: Input{Var: name, Company: t.Company, Label: colName, Value: x, Unit: unit, Format: formatOfUnit(u),
 		Display: inputDisplay(x, u, unit), Source: strings.Join(parts, " · "), Cite: Cite(tid, ref.Row, ref.Col), TableID: tid, Kind: KindCell}}}, nil
 }
+
+// docTable 은 원문 표(get_document_table 과 같은 경로)다. 칸은 글자 그대로다.
+type docTable struct {
+	TableID string     `json:"tableId"`
+	Title   string     `json:"title"`
+	Unit    string     `json:"unit"`
+	Origin  string     `json:"origin"`
+	Rows    [][]string `json:"rows"`
+}
+
+type docTableOnce struct {
+	once sync.Once
+	t    docTable
+	err  error
+}
+
+func (r *runner) docTable(ctx context.Context, c *api.Client, id string) (*docTable, error) {
+	r.mu.Lock()
+	t, ok := r.docs[id]
+	if !ok {
+		t = &docTableOnce{}
+		r.docs[id] = t
+	}
+	r.mu.Unlock()
+	t.once.Do(func() {
+		// 번호의 # 은 %23 으로 보낸다(telescope FilingController 의 document-tables 경로).
+		t.err = c.Do(ctx, http.MethodGet, "/api/v1/filings/document-tables/"+url.PathEscape(id), nil, nil, &t.t)
+	})
+	return &t.t, t.err
+}
+
+// docNumber 는 원문 표의 칸 글을 숫자로 읽는다. 쉼표, 괄호 음수, 앞의 - 와 △(음수)를 받고, 끝의 % 는 비율로 본다.
+// 그 밖의 글이 섞이면(단위, 날짜, 낱말) 읽지 않는다.
+func docNumber(cell string) (v float64, percent bool, err error) {
+	t := strings.TrimSpace(cell)
+	if p, ok := strings.CutSuffix(t, "%"); ok {
+		t, percent = strings.TrimSpace(p), true
+	}
+	neg := false
+	if p, ok := strings.CutPrefix(t, "△"); ok {
+		t, neg = strings.TrimSpace(p), true
+	}
+	v, err = parseNumber(t)
+	if err != nil {
+		return 0, false, err
+	}
+	if neg {
+		v = -v
+	}
+	return v, percent, nil
+}
+
+func (r *runner) loadDocCell(ctx context.Context, name string, v VarSpec) ([]loaded, error) {
+	c, err := r.client()
+	if err != nil {
+		return nil, err
+	}
+	ref := v.DocCell
+	t, err := r.docTable(ctx, c, ref.TableID)
+	if err != nil {
+		return nil, fmt.Errorf("값 %s 의 원문 표 %s 를 telescope 에서 읽지 못했습니다: %w", name, ref.TableID, err)
+	}
+	if ref.Row >= len(t.Rows) {
+		return nil, fmt.Errorf("값 %s 의 원문 표 %s 에는 %d번째 행이 없습니다(행은 0~%d). get_document_table 결과 rows 의 순번을 넣어 주세요", name, ref.TableID, ref.Row, len(t.Rows)-1)
+	}
+	row := t.Rows[ref.Row]
+	if ref.Col >= len(row) {
+		return nil, fmt.Errorf("값 %s 의 원문 표 %s %d번째 행에는 %d번째 칸이 없습니다(칸은 0~%d)", name, ref.TableID, ref.Row, ref.Col, len(row)-1)
+	}
+	cell := strings.TrimSpace(row[ref.Col])
+	label := ""
+	if len(row) > 0 {
+		label = strings.TrimSpace(row[0])
+	}
+	colName := ""
+	if len(t.Rows) > 0 && ref.Col < len(t.Rows[0]) {
+		colName = strings.TrimSpace(t.Rows[0][ref.Col])
+	}
+	if ref.Text != "" && ref.Text != cell && squashSpace(ref.Text) != squashSpace(cell) && !numberAt(cell, ref.Text) {
+		return nil, fmt.Errorf("값 %s 의 text %q 가 원문 표 %s %d번째 행 %d번째 칸의 글 %q 와 다릅니다. get_document_table 로 그 칸을 다시 확인해 주세요", name, ref.Text, ref.TableID, ref.Row, ref.Col, clip(cell, 60))
+	}
+	f, pct, err := docNumber(cell)
+	if err != nil {
+		return nil, fmt.Errorf("값 %s 의 원문 표 %s %q 행 %q 칸의 글 %q 는 숫자 하나로 읽을 수 없습니다(단위나 낱말이 섞였거나 비었습니다)", name, ref.TableID, clip(label, 40), colName, clip(cell, 40))
+	}
+	unit := strings.TrimSpace(t.Unit)
+	u := unitOf(unit)
+	if pct {
+		u, unit = units["%"], "%"
+	} else if ru, rname, ok := rowUnit(label, u); ok {
+		u, unit = ru, rname
+	}
+	x := f * u.mult
+	parts := []string{"원문 표"}
+	if s := strings.TrimSpace(t.Title); s != "" {
+		parts = append(parts, s)
+	}
+	if label != "" && ref.Col != 0 {
+		parts = append(parts, label)
+	}
+	if colName != "" {
+		parts = append(parts, colName)
+	}
+	if unit != "" {
+		parts = append(parts, "단위 "+unit)
+	}
+	if t.Origin == "vlm" {
+		parts = append(parts, "그림을 모델이 읽은 표")
+		r.warn(fmt.Sprintf("%s 는 그림을 모델이 읽은 원문 표의 값이라 원문과 맞춰 볼 필요가 있습니다", name))
+	}
+	tid := t.TableID
+	if tid == "" {
+		tid = ref.TableID
+	}
+	// 열 이름은 기간이 아니라 출처 글에만 적는다(결과의 기간 칸에 섞이지 않게).
+	return []loaded{{dim: u.dim, in: Input{Var: name, Value: x, Unit: unit, Format: formatOfUnit(u),
+		Display: inputDisplay(x, u, unit), Source: strings.Join(parts, " · "), TableID: tid, Kind: KindDocCell}}}, nil
+}
+
+func squashSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // 금액 표 안에서도 표의 단위를 따르지 않는 행이다. 보고서(report.KeepUnit)와 같은 규칙이다.
 // report 가 calc 를 쓰므로 가져오지 않고 같은 식을 둔다.

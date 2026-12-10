@@ -313,6 +313,10 @@ func (w *writer) calc(ctx context.Context, b blockIn) (*CalcBlock, *calc.Result,
 			if in.Cite != "" {
 				ci.Source += " · " + in.Cite
 			}
+		case calc.KindDocCell:
+			if in.TableID != "" {
+				ci.Source += " · 표 " + in.TableID
+			}
 		case calc.KindMetric:
 			if in.TableID != "" {
 				ci.Source += " · 표 " + in.TableID
@@ -334,7 +338,7 @@ func (w *writer) calc(ctx context.Context, b blockIn) (*CalcBlock, *calc.Result,
 // "telescope 값"이라고만 적고, 직접 넣은 값이나 사내 자료 값이 섞였으면 그것도 함께 적는다.
 func calcFrom(kinds map[string]bool) string {
 	var parts []string
-	if kinds[calc.KindMetric] || kinds[calc.KindCell] {
+	if kinds[calc.KindMetric] || kinds[calc.KindCell] || kinds[calc.KindDocCell] {
 		parts = append(parts, "telescope 값")
 	}
 	if kinds[calc.KindNumber] {

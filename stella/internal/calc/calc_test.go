@@ -253,6 +253,7 @@ type fake struct {
 	metrics map[string][]metricVal
 	missing []map[string]any
 	tables  map[string]any
+	docs    map[string]any   // 원문 표(번호 → get 응답의 data)
 	keys    []map[string]any // 지표 이름 목록. nil 이면 404
 }
 
@@ -297,6 +298,18 @@ func (f *fake) server(t *testing.T) *api.Client {
 				out = append(out, x)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"values": out, "missing": f.missing}})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/filings/document-tables/"):
+			if !strings.Contains(r.URL.EscapedPath(), "%23") {
+				w.WriteHeader(400) // 번호의 # 은 %23 으로 와야 한다
+				return
+			}
+			tb, ok := f.docs[strings.TrimPrefix(r.URL.Path, "/api/v1/filings/document-tables/")]
+			if !ok {
+				w.WriteHeader(404)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "C002", "message": "없음"}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": tb})
 		case strings.HasPrefix(r.URL.Path, "/api/v1/filings/tables/"):
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/filings/tables/")
 			tb, ok := f.tables[id]
@@ -928,4 +941,84 @@ func TestChartAuto(t *testing.T) {
 	if res.Chart.Type != "lines" || res.Chart.Title != "그림" || res.Title != "계산" {
 		t.Errorf("%+v %s", res.Chart, res.Title)
 	}
+}
+
+// 원문 표 칸(doc_cell): 칸 글을 다시 읽어 숫자로 바꾸고, 단위는 표의 unit 을 쓴다. text 가 칸과 다르면 받지 않는다.
+func TestDocCell(t *testing.T) {
+	const id = "dart:20261116002081#t341"
+	f := &fake{docs: map[string]any{id: map[string]any{
+		"tableId": id, "title": "[87회 회사채]", "unit": "백만원", "origin": "code",
+		"rows": [][]string{
+			{"채권명", "발행일", "만기일", "발행액"},
+			{"SK텔레콤주식회사 제87-1회 무보증사채", "2023.10.18", "2026.10.16", "115,000"},
+			{"SK텔레콤주식회사 제87-2회 무보증사채", "2023.10.18", "2028.10.18", "100,000"},
+			{"감소분", "", "", "△5,000"},
+			{"이자율", "", "", "4.1%"},
+		}}}}
+	c := f.server(t)
+	res, err := run(t, c, `{"vars":{
+		"a":{"doc_cell":{"tableId":"`+id+`","row":1,"col":3,"text":"115,000"}},
+		"b":{"doc_cell":{"table_id":"`+id+`","row":2,"col":3}},
+		"d":{"doc_cell":{"tableId":"`+id+`","row":3,"col":3}},
+		"r":{"doc_cell":{"tableId":"`+id+`","row":4,"col":3}}},
+		"rows":[{"name":"합","expr":"a + b + d","format":"amount"},{"name":"이자율","expr":"r","format":"percent"}]}`, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := res.Rows[0].Cells[0].Value; v == nil || *v != 210_000e6 {
+		t.Fatalf("합 %+v", res.Rows[0].Cells[0])
+	}
+	if v := res.Rows[1].Cells[0].Value; v == nil || *v != 4.1 {
+		t.Fatalf("이자율 %+v", res.Rows[1].Cells[0])
+	}
+	var a *Input
+	for i := range res.Inputs {
+		if res.Inputs[i].Var == "a" {
+			a = &res.Inputs[i]
+		}
+	}
+	if a == nil || a.Kind != KindDocCell || a.TableID != id || a.Cite != "" || a.Label != "" ||
+		a.Source != "원문 표 · [87회 회사채] · SK텔레콤주식회사 제87-1회 무보증사채 · 발행액 · 단위 백만원" || a.Display != "1,150억원" {
+		t.Fatalf("입력 %+v", a)
+	}
+	// 같은 표는 한 번만 읽는다
+	n := 0
+	for _, p := range f.paths {
+		if strings.HasPrefix(p, "/api/v1/filings/document-tables/") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("원문 표를 %d번 읽었습니다", n)
+	}
+	// text 가 칸과 다르거나, 숫자가 아닌 칸이거나, 없는 칸이면 계산하지 않는다
+	for _, bad := range []string{
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":3,"text":"15,000"}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":1}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":9,"col":3}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":9}}`,
+	} {
+		if _, err := run(t, c, `{"vars":{"x":`+bad+`},"rows":[{"name":"x","expr":"x"}]}`, Options{}); err == nil {
+			t.Errorf("받았습니다: %s", bad)
+		}
+	}
+	// 머리 행, # 없는 번호, 단위를 덧붙인 것은 규격에서 막는다
+	for _, bad := range []string{
+		`{"doc_cell":{"tableId":"` + id + `","row":0,"col":3}}`,
+		`{"doc_cell":{"tableId":"20260318000532:D320000","row":1,"col":3}}`,
+		`{"doc_cell":{"tableId":"` + id + `","row":1,"col":3},"unit":"억원"}`,
+		`{"cell":{"tableId":"` + id + `","row":1,"col":3}}`,
+	} {
+		if _, err := Parse(json.RawMessage(`{"vars":{"x":` + bad + `},"rows":[{"name":"x","expr":"x"}]}`)); err == nil {
+			t.Errorf("규격을 받았습니다: %s", bad)
+		}
+	}
+	if d := docNumberOK("(1,234)"); d != -1234 {
+		t.Errorf("괄호 음수 %v", d)
+	}
+}
+
+func docNumberOK(s string) float64 {
+	v, _, _ := docNumber(s)
+	return v
 }
