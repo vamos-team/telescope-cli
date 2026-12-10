@@ -184,3 +184,37 @@ var listRe = regexp.MustCompile(`^(?:[-*•]\s|\d{1,3}[.)]\s)`)
 func isPlain(t string) bool {
 	return !listRe.MatchString(t) && !strings.HasPrefix(t, "|") && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, ">")
 }
+
+// 마디를 가르는 문장부호. 부호 뒤에 빈칸이 있을 때만 마디 끝으로 본다("1,234"나 "10:30"은 가르지 않는다).
+var clauseRe = regexp.MustCompile(`[:,;·]\s+|\s+[—–-]\s+`)
+
+// Clauses 는 제목처럼 짧은 글을 마디(콜론, 쉼표, 줄표로 나뉜 덩어리)로 가른다. 부호는 앞 마디에 붙여 두고,
+// 이어 붙이면(마디 사이 빈칸 하나) 원래 글이 된다. 화면은 마디 중간보다 마디 사이에서 먼저 줄을 바꾼다.
+func Clauses(t string) []string {
+	t = strings.TrimSpace(t)
+	var out []string
+	at := 0
+	for _, l := range clauseRe.FindAllStringIndex(t, -1) {
+		if inAny(keepRe.FindAllStringIndex(t, -1), l[0]) {
+			continue
+		}
+		part := strings.TrimSpace(t[at:l[1]])
+		if part != "" {
+			out = append(out, part)
+		}
+		at = l[1]
+	}
+	if s := strings.TrimSpace(t[at:]); s != "" {
+		out = append(out, s)
+	}
+	return out
+}
+
+func inAny(locs [][]int, i int) bool {
+	for _, l := range locs {
+		if i >= l[0] && i < l[1] {
+			return true
+		}
+	}
+	return false
+}

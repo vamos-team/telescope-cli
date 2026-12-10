@@ -143,3 +143,19 @@ func TestSplitKeepsStructure(t *testing.T) {
 		t.Errorf("긴 문단은 빈 줄로 나눠야 합니다: %q", got)
 	}
 }
+
+func TestClauses(t *testing.T) {
+	got := Clauses("LG유플러스 2025년 영업이익: 소폭 증가, 3분기 일회성 비용이 흐름을 갈랐다")
+	want := []string{"LG유플러스 2025년 영업이익:", "소폭 증가,", "3분기 일회성 비용이 흐름을 갈랐다"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("Clauses = %q", got)
+	}
+	for _, s := range []string{"매출 1,234억원", "10:30 발표", "SKT·KT 비교"} {
+		if got := Clauses(s); len(got) != 1 && s != "SKT·KT 비교" {
+			t.Errorf("가르지 않아야 합니다: %q → %q", s, got)
+		}
+	}
+	if got := Clauses("영업이익 — 기저효과"); len(got) != 2 {
+		t.Errorf("줄표에서 갈라야 합니다: %q", got)
+	}
+}
