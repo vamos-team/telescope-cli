@@ -519,6 +519,10 @@ func (s *Session) Run(live bool) error {
 		if line == "" {
 			continue
 		}
+		if a := openAlias(line); a != line {
+			fmt.Fprintf(s.Out, "  %s→ %s%s\n", st.dim, a, st.reset)
+			line = a
+		}
 		if cmd := shortcut(line, s.account(), hasCanvas); cmd != "" && first {
 			fmt.Fprintf(s.Out, "  %s→ %s%s\n", st.dim, cmd, st.reset)
 			line = cmd

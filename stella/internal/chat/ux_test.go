@@ -237,7 +237,7 @@ func TestAnswerBlockAndCitesTimeout(t *testing.T) {
 	defer func() { citeWait = old }()
 	var out bytes.Buffer
 	s := &Session{
-		Version: "t", User: "가나", In: strings.NewReader("1\n질문\nexit\n"), Out: &out,
+		Version: "t", User: "가나", In: strings.NewReader("2\n질문\nexit\n"), Out: &out,
 		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(context.Context, string, string, func(agent.Event)) (agent.Result, error) {
 			return agent.Result{Text: "영업이익은 10입니다 [doc:20#p11].\n둘째 줄", Model: "sonnet"}, nil
@@ -269,7 +269,7 @@ func TestAnswerBlockAndCitesTimeout(t *testing.T) {
 
 func TestFirstHintAndBoxAfterNewPage(t *testing.T) {
 	in := Account{LoggedIn: true}
-	if got := firstHint(in, true); got != "1–4 · / 명령" {
+	if got := firstHint(in, true); got != "1–5 · / 명령" {
 		t.Errorf("%q", got)
 	}
 	if got := firstHint(Account{LoggedIn: true, Dir: "/자료"}, false); got != "1–2 · / 명령" {

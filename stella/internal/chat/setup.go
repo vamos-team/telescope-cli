@@ -35,7 +35,7 @@ func choices(a Account, hasCanvas bool) []choice {
 	}
 	var out []choice
 	if hasCanvas {
-		out = append(out, choice{"페이지 화면 열기", "/view"}, choice{"다른 페이지로 바꾸기", "/page"})
+		out = append(out, choice{"브라우저에서 페이지 열기", "/open"}, choice{"터미널에서 페이지 보기", "/view"}, choice{"다른 페이지로 바꾸기", "/page"})
 	} else {
 		out = append(out, choice{"내 페이지에서 고르기", "/page"})
 	}
@@ -363,4 +363,14 @@ func (s *Session) newPage(ed *lineEditor, st style, live bool, name string) bool
 	}
 	s.show(st, text)
 	return true
+}
+
+// openAlias 는 터미널 명령 모양("stella page open")이나 / 를 빠뜨린 "page open" 을 /open 으로 바꾼다.
+// 질문으로 에이전트에게 넘기면 페이지를 읽기만 하고 열지 못하기 때문이다. 다른 글은 그대로 둔다.
+func openAlias(line string) string {
+	switch strings.ToLower(strings.Join(strings.Fields(line), " ")) {
+	case "page open", "stella page open", "/page open", "/open":
+		return "/open"
+	}
+	return line
 }

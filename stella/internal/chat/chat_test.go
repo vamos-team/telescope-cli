@@ -98,7 +98,7 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 	var asked, cmds []string
 	views := 0
 	s := &Session{
-		Version: "t", User: "가나", In: strings.NewReader("2\n질문\n1\nexit\n"), Out: &out,
+		Version: "t", User: "가나", In: strings.NewReader("3\n질문\n1\nexit\n"), Out: &out,
 		Canvas: func() (string, string) { return "7", "시험 페이지" },
 		Ask: func(_ context.Context, prompt, _ string, _ func(agent.Event)) (agent.Result, error) {
 			asked = append(asked, prompt)
@@ -111,7 +111,7 @@ func TestShortcutOnlyBeforeFirstQuestion(t *testing.T) {
 	if err := s.Run(false); err != nil {
 		t.Fatal(err)
 	}
-	// 첫 입력의 2 는 /page 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
+	// 첫 입력의 3 은 /page 이고, 질문을 한 뒤의 1 은 에이전트에게 가는 대답이다.
 	if len(cmds) != 1 || cmds[0] != "page" || len(asked) != 2 || asked[1] != "1" || views != 0 {
 		t.Errorf("명령 %v, 질문 %v, 화면 %d", cmds, asked, views)
 	}
@@ -326,11 +326,22 @@ func TestChoicesFollowState(t *testing.T) {
 	}{
 		{"1", out, false, "/login"}, {"2", out, false, "/folder"}, {"3", out, false, ""},
 		{"1", in, false, "/page"}, {"2", in, false, "/new"}, {"3", in, false, "/folder"},
-		{"1", in, true, "/view"}, {"2", in, true, "/page"}, {"3", in, true, "/new"}, {"4", in, true, "/folder"},
+		{"1", in, true, "/open"}, {"2", in, true, "/view"}, {"3", in, true, "/page"}, {"4", in, true, "/new"}, {"5", in, true, "/folder"},
 		{"3", Account{LoggedIn: true, Dir: "/자료"}, false, ""}, {"12", in, true, ""}, {"질문", in, true, ""},
 	} {
 		if got := shortcut(c.line, c.a, c.canvas); got != c.want {
 			t.Errorf("shortcut(%q, 로그인 %v, 페이지 %v) = %q, 원하는 값 %q", c.line, c.a.LoggedIn, c.canvas, got, c.want)
+		}
+	}
+}
+
+func TestOpenAlias(t *testing.T) {
+	for in, want := range map[string]string{
+		"page open": "/open", "Page Open": "/open", "stella page open": "/open", "/page open": "/open",
+		"/page  open": "/open", "/open": "/open", "/page": "/page", "페이지 열어 줘": "페이지 열어 줘", "open": "open",
+	} {
+		if got := openAlias(in); got != want {
+			t.Errorf("openAlias(%q) = %q, 원하는 값 %q", in, got, want)
 		}
 	}
 }
