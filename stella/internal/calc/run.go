@@ -440,7 +440,7 @@ func (r *runner) load(ctx context.Context, name string, v VarSpec) ([]loaded, er
 		}
 		text := strings.TrimSpace(in.Text)
 		if !numberAt(line, text) {
-			return nil, fmt.Errorf("값 %s 의 글 %q 가 사내 자료 %s %d번째 줄에 숫자 하나로 온전히 있지 않습니다. 더 큰 숫자의 일부를 넣지 않았는지 보고, read_internal_file 로 그 줄을 다시 읽어 쉼표·괄호·빼기 표시까지 숫자 전체를 그대로 넣어 주세요", name, in.Text, in.Path, in.Line)
+			return nil, fmt.Errorf("값 %s 의 숫자 %q 를 사내 자료 %s %d번째 줄에서 온전한 숫자로 찾지 못했습니다(지금 그 줄: %q). 계산을 정한 뒤 파일이 바뀌었거나 숫자의 일부만 적혔습니다. 그 줄의 숫자 전체(쉼표·괄호·빼기 표시 포함)로 다시 계산해야 합니다", name, in.Text, in.Path, in.Line, clip(strings.TrimSpace(line), 80))
 		}
 		n, err := parseNumber(text)
 		if err != nil {
@@ -868,4 +868,13 @@ func numberAt(line, text string) bool {
 		off = s + 1
 	}
 	return false
+}
+
+// clip 은 글을 n 글자 안으로 줄인다.
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }

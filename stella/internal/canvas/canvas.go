@@ -665,7 +665,7 @@ func Tools(c *api.Client, loc Local, current func() string, setCurrent func(id s
 		},
 		{
 			Name: "add_calc_card",
-			Description: "calculate 와 같은 계산 규격(spec)을 내 컴퓨터 페이지(번호가 L 로 시작)에 계산 카드로 올립니다. 카드에는 규격만 저장되고, 볼 때마다 출처에서 값을 다시 읽어 계산해 그림, 표, 식, 계산에 쓴 값을 보입니다. " +
+			Description: "calculate 와 같은 계산 규격(spec)을 내 컴퓨터 페이지(번호가 L 로 시작)에 계산 카드로 올립니다. 카드에는 규격만 저장되고, 볼 때마다 출처에서 값을 다시 읽어 계산해 그림, 표, 식, 계산에 쓴 값을 보입니다. telescope 값은 새로 적재되면 따라 바뀌지만, 사내 자료 값은 적어 둔 숫자가 그 줄에 그대로 있는지 확인하므로 파일의 숫자가 바뀌면 새 값으로 셈하지 않고 줄이 바뀌었다고 알립니다(그때는 다시 계산해 새 카드를 올립니다). " +
 				"올리기 전에 한 번 계산해 보고, 오류가 있으면 올리지 않습니다. 사내 자료 값(internal)을 쓸 수 있어 telescope 페이지에는 올리지 않습니다(telescope 페이지에서는 create_compare_card 를 씁니다). " +
 				"카드 제목은 spec 의 title 입니다. link_from 에 카드 번호를 넣으면 그 카드에서 새 계산 카드로 선을 잇습니다. " +
 				"새 카드의 card_id, 좌표, 이번에 계산한 결과(result)를 돌려줍니다. 답에 숫자를 쓸 때는 result 의 display 를 그대로 씁니다.",

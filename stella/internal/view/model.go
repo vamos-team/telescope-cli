@@ -491,7 +491,8 @@ func (m *model) get(key, tool string, args map[string]any) {
 			delete(m.loading, key)
 			if err != nil {
 				res = map[string]any{"error": m.src.Explain(err)}
-				if m.stale[key] && m.meta[key] != nil && m.meta[key]["error"] == nil {
+				// 계산 카드는 출처가 바뀌어 못 셈한 것이므로 예전 값을 남기지 않고 오류를 보인다.
+				if m.stale[key] && m.meta[key] != nil && m.meta[key]["error"] == nil && !strings.HasPrefix(key, "c:") {
 					res = m.meta[key] // 다시 받지 못했으면 예전 내용을 그대로 둔다
 				}
 			}

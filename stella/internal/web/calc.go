@@ -63,9 +63,11 @@ func (s *Server) calcCard(ctx context.Context, c map[string]any) (map[string]any
 		return nil, err
 	}
 	out := map[string]any{"calc": calcView(r)}
-	s.mu.Lock()
-	s.cache[key] = cached{at: time.Now(), val: out}
-	s.mu.Unlock()
+	if !r.HasInternal() { // 사내 자료 값은 이 컴퓨터의 파일이라 바뀌면 바로 보이도록 기억해 두지 않는다
+		s.mu.Lock()
+		s.cache[key] = cached{at: time.Now(), val: out}
+		s.mu.Unlock()
+	}
 	return out, nil
 }
 

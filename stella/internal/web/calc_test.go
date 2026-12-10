@@ -118,10 +118,10 @@ func TestCalcCard(t *testing.T) {
 			t.Errorf("사내 자료가 telescope 로 갔습니다: %s", q)
 		}
 	}
-	// 같은 규격은 잠시 기억해 두고 다시 계산하지 않는다.
+	// 사내 자료 값이 든 계산은 파일이 바뀌면 바로 보이도록 기억해 두지 않고 매번 다시 계산한다.
 	call(t, s, "GET", "/api/card?id=c-calc", "", key)
-	if runs != 1 {
-		t.Errorf("계산 횟수: %d", runs)
+	if runs != 2 || len(reads) != 2 {
+		t.Errorf("계산 횟수: %d, 읽기: %d", runs, len(reads))
 	}
 }
 
@@ -304,5 +304,48 @@ func TestExpandEnsureVisibleAfterGrow(t *testing.T) {
 	}
 	if !strings.Contains(js, `if (!cardEl._growing) requestAnimationFrame(function () { ensureVisible(cardEl); });`) {
 		t.Error("내용이 늦게 와 길어진 카드를 화면 안에 두지 않습니다")
+	}
+}
+
+// telescope 값만 쓴 계산은 잠시 기억해 두고, 사내 자료 숫자가 바뀌면 다음에 볼 때 바로 줄이 바뀌었다고 알린다.
+func TestCalcCardCacheAndChangedInternal(t *testing.T) {
+	c, _ := fakeMetrics(t)
+	only := map[string]any{"vars": map[string]any{"rev": map[string]any{"metric": "rev", "companies": []any{"SKT"}, "from": "2024", "to": "2025"}},
+		"rows": []any{map[string]any{"name": "매출", "expr": "rev", "format": "amount"}}}
+	withIn := map[string]any{"vars": map[string]any{"cap": map[string]any{"internal": map[string]any{"path": "회의록.txt", "line": 1, "text": "18"}, "unit": "%"}},
+		"rows": []any{map[string]any{"name": "한도", "expr": "cap", "format": "percent"}}}
+	f := &fakePage{stamp: "s1", cards: []any{
+		map[string]any{"card_id": "c-t", "kind": "calc", "title": "t", "spec": only},
+		map[string]any{"card_id": "c-i", "kind": "calc", "title": "i", "spec": withIn},
+	}}
+	runs := 0
+	file := "마케팅비는 매출 대비 18% 이내\n"
+	s, err := Start(Options{ID: "L12345678", Page: f,
+		Tool:     func(ctx context.Context, name string, args map[string]any) (map[string]any, error) { return nil, nil },
+		Dir:      func() string { return "/사내" },
+		ReadFile: func(dir, rel string) (string, error) { return file, nil },
+		Calc: func(ctx context.Context, sp *calc.Spec, o calc.Options) (*calc.Result, error) {
+			runs++
+			return calc.Run(ctx, c, sp, o)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	key := map[string]string{"X-Stella-Key": s.key}
+	call(t, s, "GET", "/api/card?id=c-t", "", key)
+	call(t, s, "GET", "/api/card?id=c-t", "", key)
+	if runs != 1 {
+		t.Errorf("telescope 값만 쓴 계산을 %d번 했습니다", runs)
+	}
+	if code, m := call(t, s, "GET", "/api/card?id=c-i", "", key); code != 200 || m["calc"] == nil {
+		t.Fatalf("%d %v", code, m)
+	}
+	file = "마케팅비는 매출 대비 20% 이내\n"
+	code, m := call(t, s, "GET", "/api/card?id=c-i", "", key)
+	b, _ := json.Marshal(m)
+	if code == 200 && m["calc"] != nil || !strings.Contains(string(b), "지금 그 줄") || !strings.Contains(string(b), "20%") {
+		t.Errorf("바뀐 사내 자료를 알리지 않았습니다: %d %s", code, b)
 	}
 }

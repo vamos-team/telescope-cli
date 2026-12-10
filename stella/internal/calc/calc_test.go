@@ -671,7 +671,7 @@ func TestNumberAndInternal(t *testing.T) {
 		t.Error("사내 자료 표시가 없습니다")
 	}
 	// 줄에 없는 글
-	if _, err := run(t, c, `{"vars":{"i":{"internal":{"path":"사업계획.csv","line":3,"text":"9,999"}}},"rows":[{"name":"x","expr":"i"}]}`, o); err == nil || !strings.Contains(err.Error(), "온전히") {
+	if _, err := run(t, c, `{"vars":{"i":{"internal":{"path":"사업계획.csv","line":3,"text":"9,999"}}},"rows":[{"name":"x","expr":"i"}]}`, o); err == nil || !strings.Contains(err.Error(), "온전한 숫자로 찾지") {
 		t.Errorf("없는 글 %v", err)
 	}
 	// 폴더 없음

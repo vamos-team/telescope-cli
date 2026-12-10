@@ -80,3 +80,32 @@ func TestCalcCardFallsBackToTool(t *testing.T) {
 		t.Error(s)
 	}
 }
+
+// r 로 다시 읽을 때 계산이 실패하면(사내 자료 숫자가 바뀌는 등) 예전 결과를 남기지 않고 이유를 보인다.
+func TestCalcCardStaleShowsError(t *testing.T) {
+	spec := map[string]any{"title": "한도", "vars": map[string]any{}, "rows": []any{}}
+	f := &fakeSrc{cards: []any{map[string]any{"card_id": "k1", "kind": "calc", "title": "한도", "spec": spec, "x": 0.0, "y": 0.0}}}
+	src := f.source()
+	fail := false
+	src.Calc = func(_ context.Context, sp map[string]any) (map[string]any, error) {
+		if fail {
+			return nil, errTest("사내 자료 4번째 줄에 18 이 없습니다(지금 그 줄: 20%)")
+		}
+		return calcResult, nil
+	}
+	m := newModel(src, false)
+	m.reload("")
+	if s := strings.Join(m.detailLines(80), "\n"); !strings.Contains(s, "12.0%") {
+		t.Fatalf("처음 계산:\n%s", s)
+	}
+	fail = true
+	m.key(Key{R: 'r'})
+	s := strings.Join(m.detailLines(80), "\n")
+	if strings.Contains(s, "12.0%") || !strings.Contains(s, "지금 그 줄") {
+		t.Errorf("예전 결과가 남았거나 이유가 없습니다:\n%s", s)
+	}
+}
+
+type errTest string
+
+func (e errTest) Error() string { return string(e) }
