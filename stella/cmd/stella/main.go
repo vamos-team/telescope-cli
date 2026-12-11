@@ -43,7 +43,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.2.1"
+const version = "1.2.2"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -508,6 +508,17 @@ func useClaude() (string, error) {
 		text += "\n  ! Claude Code 가 설치되어 있지 않습니다. 설치하거나 /api 에서 OpenAI 호환 API 를 골라 주세요."
 	}
 	return text, nil
+}
+
+// notChatModel 은 이름만 봐도 대화에 쓰지 않는 모델인지다. 목록을 줄이는 데만 쓰고, 이름을 직접 넣으면 무엇이든 쓸 수 있다.
+func notChatModel(id string) bool {
+	l := strings.ToLower(id)
+	for _, w := range []string{"embed", "tts", "whisper", "transcribe", "audio", "realtime", "image", "dall-e", "sora", "moderation", "rerank"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // apiKeyName 은 키체인에서 API 키를 찾는 이름이다.
@@ -1200,6 +1211,61 @@ func runChat(o chatOpts) error {
 				return text, nil
 			}
 			return fmt.Sprintf("✓ 새 페이지를 만들고 작업 중인 페이지로 정했습니다: %v번 「%v」 (%v)", m["canvas_id"], m["name"], m["quarter"]), nil
+		},
+		Models: func() ([]chat.Page, string, string, error) {
+			c, err := config.Load()
+			if err != nil {
+				return nil, "", "", err
+			}
+			if !c.UseAPI() {
+				cur := c.Model
+				if cur == "" {
+					cur = "default"
+				}
+				return []chat.Page{
+					{ID: "default", Name: "default", Info: "Claude Code 의 기본 모델"},
+					{ID: "opus", Name: "opus", Info: "가장 꼼꼼합니다. 느리고 비쌉니다"},
+					{ID: "sonnet", Name: "sonnet", Info: "빠르기와 꼼꼼함의 균형"},
+					{ID: "haiku", Name: "haiku", Info: "가장 빠릅니다. 긴 분석에는 약합니다"},
+				}, cur, "Claude Code 로 답합니다. 모델을 고릅니다", nil
+			}
+			title := fmt.Sprintf("%s 의 모델을 고릅니다 (지금: %s)", apiHost(c.APIBase), c.APIModel)
+			key, _ := keychain.Get(apiKeyName)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			ids, err := llm.Models(ctx, c.APIBase, key)
+			if err != nil {
+				return nil, c.APIModel, title, err
+			}
+			sort.Strings(ids)
+			items := make([]chat.Page, 0, len(ids))
+			for _, id := range ids {
+				// 대화용이 아닌 것이 이름에 드러난 모델(임베딩, 음성, 그림 등)은 목록에서 뺀다. 지금 쓰는 모델은 늘 보인다.
+				if id != c.APIModel && notChatModel(id) {
+					continue
+				}
+				items = append(items, chat.Page{ID: id, Name: id})
+			}
+			return items, c.APIModel, title, nil
+		},
+		SetModel: func(id string) (string, error) {
+			c, err := config.Load()
+			if err != nil {
+				return "", err
+			}
+			if c.UseAPI() {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					return "", errors.New("모델 이름을 넣어 주세요")
+				}
+				c.APIModel = id
+				if err := c.Save(); err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.", apiHost(c.APIBase), id), nil
+			}
+			once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
+			return chatWords(capture(func() error { return runModel([]string{id}) })), nil
 		},
 		Agent: &chat.AgentSetup{
 			State: func() chat.AgentState {
