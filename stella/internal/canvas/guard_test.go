@@ -162,3 +162,20 @@ func TestLabel(t *testing.T) {
 		}
 	}
 }
+
+// 키 이름의 닮은 글자(ſ, 대문자)로 확인을 비켜 가지 못한다. 도구가 입력을 다시 읽을 때 그런 키도 canvas_id 로 맞춰 읽기 때문이다.
+func TestCanvasIDLookalikeKeyRefused(t *testing.T) {
+	e := agentEnv(t)
+	e.current, e.name = "7", "검토 판"
+	for _, args := range []string{`{"text":"메모","canvaſ_id":"8"}`, `{"text":"메모","CANVAS_ID":"8"}`, `{"text":"메모","canvas_id":"7","Canvas_Id":"8"}`, `{"text":"메모","canvas_id":"7","canvaſ_id":"L0123abcd"}`} {
+		if _, err := e.call("add_memo", args); err == nil || !strings.Contains(err.Error(), "canvas_id") {
+			t.Errorf("%s: 닮은 키를 막지 않았습니다: %v", args, err)
+		}
+	}
+	if _, err := e.call("open_canvas", `{"canvaſ_id":"8"}`); err == nil {
+		t.Error("읽는 도구에서도 닮은 키를 막아야 합니다")
+	}
+	if len(e.f.posts) != 0 {
+		t.Fatalf("막은 쓰기가 서버로 갔습니다: %v", e.f.posts)
+	}
+}

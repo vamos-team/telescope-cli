@@ -477,3 +477,55 @@ func TestPlaceWideCharAtEdge(t *testing.T) {
 		t.Errorf("(%d,%d)", r, c)
 	}
 }
+
+// 표가 창보다 넓어도 숫자 칸은 자르지 않는다. 글이 든 넓은 열부터 줄이고, 그래도 안 되면 줄마다 풀어 적는다.
+func TestTableNeverCutsNumbers(t *testing.T) {
+	md := "| 회사 | 영업이익 | 비고 |\n|---|---|---|\n| SKT | 1조 732억원 | 일회성 비용이 반영되어 전년보다 크게 줄었습니다 |\n| KT | - | 해당 없음 |\n| LGU+ | 8,921억원 | 5G 가입자 증가 |"
+	out := RenderWidth(md, false, 60)
+	for _, want := range []string{"1조 732억원", "8,921억원", "영업이익"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("숫자 열이 잘렸습니다(%q 없음):\n%s", want, out)
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if width(l) > 60 {
+			t.Errorf("줄이 창을 넘습니다(%d칸): %q", width(l), l)
+		}
+	}
+	// 숫자 열만으로 창을 넘으면 표를 그리지 않고 풀어 적는다. 값은 하나도 잘리지 않는다.
+	wide := "| 계정 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |\n|---|---|---|---|---|---|---|\n| 영업수익 | 16조 7,486억원 | 17조 3,050억원 | 17조 6,085억원 | 17조 9,406억원 | 14조 3,726억원 | 4조 4,973억원 |\n| 영업이익 | 1조 3,872억원 | 1조 6,121억원 | 1조 7,532억원 | 1조 8,234억원 | 1조 732억원 | 5,523억원 |"
+	out = RenderWidth(wide, false, 80)
+	for _, want := range []string{"영업수익", "영업이익", "16조 7,486억원", "4조 4,973억원", "5,523억원", "2026"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("풀어 적은 표에 %q 가 없습니다:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "…") {
+		t.Errorf("값이 잘렸습니다:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if width(l) > 80 {
+			t.Errorf("줄이 창을 넘습니다(%d칸): %q", width(l), l)
+		}
+	}
+}
+
+// 대화 밖에서 고르게 되어 있는 화면(터미널이 아님)에서는 /api 가 지금 상태만 알린다.
+func TestAPICommandWithoutTerminal(t *testing.T) {
+	var out bytes.Buffer
+	s := &Session{
+		Version: "t", User: "가나", Out: &out, In: strings.NewReader("/api\nexit\n"),
+		Canvas:  func() (string, string) { return "", "" },
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		Agent: &AgentSetup{State: func() AgentState {
+			return AgentState{Kind: "api", Base: "https://host/v1", Model: "시험-모델", HasKey: true}
+		}},
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "지금 답하는 모델: OpenAI 호환 API · 시험-모델") || !strings.Contains(got, "stella api") {
+		t.Errorf("화면 = %s", got)
+	}
+}

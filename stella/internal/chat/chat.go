@@ -68,6 +68,8 @@ type Session struct {
 	// NewPage 는 새 페이지를 만들어 작업 중인 페이지로 정하고 알릴 글을 돌려준다.
 	// local 이면 내 컴퓨터 페이지를 만들고, from 이 있으면 그 페이지의 카드와 연결을 복사해 온다.
 	NewPage func(name string, local bool, from string) (string, error)
+	// Agent 는 답하는 모델(Claude Code 또는 OpenAI 호환 API)을 고르는 일들이다. nil 이면 대화 안에서 바꿀 수 없다.
+	Agent *AgentSetup
 	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
 	Cites func(ctx context.Context, cites []Cite) []Evidence
 
@@ -369,6 +371,7 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /model sonnet   모델을 바꿉니다 (opus, sonnet, haiku, default)
 
   계정과 폴더
+    /api            무엇으로 답할지 고릅니다 (Claude Code 또는 OpenAI 호환 API. 주소, 모델, 키)
     /login          로그인합니다 (다른 사번으로 바꿀 때도 씁니다)
     /folder         사내 자료 폴더와 보고서 저장 폴더를 목록에서 펼쳐 가며 고릅니다
     /folder 경로    사내 자료 폴더를 바로 정합니다 (none 을 넣으면 쓰지 않습니다)
@@ -533,6 +536,7 @@ func (s *Session) Run(live bool) error {
 	defer ed.restore()
 	resume := ""
 	var asked []string // 이 대화에서 에이전트에게 보낸 차례마다 사용자가 친 글(0 번이 가장 최근). 질문이 아닌 차례는 빈 글
+	s.firstAgent(ed, st, live)
 	for {
 		prompt := s.prompt(st, live)
 		hint := ""
@@ -622,6 +626,14 @@ func (s *Session) Run(live bool) error {
 				} else {
 					fmt.Fprintln(s.Out)
 				}
+				continue
+			case "/api", "/agent", "/모델서버":
+				if s.agentSetup(ed, st, live) {
+					// 답하는 모델이 바뀌었으니 대화를 새로 시작한다(앞의 대화는 이전 모델 쪽에 있다).
+					resume, asked = "", nil
+					s.note(st, noteInfo, "대화를 새로 시작합니다.")
+				}
+				fmt.Fprintln(s.Out)
 				continue
 			case "/folder", "/폴더":
 				s.folder(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))

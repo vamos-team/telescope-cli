@@ -84,6 +84,13 @@ func (s *svc) guard(t tool.Tool) tool.Tool {
 				return nil, fmt.Errorf("입력을 읽지 못했습니다: %v", err)
 			}
 		}
+		// 도구는 입력을 구조체로 다시 읽는데, encoding/json 은 키의 대소문자와 닮은 글자(ſ, K)를 접어서 맞춘다.
+		// "canvaſ_id" 같은 키가 그대로 넘어가면 아래에서 확인한 번호 대신 그 값이 쓰이므로, 정확한 이름이 아니면 받지 않는다.
+		for k := range args {
+			if k != "canvas_id" && strings.EqualFold(k, "canvas_id") {
+				return nil, errors.New("canvas_id 는 정확히 그 이름으로만 넣을 수 있습니다")
+			}
+		}
 		var given flexID
 		if v, ok := args["canvas_id"]; ok {
 			if err := json.Unmarshal(v, &given); err != nil {

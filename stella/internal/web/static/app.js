@@ -2863,7 +2863,7 @@
   // 행마다 단위가 오지 않아(표 하나에 단위 하나) 계정 이름으로 가린다. "보통주 당기순이익"처럼 "주"와 "당기"가 붙은 것은 주당이 아니다.
   function keepUnit(label) {
     var l = str(label).replace(/주\s*당기/g, "");
-    return /주당|\b(EPS|BPS|DPS)\b|주식\s*수|주식의\s*수|발행주식|\(주\)|%|(율|비율|배수)\s*(\([^)]*\))?\s*$/i.test(l);
+    return /주당|\b(EPS|BPS|DPS)\b|주식\s*수|주식의\s*수|발행주식|수\s*\(주\)\s*$|\(%\)\s*$|%\s*$|(율|비율|배수)\s*(\([^)]*\))?\s*$/i.test(l);
   }
   function scaler(t, cols, pick) {
     var base = str(t.unit).replace(/\s/g, ""), mult = WON[base], choice = $("unit").value;
