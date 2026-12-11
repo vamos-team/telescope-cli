@@ -154,3 +154,61 @@ func (s *Session) firstAgent(ed *lineEditor, st style, live bool) {
 	}
 	fmt.Fprintln(s.Out)
 }
+
+// modelPick 은 모델을 바꾼다. 이름을 붙였으면 바로 바꾸고, 아니면 목록에서 고른다.
+// 목록은 지금 답하는 방식에 맞춰 온다: Claude Code 면 그 모델들, API 면 서버가 주는 모델들.
+func (s *Session) modelPick(ed *lineEditor, st style, live bool, name string) bool {
+	set := func(id string) bool {
+		text, err := s.SetModel(id)
+		if err != nil {
+			s.note(st, noteErr, s.Explain(err))
+			return false
+		}
+		s.show(st, text)
+		return true
+	}
+	if name != "" {
+		return set(name)
+	}
+	p := s.spin(st, live, "모델 목록을 받습니다", false)
+	items, cur, title, err := s.Models()
+	p.quit()
+	if err != nil {
+		// 목록을 주지 않는 서버에서는 이름을 직접 받는다
+		s.note(st, noteInfo, s.Explain(err))
+		items = nil
+	}
+	if !live {
+		if title != "" {
+			s.show(st, title)
+		}
+		s.show(st, "바꾸려면: /model <이름>")
+		return false
+	}
+	const typed, other = "\x00typed", "\x00api"
+	items = append(items, Page{ID: typed, Name: "이름을 직접 입력", Info: "목록에 없는 모델을 씁니다"})
+	if s.Agent != nil {
+		items = append(items, Page{ID: other, Name: "답하는 방식 바꾸기", Info: "Claude Code 와 OpenAI 호환 API 사이에서 고릅니다 (/api)"})
+	}
+	i := ed.pickWith(title, items, cur, "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 모델)")
+	if i < 0 {
+		s.note(st, noteInfo, "바꾸지 않았습니다.")
+		return false
+	}
+	switch items[i].ID {
+	case typed:
+		id, ok := s.ask(ed, live, "모델 이름", "")
+		if !ok || id == "" {
+			s.note(st, noteInfo, "바꾸지 않았습니다.")
+			return false
+		}
+		return set(id)
+	case other:
+		return s.agentSetup(ed, st, live)
+	}
+	if items[i].ID == cur {
+		s.note(st, noteInfo, "이미 그 모델입니다.")
+		return false
+	}
+	return set(items[i].ID)
+}

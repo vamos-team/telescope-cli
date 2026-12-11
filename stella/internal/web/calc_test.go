@@ -183,7 +183,9 @@ func runJS(t *testing.T, names []string, expr string, out any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := "function str(v) { return v === undefined || v === null ? \"\" : String(v); }\n"
+	// 회사와 연도는 화면이 telescope 에서 읽어 채운다. 시험에서는 읽어 온 것으로 둔다.
+	src := "globalThis.COMPANIES = [\"SKT\", \"KT\", \"LGU+\"]; globalThis.YEARS = [2021, 2022, 2023, 2024, 2025];\n" +
+		"function str(v) { return v === undefined || v === null ? \"\" : String(v); }\n"
 	for _, n := range names {
 		src += jsFunc(t, string(b), n) + "\n"
 	}

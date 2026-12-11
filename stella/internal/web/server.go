@@ -164,6 +164,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out, err = s.search(ctx, r.URL.Query())
 	case r.Method == http.MethodGet && r.URL.Path == "/api/table":
 		out, err = s.tool(ctx, "get_filing_table", map[string]any{"tableId": r.URL.Query().Get("id"), "maxRows": 200})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/scope":
+		// 회사 목록과 연도 범위는 화면에 적어 두지 않고 telescope 가 가진 것을 읽어 온다
+		out, err = s.tool(ctx, "list_coverage", map[string]any{})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/metric-keys":
 		out, err = s.tool(ctx, "list_metric_keys", map[string]any{})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/metrics":

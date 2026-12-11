@@ -529,3 +529,32 @@ func TestAPICommandWithoutTerminal(t *testing.T) {
 		t.Errorf("화면 = %s", got)
 	}
 }
+
+// /model 에 이름을 붙이면 바로 바꾸고, 터미널이 아닌 곳에서는 목록 대신 지금 상태와 쓰는 법을 알린다.
+func TestModelCommand(t *testing.T) {
+	var out bytes.Buffer
+	var set []string
+	s := &Session{
+		Version: "t", User: "가나", Out: &out, In: strings.NewReader("/model 시험-모델-2\n/model\nexit\n"),
+		Canvas:  func() (string, string) { return "", "" },
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		Models: func() ([]Page, string, string, error) {
+			return []Page{{ID: "시험-모델-1", Name: "시험-모델-1"}}, "시험-모델-1", "host 의 모델을 고릅니다 (지금: 시험-모델-1)", nil
+		},
+		SetModel: func(id string) (string, error) {
+			set = append(set, id)
+			return "✓ 이제 " + id + " 모델로 답합니다.", nil
+		},
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if len(set) != 1 || set[0] != "시험-모델-2" || !strings.Contains(got, "✓ 이제 시험-모델-2 모델로 답합니다.") {
+		t.Errorf("바꾼 모델 %v, 화면 %s", set, got)
+	}
+	if !strings.Contains(got, "지금: 시험-모델-1") || !strings.Contains(got, "/model <이름>") {
+		t.Errorf("목록 없이 알리는 글이 없습니다: %s", got)
+	}
+}

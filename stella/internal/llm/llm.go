@@ -376,3 +376,38 @@ func Probe(ctx context.Context, base, key, model string) (string, bool) {
 	}
 	return "모델 서버에는 연결했지만 " + model + " 라는 모델이 목록에 없습니다. /api 에서 이름을 확인해 주세요.", false
 }
+
+// Models 는 모델 서버가 주는 모델 이름 목록이다. 목록을 주지 않는 서버면 오류다.
+func Models(ctx context.Context, base, key string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(base), "/")+"/models", nil)
+	if err != nil {
+		return nil, errors.New("API 주소가 올바르지 않습니다")
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return nil, errors.New("모델 서버에 연결하지 못했습니다. 주소와 네트워크를 확인해 주세요")
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return nil, errors.New("모델 서버가 API 키를 받지 않았습니다. /api 에서 키를 다시 넣어 주세요")
+	}
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if resp.StatusCode >= 300 || json.Unmarshal(raw, &list) != nil || len(list.Data) == 0 {
+		return nil, errors.New("모델 서버가 모델 목록을 주지 않았습니다")
+	}
+	out := make([]string, 0, len(list.Data))
+	for _, m := range list.Data {
+		if m.ID != "" {
+			out = append(out, m.ID)
+		}
+	}
+	return out, nil
+}

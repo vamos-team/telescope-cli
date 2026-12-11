@@ -68,6 +68,12 @@ type Session struct {
 	// NewPage 는 새 페이지를 만들어 작업 중인 페이지로 정하고 알릴 글을 돌려준다.
 	// local 이면 내 컴퓨터 페이지를 만들고, from 이 있으면 그 페이지의 카드와 연결을 복사해 온다.
 	NewPage func(name string, local bool, from string) (string, error)
+	// Engine 은 지금 무엇으로 답하는지를 첫 화면에 보일 말로 돌려준다(예: "Claude Code · sonnet", "gpt-6.1-terra · api.openai.com").
+	Engine func() string
+	// Models 는 지금 고를 수 있는 모델 목록과 지금 모델, 목록 위에 보일 한 줄을 돌려준다. nil 이면 /model 은 글로만 알린다.
+	Models func() (items []Page, current, title string, err error)
+	// SetModel 은 모델을 바꾸고 알릴 글을 돌려준다.
+	SetModel func(id string) (string, error)
 	// Agent 는 답하는 모델(Claude Code 또는 OpenAI 호환 API)을 고르는 일들이다. nil 이면 대화 안에서 바꿀 수 없다.
 	Agent *AgentSetup
 	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
@@ -367,8 +373,8 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
 
   대화
     /refresh        대화를 새로 시작합니다 (앞의 대화를 잊습니다. 페이지는 그대로입니다)
-    /model          지금 모델을 봅니다
-    /model sonnet   모델을 바꿉니다 (opus, sonnet, haiku, default)
+    /model          모델을 목록에서 고릅니다 (API 로 답할 때는 그 서버의 모델 목록이 뜹니다)
+    /model 이름     그 모델로 바로 바꿉니다
 
   계정과 폴더
     /api            무엇으로 답할지 고릅니다 (Claude Code 또는 OpenAI 호환 API. 주소, 모델, 키)
@@ -523,6 +529,15 @@ func (s *Session) Run(live bool) error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
+	// 화면에 찍는 글을 적어 둔다. 창 크기가 바뀌면 화면을 비우고 이 기록을 새 폭으로 다시 찍는다
+	// (입력 칸과 고르기 목록은 적지 않고 그때 새로 그린다).
+	screen := s.Out
+	var rec *tape
+	if live {
+		rec = &tape{w: screen}
+		s.Out = rec
+		defer func() { s.Out = screen }()
+	}
 	hasCanvas := s.banner(st, live)
 	select {
 	case <-sig:
@@ -532,7 +547,7 @@ func (s *Session) Run(live bool) error {
 	default:
 	}
 	first := true // 첫 화면의 번호는 첫 입력에서만 듣는다. 그 뒤의 "1" 은 에이전트에게 하는 대답일 수 있다
-	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out, color: s.Color}
+	ed := &lineEditor{in: bufio.NewReader(s.In), out: screen, color: s.Color, tape: rec}
 	defer ed.restore()
 	resume := ""
 	var asked []string // 이 대화에서 에이전트에게 보낸 차례마다 사용자가 친 글(0 번이 가장 최근). 질문이 아닌 차례는 빈 글
@@ -627,6 +642,12 @@ func (s *Session) Run(live bool) error {
 					fmt.Fprintln(s.Out)
 				}
 				continue
+			case "/model", "/모델":
+				if s.Models != nil && s.SetModel != nil {
+					s.modelPick(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))
+					fmt.Fprintln(s.Out)
+					continue
+				}
 			case "/api", "/agent", "/모델서버":
 				if s.agentSetup(ed, st, live) {
 					// 답하는 모델이 바뀌었으니 대화를 새로 시작한다(앞의 대화는 이전 모델 쪽에 있다).

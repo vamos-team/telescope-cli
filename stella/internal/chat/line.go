@@ -26,6 +26,9 @@ type lineEditor struct {
 	// frame 이 있으면 입력 줄을 위아래 선으로 감싸고, 아래 선 밑에 frame 이 돌려준 한 줄을 보인다.
 	frame func(w int) string
 	hint  string // 고르는 목록 아래에 보일 안내. 비면 페이지 목록의 안내를 쓴다
+	// tape 가 있으면 창 크기가 바뀔 때 화면을 비우고 적어 둔 글을 다시 찍은 뒤 입력 칸을 새로 그린다.
+	// 입력을 끝낸 줄은 여기에 적어 다음에 다시 찍을 때도 보이게 한다.
+	tape *tape
 
 	// 아래는 입력 칸이 열려 있는 동안 다른 고루틴(Ctrl-C 를 받는 쪽)이 건드린다. lmu 로 지킨다.
 	lmu       sync.Mutex
@@ -106,7 +109,7 @@ var commands = []command{
 	{"/report", "3사 수익성 비교", "페이지 내용으로 보고서 만들기 (그림과 표가 든 파일을 브라우저에 띄웁니다)"},
 	{"/reports", "", "지난 보고서를 목록에서 골라 브라우저로 열기 (\"/reports 폴더\"는 보고서 폴더를 엽니다)"},
 	{"/share", "", "이 페이지를 함께 쓰는 사람 보기 (telescope 페이지만)"},
-	{"/model", "sonnet", "지금 모델 보기. 이름을 붙이면 바꿉니다 (opus, sonnet, haiku, default)"},
+	{"/model", "sonnet", "모델을 목록에서 고르기. 이름을 붙이면 바로 바꿉니다"},
 	{"/refresh", "", "대화 새로 시작 (앞의 대화를 잊습니다. 페이지는 그대로입니다)"},
 	{"/folder", "", "사내 자료 폴더와 보고서 저장 폴더를 목록에서 골라 정하기"},
 	{"/api", "", "무엇으로 답할지 고르기 (Claude Code 또는 OpenAI 호환 API. 주소·모델·키를 여기서 넣습니다)"},
@@ -414,6 +417,14 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		closing = true
 		draw()
 		fmt.Fprint(e.out, "\n")
+		if e.tape != nil { // 화면에 남긴 그대로(위 선과 친 글) 적어 둔다
+			_, w := size()
+			rec := ""
+			if e.frame != nil {
+				rec = e.rule(w) + "\n"
+			}
+			e.tape.keep([]byte(rec + prompt + string(buf) + "\n"))
+		}
 	}
 	set := func(s string) { buf = []rune(s); pos = len(buf) }
 	// 입력 칸이 열린 동안 Ctrl-C 를 받는 쪽이 친 글을 지우거나 안내를 띄울 수 있게 한다.
@@ -430,22 +441,38 @@ func (e *lineEditor) read(prompt string) (string, error) {
 	draw()
 	e.lmu.Unlock()
 	// 창 크기가 바뀌면 바로 지금 폭으로 다시 그린다
+	// 끄는 동안 신호가 잇달아 오므로 잠깐 멎은 뒤에 한 번만 다시 그린다.
+	var settle *time.Timer
 	stopResize := onResize(func() {
 		e.lmu.Lock()
 		defer e.lmu.Unlock()
-		if e.repaint == nil {
-			return
+		if settle != nil {
+			settle.Stop()
 		}
-		// 커서 자리를 묻는다. 답(ESC[줄;칸R)은 글쇠처럼 들어와 handle 이 받는다. 답이 없는 터미널이면 잠시 뒤 그냥 그린다
-		asking = true
-		fmt.Fprint(e.out, "\033[6n")
-		time.AfterFunc(250*time.Millisecond, func() {
+		settle = time.AfterFunc(80*time.Millisecond, func() {
 			e.lmu.Lock()
 			defer e.lmu.Unlock()
-			if asking && e.repaint != nil {
-				asking = false
-				e.repaint()
+			if e.repaint == nil {
+				return
 			}
+			if e.tape != nil {
+				// 화면을 비우고 처음부터 다시 찍는다. 터미널이 줄을 어떻게 다시 접었든 상관이 없다.
+				e.tape.replay()
+				drawn, atRow, asking = false, 0, false
+				e.repaint()
+				return
+			}
+			// 다시 찍을 기록이 없으면 커서 자리를 물어 그 자리에서 다시 그린다. 답(ESC[줄;칸R)은 글쇠처럼 들어와 handle 이 받는다
+			asking = true
+			fmt.Fprint(e.out, "\033[6n")
+			time.AfterFunc(250*time.Millisecond, func() {
+				e.lmu.Lock()
+				defer e.lmu.Unlock()
+				if asking && e.repaint != nil {
+					asking = false
+					e.repaint()
+				}
+			})
 		})
 	})
 	defer stopResize()
@@ -722,22 +749,38 @@ func (e *lineEditor) pickKeys(title string, pages []Page, current string, keys m
 		drawn = nil
 	}
 	draw()
+	var settle *time.Timer
 	stopResize := onResize(func() {
 		dmu.Lock()
 		defer dmu.Unlock()
-		if drawn == nil {
-			return
+		if settle != nil {
+			settle.Stop()
 		}
-		asking = true
-		fmt.Fprint(e.out, "\033[6n") // 커서 자리를 묻는다. 답이 없으면 잠시 뒤 그냥 그린다
-		time.AfterFunc(250*time.Millisecond, func() {
+		settle = time.AfterFunc(80*time.Millisecond, func() {
 			dmu.Lock()
-			again := asking && drawn != nil
-			asking = false
-			dmu.Unlock()
-			if again {
-				draw()
+			if drawn == nil {
+				dmu.Unlock()
+				return
 			}
+			if e.tape != nil {
+				e.tape.replay() // 화면을 비우고 다시 찍은 뒤 목록을 새로 그린다
+				drawn, atRow, asking = drawn[:0], 0, false
+				dmu.Unlock()
+				draw()
+				return
+			}
+			asking = true
+			fmt.Fprint(e.out, "\033[6n") // 커서 자리를 묻는다. 답이 없으면 잠시 뒤 그냥 그린다
+			dmu.Unlock()
+			time.AfterFunc(250*time.Millisecond, func() {
+				dmu.Lock()
+				again := asking && drawn != nil
+				asking = false
+				dmu.Unlock()
+				if again {
+					draw()
+				}
+			})
 		})
 	})
 	defer stopResize()

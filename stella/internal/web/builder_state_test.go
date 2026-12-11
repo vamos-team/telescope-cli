@@ -91,6 +91,7 @@ function newP() {
 func TestBuilderReopenKeepsEdits(t *testing.T) {
 	prelude := `
 var state = { byId: { a: { card_id: "a", kind: "memo" }, b: { card_id: "b", kind: "memo" }, c: { card_id: "c", kind: "memo" } } };
+var COMPANIES = ["SKT", "KT", "LGU+"], YEARS = [2021, 2022, 2023, 2024, 2025];
 var BLD = { cmp: { max: 2 }, viz: { max: 4 } };
 var bld = { keys: [], tables: {} };
 var drawn = [], said = [];
