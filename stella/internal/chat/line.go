@@ -316,8 +316,8 @@ func (e *lineEditor) read(prompt string) (string, error) {
 	pos := 0
 	// 지난번에 그린 것. 창 크기가 바뀌면 터미널이 이미 그린 줄을 새 폭으로 다시 접으므로,
 	// 지우러 올라갈 줄 수는 지금 폭으로 다시 센다. lastLine 은 입력 줄 맨 앞에서 커서까지의 글, lastNext 는 커서 자리의 글자(drawn 이 false 면 아직 안 그림),
-	// ruleW 는 위 선의 칸 수다.
-	lastLine, lastNext, drawn, ruleW := "", rune(0), false, 0
+	lastLine, lastNext, drawn := "", rune(0), false
+	var headW []int // 입력 줄 위에 그린 줄(선, 안내 줄, 선)마다의 칸 수
 	// 창이 좁아져 아래 목록이 화면보다 길게 다시 접히면 터미널이 위를 밀어 올려, 셈한 만큼 올라갈 자리가 없다.
 	// 그래서 창 크기가 바뀌면 터미널에 커서가 몇째 줄인지 물어(asking) 그 줄(atRow)보다 더 올라가지 않는다.
 	atRow, asking := 0, false
@@ -340,8 +340,8 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		var b strings.Builder
 		if drawn {
 			up, _ := place(lastLine, lastNext, w)
-			if ruleW > 0 {
-				up += rowsAt(ruleW, w)
+			for _, hw := range headW {
+				up += rowsAt(hw, w)
 			}
 			if atRow > 0 && up > atRow-1 {
 				up = atRow - 1 // 화면 밖으로 밀려난 줄은 지울 수 없으니 화면 맨 위부터 다시 그린다
@@ -351,10 +351,19 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			}
 		}
 		b.WriteString("\r\033[J")
+		// 입력 칸의 선과 안내 줄은 모두 입력 줄 위에 둔다. 창이 좁아지면 터미널이 긴 줄을 다시 접는데,
+		// 커서 아래의 줄이 접힐 때 커서를 아래로 미는 터미널(xterm.js)이 있어, 아래에 긴 줄을 두면 지울 자리를 놓쳐
+		// 다시 그릴 때마다 선이 한 줄씩 쌓인다. 위에 둔 줄은 어느 터미널에서나 접힌 만큼 커서도 함께 내려간다.
+		headW = headW[:0]
 		if e.frame != nil {
-			r := e.rule(w) // 위 선도 지금 폭으로 다시 그린다
-			ruleW = width(visible(r))
-			b.WriteString(r + "\r\n")
+			head := []string{e.rule(w)}
+			if !closing { // 입력을 끝낸 뒤에는 선 하나와 친 글만 남긴다
+				head = append(head, e.frame(w), e.rule(w))
+			}
+			for _, l := range head {
+				headW = append(headW, width(visible(l)))
+				b.WriteString(l + "\r\n")
+			}
 		}
 		b.WriteString(prompt + string(buf))
 		line := visible(prompt) + string(buf[:pos])
@@ -370,15 +379,10 @@ func (e *lineEditor) read(prompt string) (string, error) {
 		// 입력 줄 아래에 그릴 것들: 감싸는 선, 그 밑의 안내 한 줄 또는 명령 목록.
 		// 커서는 다시 입력 줄로 올린다. 다음에 그릴 때 \033[J 가 지운다.
 		var below []string
-		if e.frame != nil && !closing {
-			below = append(below, e.rule(w))
-		}
 		if found, picking := current(); len(found) > 0 {
 			// 목록은 화면 높이 안에 든다. 넘치면 터미널이 밀어 올려 지우러 올라갈 자리가 어긋난다
 			room := height - 1 - endRow - 1 - len(below)
-			if ruleW > 0 {
-				room -= rowsAt(ruleW, w)
-			}
+			room -= len(headW)
 			// 화면의 절반 남짓만 쓴다. 창이 좁아지면 터미널이 목록을 두 배 높이로 다시 접는데,
 			// 그때도 화면 안에 들어야 입력 칸 위가 화면 밖으로 밀려나지 않고 깨끗이 다시 그려진다
 			room = min(room, max(5, height/2-3))
@@ -390,8 +394,6 @@ func (e *lineEditor) read(prompt string) (string, error) {
 			} else {
 				below = append(below, "  "+n)
 			}
-		} else if e.frame != nil && !closing {
-			below = append(below, e.frame(w))
 		}
 		if len(below) > 0 {
 			for _, l := range below {
