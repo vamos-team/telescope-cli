@@ -397,6 +397,11 @@ func (s *svc) create(ctx context.Context, raw json.RawMessage) (any, error) {
 			return nil, errors.New("where 에 telescope(서버 페이지) 또는 local(내 컴퓨터 페이지)을 넣어 주세요. 어디에 만들지 밝혀야 만듭니다")
 		}
 	}
+	if s.pages.Agent && strings.TrimSpace(in.Where) == "telescope" {
+		if err := s.confirm(ctx, "create_canvas", "새 telescope 페이지", raw); err != nil {
+			return nil, err
+		}
+	}
 	switch strings.TrimSpace(in.Where) {
 	case "local":
 		return s.createLocal(ctx, in.Name, in.Quarter, string(in.From))
