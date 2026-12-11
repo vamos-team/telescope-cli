@@ -161,3 +161,50 @@ func TestShrinkOldToolResults(t *testing.T) {
 		t.Errorf("오래된 것부터 줄이고 최근 것은 남겨야 합니다: 첫 %d자, 끝 %d자", len(hist[0].Content), len(hist[11].Content))
 	}
 }
+
+// 추론 강도를 켠 채로는 도구를 받지 않는 서버는 안내대로 none 으로 한 번 더 보내고, 그 뒤로는 처음부터 none 으로 보낸다.
+func TestReasoningEffortFallback(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		if body["reasoning_effort"] != "none" {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":{"message":"Function tools with reasoning_effort are not supported. Set reasoning_effort to 'none'."}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "답"}}}})
+	}))
+	defer srv.Close()
+	var calls []string
+	for i := 0; i < 2; i++ {
+		res, err := Run(context.Background(), Options{Base: srv.URL + "/v1", Model: "추론모델", Prompt: "질문", Tools: tools(&calls)})
+		if err != nil || res.Text != "답" {
+			t.Fatalf("%d번째: %v %+v", i+1, err, res)
+		}
+	}
+	if len(bodies) != 3 || bodies[0]["reasoning_effort"] != nil || bodies[1]["reasoning_effort"] != "none" || bodies[2]["reasoning_effort"] != "none" {
+		t.Errorf("요청 %d번: %v", len(bodies), bodies)
+	}
+}
+
+func TestProbe(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			w.WriteHeader(401)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"모델-가"},{"id":"모델-나"}]}`))
+	}))
+	defer srv.Close()
+	for _, c := range []struct {
+		key, model, want string
+		ok               bool
+	}{{"test-key", "모델-나", "모델-나 모델이 있습니다", true}, {"test-key", "없는모델", "목록에 없습니다", false}, {"틀린키", "모델-나", "키를 받지 않았습니다", false}, {"", "모델-나", "키를 요구합니다", false}} {
+		text, ok := Probe(context.Background(), srv.URL+"/v1", c.key, c.model)
+		if ok != c.ok || !strings.Contains(text, c.want) {
+			t.Errorf("Probe(%q, %q) = %q, %v", c.key, c.model, text, ok)
+		}
+	}
+}

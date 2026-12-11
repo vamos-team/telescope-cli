@@ -509,3 +509,23 @@ func TestTableNeverCutsNumbers(t *testing.T) {
 		}
 	}
 }
+
+// 대화 밖에서 고르게 되어 있는 화면(터미널이 아님)에서는 /api 가 지금 상태만 알린다.
+func TestAPICommandWithoutTerminal(t *testing.T) {
+	var out bytes.Buffer
+	s := &Session{
+		Version: "t", User: "가나", Out: &out, In: strings.NewReader("/api\nexit\n"),
+		Canvas:  func() (string, string) { return "", "" },
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		Agent: &AgentSetup{State: func() AgentState {
+			return AgentState{Kind: "api", Base: "https://host/v1", Model: "시험-모델", HasKey: true}
+		}},
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "지금 답하는 모델: OpenAI 호환 API · 시험-모델") || !strings.Contains(got, "stella api") {
+		t.Errorf("화면 = %s", got)
+	}
+}

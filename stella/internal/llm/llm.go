@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"stella/internal/tool"
@@ -67,6 +68,9 @@ const (
 	maxToolChars = 60_000  // 도구 결과 하나를 모델에 돌려줄 때의 글자 수 상한
 	maxChars     = 400_000 // 대화 전체의 글자 수가 이보다 커지면 오래된 도구 결과부터 줄인다
 )
+
+// noReasoning 은 추론 강도를 꺼야 도구를 받는다고 알려 온 서버와 모델이다(이 실행 동안만 기억한다).
+var noReasoning sync.Map
 
 var thinkRe = regexp.MustCompile(`(?s)<think>.*?</think>`)
 
@@ -226,6 +230,11 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 		body[k] = v
 	}
 	body["model"], body["messages"] = o.Model, msgs
+	if _, set := body["reasoning_effort"]; !set {
+		if _, off := noReasoning.Load(o.Base + "\x00" + o.Model); off {
+			body["reasoning_effort"] = "none"
+		}
+	}
 	if len(defs) > 0 {
 		body["tools"] = defs
 	}
@@ -278,6 +287,15 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 				last = fmt.Errorf("모델 서버가 지금 답하지 못합니다(%d): %s", resp.StatusCode, msg)
 				continue
 			}
+			// 추론 강도를 켠 채로는 도구를 받지 않는 모델이 있다(서버가 none 으로 두라고 알려 준다). 그대로 따라 한 번 더 보낸다.
+			if _, set := body["reasoning_effort"]; resp.StatusCode == 400 && !set && strings.Contains(msg, "reasoning_effort") && strings.Contains(msg, "none") {
+				noReasoning.Store(o.Base+"\x00"+o.Model, true)
+				body["reasoning_effort"] = "none"
+				if payload, err = json.Marshal(body); err == nil {
+					try--
+					continue
+				}
+			}
 			return Message{}, "", fmt.Errorf("모델 서버가 요청을 받지 않았습니다(%d): %s", resp.StatusCode, msg)
 		}
 		if len(w.Choices) == 0 {
@@ -316,4 +334,45 @@ func serverMessage(e json.RawMessage, raw []byte) string {
 		msg = "서버가 이유를 알려 주지 않았습니다"
 	}
 	return msg
+}
+
+// Probe 는 주소와 키로 모델 서버에 닿는지 보고, 모델 이름이 목록에 있는지 확인한다.
+// 돌려주는 글은 사용자에게 그대로 보인다. 목록을 주지 않는 서버도 있어, 그때는 ok 를 참으로 두고 그렇게 알린다.
+func Probe(ctx context.Context, base, key, model string) (string, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(base), "/")+"/models", nil)
+	if err != nil {
+		return "주소가 올바르지 않습니다. https://host/v1 모양으로 넣어 주세요.", false
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return "모델 서버에 연결하지 못했습니다. 주소와 네트워크를 확인해 주세요.", false
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	switch {
+	case resp.StatusCode == 401 || resp.StatusCode == 403:
+		if key == "" {
+			return "모델 서버가 키를 요구합니다. /api 에서 API 키를 넣어 주세요.", false
+		}
+		return "모델 서버가 API 키를 받지 않았습니다. 키가 만료됐거나 다른 서버의 키일 수 있습니다.", false
+	case resp.StatusCode >= 300:
+		return "모델 서버에 닿았지만 모델 목록은 확인하지 못했습니다. 질문을 해 보면 되는지 알 수 있습니다.", true
+	}
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &list) != nil || len(list.Data) == 0 {
+		return "모델 서버에 연결했습니다. 모델 목록은 받지 못해 이름은 확인하지 못했습니다.", true
+	}
+	for _, m := range list.Data {
+		if m.ID == model {
+			return "모델 서버에 연결했고 " + model + " 모델이 있습니다.", true
+		}
+	}
+	return "모델 서버에는 연결했지만 " + model + " 라는 모델이 목록에 없습니다. /api 에서 이름을 확인해 주세요.", false
 }

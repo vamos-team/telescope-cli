@@ -33,6 +33,7 @@ import (
 	"stella/internal/chat"
 	"stella/internal/config"
 	"stella/internal/keychain"
+	"stella/internal/llm"
 	"stella/internal/local"
 	"stella/internal/mcp"
 	"stella/internal/report"
@@ -42,7 +43,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.2.0"
+const version = "1.2.1"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -467,6 +468,48 @@ func runStatus() error {
 	return nil
 }
 
+// useAPI 는 에이전트를 그 주소와 모델의 OpenAI 호환 API 로 돌리도록 정하고, 알릴 글을 돌려준다.
+func useAPI(base, model string) (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	base, model = strings.TrimRight(strings.TrimSpace(base), "/"), strings.TrimSpace(model)
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
+	}
+	if model == "" {
+		return "", errors.New("모델 이름을 넣어 주세요")
+	}
+	cfg.Backend, cfg.APIBase, cfg.APIModel = "api", base, model
+	if err := cfg.Save(); err != nil {
+		return "", err
+	}
+	text := fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.\n  조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.", u.Host, model)
+	if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" {
+		text += "\n  ! http 주소라 질문과 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요."
+	}
+	return text, nil
+}
+
+// useClaude 는 에이전트를 Claude Code 로 돌리도록 정한다. API 설정과 키는 남겨 둔다.
+func useClaude() (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	cfg.Backend = "claude"
+	if err := cfg.Save(); err != nil {
+		return "", err
+	}
+	text := "✓ 이제 Claude Code 로 답합니다."
+	if !agent.Available() {
+		text += "\n  ! Claude Code 가 설치되어 있지 않습니다. 설치하거나 /api 에서 OpenAI 호환 API 를 골라 주세요."
+	}
+	return text, nil
+}
+
 // apiKeyName 은 키체인에서 API 키를 찾는 이름이다.
 const apiKeyName = "api-key"
 
@@ -511,11 +554,11 @@ func runAPI(args []string) error {
 	}
 	switch args[0] {
 	case "off", "claude":
-		cfg.Backend = ""
-		if err := cfg.Save(); err != nil {
+		text, err := useClaude()
+		if err != nil {
 			return err
 		}
-		fmt.Println("✓ 이제 Claude Code 로 답합니다. API 설정과 키는 남겨 두었습니다.")
+		fmt.Println(text + " API 설정과 키는 남겨 두었습니다.")
 		return nil
 	case "on":
 		if cfg.APIBase == "" || cfg.APIModel == "" {
@@ -587,20 +630,11 @@ func runAPI(args []string) error {
 	if len(args) < 2 {
 		return errors.New("주소와 모델을 함께 넣어 주세요: stella api <주소> <모델>")
 	}
-	base := strings.TrimRight(strings.TrimSpace(args[0]), "/")
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
-	}
-	if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" {
-		fmt.Println("! http 주소입니다. 질문과 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요.")
-	}
-	cfg.Backend, cfg.APIBase, cfg.APIModel = "api", base, strings.TrimSpace(args[1])
-	if err := cfg.Save(); err != nil {
+	text, err := useAPI(args[0], args[1])
+	if err != nil {
 		return err
 	}
-	fmt.Printf("✓ 이제 %s 의 %s 모델로 답합니다.\n", u.Host, cfg.APIModel)
-	fmt.Println("  조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.")
+	fmt.Println(text)
 	if _, err := keychain.Get(apiKeyName); err != nil {
 		fmt.Println("  API 키가 아직 없습니다. stella api key 로 넣어 주세요.")
 	}
@@ -650,7 +684,7 @@ func runModel(args []string) error {
 	}
 	if cfg.UseAPI() {
 		fmt.Printf("모델: %s (OpenAI 호환 API · %s)\n", cfg.APIModel, apiHost(cfg.APIBase))
-		fmt.Println("API 로 돌릴 때의 모델은 stella api <주소> <모델> 로 바꿉니다. Claude Code 로 돌리려면 stella api off 를 실행합니다.")
+		fmt.Println("모델이나 답하는 방식을 바꾸려면 대화 안에서 /api 를 씁니다(대화 밖에서는 stella api).")
 		return nil
 	}
 	if len(args) == 0 {
@@ -990,16 +1024,19 @@ func runChat(o chatOpts) error {
 			return err
 		}
 	}
-	if cfg.UseAPI() {
-		if cfg.APIBase == "" || cfg.APIModel == "" {
+	// 대화 화면은 답하는 모델이 준비되지 않았어도 켠다. 그 안에서 /api 로 고르고 키를 넣을 수 있다.
+	// 질문 하나만 하고 끝내는 실행은 여기서 미리 확인한다.
+	if o.prompt != "" {
+		switch {
+		case cfg.UseAPI() && (cfg.APIBase == "" || cfg.APIModel == ""):
 			return errors.New("API 주소와 모델 이름이 정해지지 않았습니다. stella api <주소> <모델> 로 정하거나 stella api off 로 Claude Code 로 돌려 주세요")
-		}
-	} else {
-		if !agent.Available() {
+		case cfg.UseAPI():
+		case !agent.Available():
 			return errors.New("Claude Code 를 찾지 못했습니다. Claude Code 를 설치하거나, stella api <주소> <모델> 로 OpenAI 호환 API 를 정해 주세요")
-		}
-		if ok := agent.LoggedIn(); ok != nil && !*ok {
-			return errors.New("Claude Code 에 로그인되어 있지 않습니다. 터미널에서 claude auth login 을 한 번 실행해 주세요")
+		default:
+			if ok := agent.LoggedIn(); ok != nil && !*ok {
+				return errors.New("Claude Code 에 로그인되어 있지 않습니다. 터미널에서 claude auth login 을 한 번 실행해 주세요")
+			}
 		}
 	}
 	self, err := os.Executable()
@@ -1163,6 +1200,35 @@ func runChat(o chatOpts) error {
 				return text, nil
 			}
 			return fmt.Sprintf("✓ 새 페이지를 만들고 작업 중인 페이지로 정했습니다: %v번 「%v」 (%v)", m["canvas_id"], m["name"], m["quarter"]), nil
+		},
+		Agent: &chat.AgentSetup{
+			State: func() chat.AgentState {
+				st := chat.AgentState{ClaudeOK: agent.Available()}
+				if c, err := config.Load(); err == nil {
+					st.Kind, st.Base, st.Model = c.Backend, c.APIBase, c.APIModel
+				}
+				_, err := keychain.Get(apiKeyName)
+				st.HasKey = err == nil
+				return st
+			},
+			UseClaude: useClaude,
+			UseAPI:    useAPI,
+			SetKey: func(key string) (string, error) {
+				if err := keychain.Set(apiKeyName, key); err != nil {
+					return "", err
+				}
+				return "✓ API 키를 키체인에 넣었습니다. 설정 파일에는 적지 않습니다.", nil
+			},
+			Check: func() (string, bool) {
+				c, err := config.Load()
+				if err != nil {
+					return "설정을 읽지 못했습니다.", false
+				}
+				key, _ := keychain.Get(apiKeyName)
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				return llm.Probe(ctx, c.APIBase, key, c.APIModel)
+			},
 		},
 		Cites: func(ctx context.Context, cites []chat.Cite) []chat.Evidence {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
