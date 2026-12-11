@@ -32,6 +32,7 @@ import (
 	"stella/internal/canvas"
 	"stella/internal/chat"
 	"stella/internal/config"
+	"stella/internal/confirm"
 	"stella/internal/keychain"
 	"stella/internal/llm"
 	"stella/internal/local"
@@ -43,7 +44,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.2.2"
+const version = "1.2.3"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -146,6 +147,11 @@ telescope 페이지에 정리합니다.
 
 // tools 는 도구 묶음이다. agent 가 참이면 에이전트에게 주는 묶음이라, 작업 중인 페이지를 사용자만 바꾸게 막는다.
 // 작업 중인 페이지는 부를 때마다 설정 파일에서 새로 읽는다(도구 서버가 떠 있는 동안 사용자가 /page, /new 로 바꿀 수 있다).
+// confirmWrite 는 telescope 페이지에 글을 쓰기 전에 대화 화면에 묻는다. 대화 화면 밖의 실행이면 그냥 지나간다.
+func confirmWrite(ctx context.Context, what, page string, texts []string) error {
+	return confirm.Ask(ctx, confirm.Request{What: what, Page: page, Texts: texts})
+}
+
 func tools(cfg *config.Config, agent bool) []tool.Tool {
 	c := api.New(cfg.Server, auth.TokenSource(cfg))
 	c.Renew = auth.Renewer(cfg)
@@ -169,7 +175,7 @@ func tools(cfg *config.Config, agent bool) []tool.Tool {
 	}
 	var out []tool.Tool
 	out = append(out, telescope.Tools(c)...)
-	out = append(out, canvas.Tools(c, localPages(cfg), canvas.Pages{Current: current, Set: set, Agent: agent})...)
+	out = append(out, canvas.Tools(c, localPages(cfg), canvas.Pages{Current: current, Set: set, Agent: agent, Confirm: confirmWrite})...)
 	out = append(out, analyst.Tools(c)...)
 	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	out = append(out, local.Tools(cfg.InternalDir)...)
@@ -1404,6 +1410,16 @@ func runChat(o chatOpts) error {
 		},
 	}
 	chatPages(sess)
+	// 에이전트가 telescope 페이지에 글을 쓰기 전에 이 화면에 물을 수 있게 통로를 연다.
+	// 자리는 환경 변수로 넘어가 Claude Code 가 띄운 도구 서버와 이 프로세스 안의 도구가 함께 쓴다.
+	if path, stop, err := confirm.Listen(func(r confirm.Request) (bool, string) {
+		return sess.ConfirmWrite(r.What, r.Page, r.Texts)
+	}); err == nil {
+		os.Setenv(confirm.Env, path)
+		defer func() { os.Unsetenv(confirm.Env); stop() }()
+	} else {
+		os.Unsetenv(confirm.Env) // 열지 못했으면 바깥에서 들어온 값도 쓰지 않는다
+	}
 	if !dialog {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()

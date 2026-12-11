@@ -144,6 +144,13 @@ func (r *runner) metricName(ctx context.Context, id string) string {
 	return id
 }
 
+// unitWarn 은 금액 단위로 보이는데 풀지 못한 단위를 알린다. 그런 값은 환산하지 않고 적힌 수 그대로 셈한다.
+func (r *runner) unitWarn(name, unit string) {
+	if unknownMoney(unit) {
+		r.warn(fmt.Sprintf("값 %s 의 단위 %q 는 모르는 금액 단위라 원으로 바꾸지 않고 적힌 수 그대로 셈했습니다. 다른 금액과 섞으면 자릿수가 틀립니다. 원, 천원, 만원, 백만원, 억원, 십억원, 조원 가운데 하나로 바꿔 넣어 주세요", name, strings.TrimSpace(unit)))
+	}
+}
+
 func (r *runner) warn(s string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -430,6 +437,7 @@ func (r *runner) load(ctx context.Context, name string, v VarSpec) ([]loaded, er
 		return r.loadDocCell(ctx, name, v)
 	case KindNumber:
 		u := unitOf(v.Unit)
+		r.unitWarn(name, v.Unit)
 		x := *v.Number * u.mult
 		if math.IsNaN(x) || math.IsInf(x, 0) {
 			return nil, fmt.Errorf("값 %s 의 숫자가 올바르지 않습니다", name)
@@ -453,6 +461,7 @@ func (r *runner) load(ctx context.Context, name string, v VarSpec) ([]loaded, er
 		if err != nil || pct {
 			return nil, fmt.Errorf("값 %s 의 글 %q 를 숫자로 읽지 못했습니다", name, in.Text)
 		}
+		r.unitWarn(name, v.Unit)
 		u := unitOf(v.Unit)
 		x := n * u.mult
 		src := fmt.Sprintf("사내 자료 · %s %d번째 줄", in.Path, in.Line)
@@ -773,6 +782,7 @@ func (r *runner) loadCell(ctx context.Context, name string, v VarSpec) ([]loaded
 	}
 	unit := t.Unit
 	u := unitOf(unit)
+	r.unitWarn(name, unit)
 	if ru, rname, ok := rowUnit(row.Label, u); ok {
 		u, unit = ru, rname
 	}

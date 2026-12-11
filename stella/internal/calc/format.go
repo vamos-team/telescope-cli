@@ -25,10 +25,10 @@ func Display(v *float64, format string) string {
 	return Commas(*v, 2, true)
 }
 
-// Percent 는 "12.3%" 모양이다. 아주 작은 값은 소수 둘째 자리까지 보인다.
+// Percent 는 "12.3%" 모양이다. 0.1% 에 못 미치는 값은 소수 둘째 자리까지 보인다.
 func Percent(v float64) string {
 	dec := 1
-	if a := math.Abs(v); a > 0 && a < 0.05 {
+	if a := math.Abs(v); a > 0 && a < 0.095 { // 소수 첫째 자리로는 0.1 에 못 미치는 값
 		dec = 2
 	}
 	return Commas(v, dec, false) + "%"
@@ -114,6 +114,10 @@ func groupDigits(s string) string {
 
 // Commas 는 천 단위 쉼표와 소수 dec 자리로 바꾼다. trim 이면 소수 끝의 0 을 지운다.
 func Commas(v float64, dec int, trim bool) string {
+	// FormatFloat 은 딱 절반인 값을 짝수 쪽으로 맞춘다(6.25 → 6.2). 금액과 같게 사사오입으로 먼저 맞춘다.
+	if p := math.Pow(10, float64(dec)); dec >= 0 && math.Abs(v) < 1e15/p {
+		v = math.Round(v*p) / p
+	}
 	s := strconv.FormatFloat(v, 'f', dec, 64)
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")

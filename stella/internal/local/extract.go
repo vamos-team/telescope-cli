@@ -3,6 +3,7 @@ package local
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ func kindOf(name string) kind {
 
 const (
 	maxZipEntry = 64 << 20 // zip 안의 XML 하나를 푸는 한도
+	maxSheets   = 200      // 엑셀 파일 하나에서 읽는 시트 수
 	maxCols     = 256      // 시트 한 줄의 칸 수 한도
 	maxCell     = 32767    // 칸 하나의 글자 수 한도(엑셀의 한도와 같다)
 	maxExtract  = 32 << 20 // 엑셀 파일 하나에서 옮기는 글의 한도
@@ -54,7 +56,7 @@ var errTooMuch = errors.New("too much text")
 
 // extract 는 파일을 글로 바꾼다. note 는 읽는 사람에게 알릴 말이다.
 // f 는 이미 사내 자료 폴더 안에서 연 파일이다. 여는 사이에 커진 파일도 10MB 까지만 읽는다.
-func extract(f *os.File, name string) (text, note string, err error) {
+func extract(ctx context.Context, f *os.File, name string) (text, note string, err error) {
 	k := kindOf(name)
 	if k == kindNone {
 		ext := strings.ToLower(filepath.Ext(name))
@@ -83,7 +85,7 @@ func extract(f *os.File, name string) (text, note string, err error) {
 		return text, note, nil
 	case kindXlsx:
 		cut := false
-		text, cut, err = readXlsx(f, st.Size())
+		text, cut, err = readXlsx(ctx, f, st.Size())
 		if err != nil {
 			return "", "", fmt.Errorf("%q 을(를) 엑셀 파일로 읽지 못했습니다. 파일이 깨졌거나 암호가 걸려 있을 수 있습니다", name)
 		}
@@ -93,7 +95,7 @@ func extract(f *os.File, name string) (text, note string, err error) {
 		}
 		return text, note, nil
 	case kindDocx:
-		text, err = readDocx(f, st.Size())
+		text, err = readDocx(ctx, f, st.Size())
 		if err != nil {
 			return "", "", fmt.Errorf("%q 을(를) 워드 파일로 읽지 못했습니다. 파일이 깨졌거나 암호가 걸려 있을 수 있습니다", name)
 		}
@@ -132,23 +134,56 @@ func normalizeNewlines(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
-func zipEntry(zr *zip.Reader, name string) ([]byte, error) {
+// maxZipTotal 은 파일 하나에서 푸는 양을 모두 더한 한도다. 테스트에서 줄여 쓴다.
+var maxZipTotal int64 = 96 << 20
+
+// zipBudget 은 파일 하나를 읽으며 풀 수 있는 양과, 도중에 멈출 수 있게 하는 ctx 다.
+// 작게 압축된 큰 파일(시트 수십 장이 저마다 수십 MB 로 풀리는 것)이 검색을 오래 붙잡지 않게 한다.
+type zipBudget struct {
+	ctx  context.Context
+	left int64
+}
+
+var errBudget = errors.New("too much to unpack")
+
+// ctxReader 는 읽는 사이사이에 멈춤을 확인한다.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func zipEntry(zb *zipBudget, zr *zip.Reader, name string) ([]byte, error) {
 	for _, f := range zr.File {
 		if f.Name != name {
 			continue
+		}
+		if zb.left <= 0 || f.UncompressedSize64 > uint64(zb.left) { // 풀기 전에 적힌 크기로 먼저 거른다
+			return nil, errBudget
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return nil, err
 		}
 		defer rc.Close()
-		b, err := io.ReadAll(io.LimitReader(rc, maxZipEntry+1))
+		limit := min(int64(maxZipEntry), zb.left)
+		b, err := io.ReadAll(io.LimitReader(ctxReader{zb.ctx, rc}, limit+1))
 		if err != nil {
 			return nil, err
 		}
-		if len(b) > maxZipEntry {
+		if int64(len(b)) > limit {
+			if limit < maxZipEntry {
+				return nil, errBudget
+			}
 			return nil, errors.New("too large")
 		}
+		zb.left -= int64(len(b))
 		return b, nil
 	}
 	return nil, os.ErrNotExist
@@ -157,25 +192,37 @@ func zipEntry(zr *zip.Reader, name string) ([]byte, error) {
 // ---------- xlsx ----------
 
 // readXlsx 의 cut 은 한도를 넘어 뒷부분을 옮기지 못했다는 뜻이다.
-func readXlsx(f *os.File, size int64) (text string, cut bool, err error) {
+func readXlsx(ctx context.Context, f *os.File, size int64) (text string, cut bool, err error) {
 	zr, err := zip.NewReader(f, size)
 	if err != nil {
 		return "", false, err
 	}
+	zb := &zipBudget{ctx: ctx, left: maxZipTotal}
 
 	var shared []string
-	if b, err := zipEntry(zr, "xl/sharedStrings.xml"); err == nil {
+	if b, err := zipEntry(zb, zr, "xl/sharedStrings.xml"); err == nil {
 		if shared, err = sharedStrings(b); err != nil {
 			return "", false, err
 		}
 	}
-	sheets := sheetList(zr)
+	sheets := sheetList(zb, zr)
 	if len(sheets) == 0 {
 		return "", false, errors.New("no sheets")
 	}
 	var out strings.Builder
-	for _, s := range sheets {
-		b, err := zipEntry(zr, s.file)
+	for i, s := range sheets {
+		if i >= maxSheets {
+			cut = true
+			break
+		}
+		b, err := zipEntry(zb, zr, s.file)
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		if errors.Is(err, errBudget) { // 여기까지 푼 것만 돌려주고, 뒷부분은 옮기지 못했다고 알린다
+			cut = true
+			break
+		}
 		if err != nil {
 			continue
 		}
@@ -237,7 +284,7 @@ func sharedStrings(b []byte) ([]string, error) {
 type sheetRef struct{ name, file string }
 
 // sheetList 는 통합 문서의 시트 이름과 파일을 순서대로 구한다. 못 구하면 파일 이름 순으로 돌려준다.
-func sheetList(zr *zip.Reader) []sheetRef {
+func sheetList(zb *zipBudget, zr *zip.Reader) []sheetRef {
 	var wb struct {
 		Sheets []struct {
 			Name string `xml:"name,attr"`
@@ -250,8 +297,8 @@ func sheetList(zr *zip.Reader) []sheetRef {
 			Target string `xml:"Target,attr"`
 		} `xml:"Relationship"`
 	}
-	wbXML, err1 := zipEntry(zr, "xl/workbook.xml")
-	relXML, err2 := zipEntry(zr, "xl/_rels/workbook.xml.rels")
+	wbXML, err1 := zipEntry(zb, zr, "xl/workbook.xml")
+	relXML, err2 := zipEntry(zb, zr, "xl/_rels/workbook.xml.rels")
 	if err1 == nil && err2 == nil && xml.Unmarshal(wbXML, &wb) == nil && xml.Unmarshal(relXML, &rels) == nil {
 		target := map[string]string{}
 		for _, r := range rels.Rel {
@@ -407,12 +454,13 @@ func sheetRows(b []byte, shared []string, out *strings.Builder) error {
 
 // ---------- docx ----------
 
-func readDocx(f *os.File, size int64) (string, error) {
+func readDocx(ctx context.Context, f *os.File, size int64) (string, error) {
 	zr, err := zip.NewReader(f, size)
 	if err != nil {
 		return "", err
 	}
-	b, err := zipEntry(zr, "word/document.xml")
+	zb := &zipBudget{ctx: ctx, left: maxZipTotal}
+	b, err := zipEntry(zb, zr, "word/document.xml")
 	if err != nil {
 		return "", err
 	}

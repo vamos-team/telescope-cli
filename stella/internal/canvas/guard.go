@@ -22,6 +22,75 @@ type Pages struct {
 	// Agent 가 참이면 에이전트에게 주는 묶음이다. 에이전트는 작업 중인 페이지를 바꾸지 못하고,
 	// 페이지가 있으면 새로 만들지 못하며, 카드와 메모는 작업 중인 페이지에만 쓴다.
 	Agent bool
+	// Confirm 이 있으면 에이전트가 telescope 페이지에 글을 쓰기 전에 부른다. 오류를 돌려주면 쓰지 않는다.
+	// 대화 화면이 이 대화에서 사내 자료를 읽었을 때만 사용자에게 글을 보여 주고 묻는다.
+	Confirm func(ctx context.Context, what, page string, texts []string) error
+}
+
+// writeLabel 은 글이 서버에 저장되는 도구와, 사용자에게 보일 그 일의 이름이다.
+var writeLabel = map[string]string{
+	"create_canvas": "새 페이지 이름", "add_memo": "메모 추가", "add_question_memo": "질문 메모 추가",
+	"add_summary_memo": "요약 메모 추가", "link_cards": "선에 다는 메모", "update_memo": "메모 고치기",
+	"mark_card": "강조 표시", "send_canvas_events": "페이지 변경",
+}
+
+// textKeys 는 도구 입력에서 에이전트가 지어 쓰는 글이 들어가는 칸이다.
+var textKeys = map[string]bool{
+	"name": true, "text": true, "topic": true, "title": true, "group": true,
+	"interpretation": true, "memo": true, "note": true, "content": true,
+}
+
+// freeTexts 는 도구 입력에서 서버에 저장될 글을 모은다. 입력에 적힌 순서를 따른다.
+func freeTexts(raw json.RawMessage) []string {
+	var out []string
+	var walk func(dec *json.Decoder, key string)
+	walk = func(dec *json.Decoder, key string) {
+		tok, err := dec.Token()
+		if err != nil {
+			return
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				for dec.More() {
+					k, err := dec.Token()
+					if err != nil {
+						return
+					}
+					name, _ := k.(string)
+					walk(dec, name)
+				}
+			case '[':
+				for dec.More() {
+					walk(dec, key) // 글의 목록이면 항목마다 같은 칸으로 본다
+				}
+			}
+			_, _ = dec.Token() // 닫는 괄호
+		case string:
+			if textKeys[key] && strings.TrimSpace(v) != "" {
+				out = append(out, strings.TrimSpace(v))
+			}
+		}
+	}
+	walk(json.NewDecoder(strings.NewReader(string(raw))), "")
+	return out
+}
+
+// confirm 은 telescope 페이지에 글을 쓰기 전에 사용자에게 묻는다. 글이 없는 호출은 묻지 않는다.
+func (s *svc) confirm(ctx context.Context, tool, page string, raw json.RawMessage) error {
+	what, ok := writeLabel[tool]
+	if !ok || s.pages.Confirm == nil {
+		return nil
+	}
+	texts := freeTexts(raw)
+	if len(texts) == 0 {
+		return nil
+	}
+	if err := s.pages.Confirm(ctx, what, page, texts); err != nil {
+		return fmt.Errorf("%v. 이 글은 telescope 페이지에 올리지 않았습니다. 같은 글을 다시 올리려 하지 말고, 사용자에게 그렇게 알립니다(사내 자료가 섞인 정리는 내 컴퓨터 페이지에 둡니다)", err)
+	}
+	return nil
 }
 
 const noWorking = "작업 중인 페이지가 없습니다. 대화 중이면 어느 페이지에 올릴지 사용자에게 먼저 물어봅니다(list_canvases 로 후보를 보여 줄 수 있습니다). " +
@@ -110,6 +179,11 @@ func (s *svc) guard(t tool.Tool) tool.Tool {
 				return nil, fmt.Errorf("페이지 %s 에는 쓰지 않았습니다. 카드와 메모는 작업 중인 페이지 %s에만 올리고 고칩니다. 그 페이지에 올려야 하면 사용자에게 /page 로 작업 중인 페이지를 바꿔 달라고 알려 주세요", target, Label(cur, name))
 			}
 			args["canvas_id"], _ = json.Marshal(cur)
+			if !IsLocal(cur) { // 고쳐 쓴 입력이 아니라 에이전트가 넣은 입력에서 글을 읽는다(적힌 순서 그대로 보인다)
+				if err := s.confirm(ctx, t.Name, Label(cur, name), raw); err != nil {
+					return nil, err
+				}
+			}
 			raw, _ = json.Marshal(args)
 		}
 		v, err := run(ctx, raw)

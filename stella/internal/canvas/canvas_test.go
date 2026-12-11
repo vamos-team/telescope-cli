@@ -173,6 +173,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type env struct {
+	confirm func(ctx context.Context, what, page string, texts []string) error // 글을 쓰기 전에 묻는 곳. nil 이면 묻지 않는다
 	local   Local
 	f       *fake
 	tools   map[string]tool.Tool
@@ -203,7 +204,7 @@ func (e *env) reload() {
 	c := api.New(e.url, func() (string, error) { return "tok", nil })
 	e.tools = map[string]tool.Tool{}
 	pages := Pages{Current: func() (string, string) { return e.current, e.name },
-		Set: func(id, name string) error { e.current, e.name = id, name; return nil }, Agent: e.agent}
+		Set: func(id, name string) error { e.current, e.name = id, name; return nil }, Agent: e.agent, Confirm: e.confirm}
 	for _, x := range Tools(c, e.local, pages) {
 		e.tools[x.Name] = x
 	}
