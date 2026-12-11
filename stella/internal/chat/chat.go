@@ -80,6 +80,7 @@ type Session struct {
 	Cites func(ctx context.Context, cites []Cite) []Evidence
 
 	shown string // 화면에 마지막으로 알린 모델
+	wg    writeGuard
 }
 
 var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -99,6 +100,7 @@ type progress struct {
 	t0        time.Time
 	stop      chan struct{}
 	done      chan struct{}
+	ended     bool // end 가 불렸다. 그 뒤에는 다시 돌리지 않는다
 }
 
 func (p *progress) start(text string) {
@@ -112,6 +114,11 @@ func (p *progress) start(text string) {
 	if !p.live {
 		return
 	}
+	p.loop()
+}
+
+// loop 는 커서를 숨기고 표시를 돌리기 시작한다.
+func (p *progress) loop() {
 	fmt.Fprint(p.out, "\033[?25l") // 도는 동안 커서를 숨긴다
 	p.stop, p.done = make(chan struct{}), make(chan struct{})
 	go func() {
@@ -231,8 +238,34 @@ func (p *progress) finishLocked() {
 	}
 }
 
+// pause 는 사용자에게 무언가를 묻는 동안 표시를 잠시 멈추고 줄을 비운다. resume 이 다시 돌린다.
+func (p *progress) pause() {
+	if p.live && p.stop != nil {
+		close(p.stop)
+		<-p.done
+		p.stop = nil
+	}
+	p.mu.Lock()
+	if p.live {
+		fmt.Fprint(p.out, "\r\033[J\033[?25h")
+	}
+	p.mu.Unlock()
+}
+
+func (p *progress) resume() {
+	p.mu.Lock()
+	again := p.live && p.stop == nil && !p.ended
+	p.mu.Unlock()
+	if again {
+		p.loop()
+	}
+}
+
 // end 는 표시를 멈추고, 하던 일을 끝난 줄로 남긴다.
 func (p *progress) end() {
+	p.mu.Lock()
+	p.ended = true
+	p.mu.Unlock()
 	if p.live && p.stop != nil {
 		close(p.stop)
 		<-p.done
@@ -403,13 +436,29 @@ var citeWait = 15 * time.Second
 // turn 은 질문 하나를 보내고 답을 그린다. 돌려주는 값은 이어 갈 대화 번호.
 func (s *Session) turn(ctx context.Context, st style, text, resume string, live bool) (string, error) {
 	p := s.spin(st, live, thinking, true)
+	if resume == "" { // 새 대화는 앞에서 읽은 사내 자료를 모른다
+		s.wg.mu.Lock()
+		s.wg.internal = false
+		s.wg.mu.Unlock()
+	}
+	s.wg.mu.Lock()
+	s.wg.p = p
+	s.wg.mu.Unlock()
 	res, err := s.Ask(ctx, text, resume, func(ev agent.Event) {
+		if ev.Tool != "" && s.readsInternal(ev.Tool, ev.Input) {
+			s.wg.mu.Lock()
+			s.wg.internal = true
+			s.wg.mu.Unlock()
+		}
 		if ev.Tool != "" {
 			p.step(Activity(ev.Tool, ev.Input))
 		} else if ev.Text != "" {
 			p.say(ev.Text)
 		}
 	})
+	s.wg.mu.Lock() // 사용자에게 묻는 중이면 그 답을 받을 때까지 기다린다
+	s.wg.p = nil
+	s.wg.mu.Unlock()
 	p.end()
 	if err != nil {
 		return res.SessionID, err
@@ -549,6 +598,9 @@ func (s *Session) Run(live bool) error {
 	first := true // 첫 화면의 번호는 첫 입력에서만 듣는다. 그 뒤의 "1" 은 에이전트에게 하는 대답일 수 있다
 	ed := &lineEditor{in: bufio.NewReader(s.In), out: screen, color: s.Color, tape: rec}
 	defer ed.restore()
+	s.wg.mu.Lock()
+	s.wg.ed, s.wg.live = ed, live
+	s.wg.mu.Unlock()
 	resume := ""
 	var asked []string // 이 대화에서 에이전트에게 보낸 차례마다 사용자가 친 글(0 번이 가장 최근). 질문이 아닌 차례는 빈 글
 	s.firstAgent(ed, st, live)
