@@ -72,7 +72,7 @@ func (s *Session) home(st style, h Home, w int) string {
 	line("")
 	acct := s.account()
 	if !acct.LoggedIn {
-		line("  %s○%s 로그인이 필요합니다  %s", st.warn, st.reset, d("· 사번과 비밀번호로 로그인하면 14일 동안 유지됩니다"))
+		line("  %s○%s 로그인이 필요합니다  %s", st.warn, st.reset, d("· 사번과 비밀번호로 한 번 로그인하면 한동안 유지되고, 기한은 로그인한 뒤 여기에 보입니다"))
 		if acct.Dir != "" {
 			line("  %s", d("사내 자료: "+short(acct.Dir)))
 		}
@@ -104,7 +104,10 @@ func (s *Session) home(st style, h Home, w int) string {
 		if h.Keep != "" {
 			status = append(status, h.Keep)
 		}
-		if s.Model != nil && s.Model() != "" {
+		// 무엇으로 답하는지는 켤 때마다 설정에서 읽는다. 답하는 쪽(Claude Code, API 서버)을 함께 적어 어느 모델인지 헷갈리지 않게 한다.
+		if s.Engine != nil && s.Engine() != "" {
+			status = append(status, s.Engine())
+		} else if s.Model != nil && s.Model() != "" {
 			status = append(status, "모델 "+s.Model())
 		}
 		tail := ""

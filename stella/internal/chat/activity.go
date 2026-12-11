@@ -54,6 +54,8 @@ func Activity(tool string, in map[string]any) string {
 		return with("보고서를 만듭니다", arg(in, "title"))
 	case "search_documents":
 		return with("telescope의 문서에서 내용을 찾습니다", strings.TrimSpace(arg(in, "company")+" "+arg(in, "q")))
+	case "list_coverage":
+		return "telescope 가 가진 회사와 기간을 확인합니다"
 	case "list_metric_keys":
 		return "지표 이름을 확인합니다"
 	case "find_in_document":

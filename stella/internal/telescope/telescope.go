@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,6 +177,13 @@ func Tools(c *api.Client) []tool.Tool {
 				"q":          tool.Prop("string", "찾을 낱말입니다. 쉼표로 여러 개를 넣으면 하나라도 나오는 곳을 찾습니다."),
 			}, "documentId", "q"),
 			Run: s.findInDocument,
+		},
+		{
+			Name: "list_coverage",
+			Description: "telescope 의 주요 지표가 어느 회사와 어느 기간까지 있는지 알려 줍니다. 회사 목록(companies), 연간 값이 있는 연도(years), 가장 최근 분기(latestQuarter)를 돌려줍니다. " +
+				"회사 이름이나 \"최근 몇 년\"의 범위를 짐작하지 말고, 모르면 먼저 이 도구로 확인합니다. 여기 없는 회사도 공시 표와 문서는 있을 수 있으니 search_filing_tables, list_documents 로 따로 찾습니다.",
+			Schema: tool.Object(map[string]any{}),
+			Run:    s.coverage,
 		},
 		{
 			Name: "list_metric_keys",
@@ -1342,6 +1350,52 @@ func passageView(p passage, text string, byModel bool) map[string]any {
 		v["reading"] = "그림을 모델이 읽은 글입니다. 숫자는 원문과 맞춰 볼 필요가 있습니다."
 	}
 	return v
+}
+
+// ---- 회사와 기간의 범위 ----
+
+// coverage 는 telescope 가 주요 지표를 주는 회사와 기간이다. 회사와 기간을 비우고 대시보드를 부르면
+// telescope 가 정해 둔 회사 전체와 가진 기간 전체가 오므로, 그 응답에서 읽는다(research 의 DashboardQuery).
+func (s *svc) coverage(ctx context.Context, _ json.RawMessage) (any, error) {
+	var d struct {
+		Values []struct {
+			Company string `json:"company"`
+			Period  string `json:"period"`
+		} `json:"values"`
+	}
+	if err := s.get(ctx, "/api/v1/dashboard", url.Values{"metrics": {"rev"}}, &d); err != nil {
+		return nil, err
+	}
+	var companies []string
+	seenCo, seenYear := map[string]bool{}, map[int]bool{}
+	latestQ := ""
+	for _, v := range d.Values {
+		if v.Company != "" && !seenCo[v.Company] {
+			seenCo[v.Company] = true
+			companies = append(companies, v.Company)
+		}
+		if len(v.Period) == 4 {
+			if y, err := strconv.Atoi(v.Period); err == nil {
+				seenYear[y] = true
+			}
+		} else if len(v.Period) == 6 && v.Period > latestQ {
+			latestQ = v.Period
+		}
+	}
+	years := make([]int, 0, len(seenYear))
+	for y := range seenYear {
+		years = append(years, y)
+	}
+	sort.Ints(years)
+	out := map[string]any{"companies": companies, "years": years}
+	if companies == nil {
+		out["companies"] = []string{}
+	}
+	putStr(out, "latestQuarter", latestQ)
+	if len(companies) == 0 || len(years) == 0 {
+		out["note"] = "telescope 가 지표 값을 돌려주지 않아 범위를 알 수 없습니다."
+	}
+	return out, nil
 }
 
 // ---- 지표 이름 목록 ----

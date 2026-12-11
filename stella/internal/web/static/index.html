@@ -136,9 +136,6 @@
       <div id="lookFilt" class="filt">
         <div id="lookCo" class="seg" role="group" aria-label="회사">
           <button type="button" data-v="" aria-pressed="true">전체</button>
-          <button type="button" data-v="SKT" aria-pressed="false">SKT</button>
-          <button type="button" data-v="KT" aria-pressed="false">KT</button>
-          <button type="button" data-v="LGU+" aria-pressed="false">LGU+</button>
         </div>
         <select id="lookYear" aria-label="연도" title="이 해의 공시 표만 봅니다"><option value="">기간 전체</option></select>
         <select id="lookQtr" aria-label="분기" title="연도를 비우고 분기만 고르면 모든 해의 그 분기입니다"><option value="">분기 전체</option><option value="1">1분기</option><option value="2">2분기</option><option value="3">3분기</option><option value="4">4분기</option></select>
@@ -150,7 +147,7 @@
     <div id="lookMetric" class="box" role="tabpanel" aria-labelledby="tabMetric" hidden>
       <div class="row">
         <select id="mCompany" aria-label="회사"></select>
-        <input id="mFrom" size="6" aria-label="시작 연도" placeholder="2022"> ~ <input id="mTo" size="6" aria-label="끝 연도" placeholder="2025">
+        <input id="mFrom" size="6" aria-label="시작 연도" > ~ <input id="mTo" size="6" aria-label="끝 연도">
         <select id="mPer" aria-label="연간 또는 분기"><option value="y">연간</option><option value="q">분기</option></select>
         <select id="mBasis" aria-label="연결 또는 별도"><option value="consolidated">연결</option><option value="separate">별도</option></select>
       </div>

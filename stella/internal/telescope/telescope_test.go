@@ -102,7 +102,7 @@ func call(t *testing.T, tools []tool.Tool, name, args string) (map[string]any, e
 func TestToolsShape(t *testing.T) {
 	_, tools := newFake(t)
 	want := []string{"search_filing_tables", "get_filing_table", "list_filing_tables", "get_document_table",
-		"list_documents", "search_live_news", "pick_live_news", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_metric_keys", "get_dashboard"}
+		"list_documents", "search_live_news", "pick_live_news", "get_document", "list_document_units", "get_document_unit", "search_documents", "find_in_document", "list_coverage", "list_metric_keys", "get_dashboard"}
 	if len(tools) != len(want) {
 		t.Fatalf("도구 수 = %d", len(tools))
 	}
@@ -918,5 +918,27 @@ func TestDocumentAutoSummary(t *testing.T) {
 	}
 	if (serverDoc{Kind: "ir", Summary: "첫 줄\n둘째", SummaryVersion: "v"}).autoPreview() != "첫 줄" || (serverDoc{Kind: "ir", Summary: "x"}).autoPreview() != "" {
 		t.Error("목록의 자동 요약 맛보기 조건이 맞지 않습니다")
+	}
+}
+
+// 회사 목록과 연도 범위는 코드에 적어 두지 않고 telescope 가 돌려준 값에서 읽는다.
+func TestCoverage(t *testing.T) {
+	f, tools := newFake(t)
+	f.routes["/api/v1/dashboard"] = func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("companies") != "" || q.Get("from") != "" || q.Get("metrics") != "rev" {
+			t.Errorf("회사와 기간은 비워서 물어야 합니다: %s", r.URL.RawQuery)
+		}
+		ok(w, map[string]any{"values": []map[string]any{
+			{"company": "가나통신", "period": "2023"}, {"company": "가나통신", "period": "2024Q3"}, {"company": "다라통신", "period": "2022"},
+			{"company": "가나통신", "period": "2024"}, {"company": "다라통신", "period": "2025Q1"},
+		}})
+	}
+	res, err := call(t, tools, "list_coverage", ``)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	if got := string(b); got != `{"companies":["가나통신","다라통신"],"latestQuarter":"2025Q1","years":[2022,2023,2024]}` {
+		t.Errorf("범위 = %s", got)
 	}
 }

@@ -58,6 +58,9 @@ func shortcut(line string, a Account, hasCanvas bool) string {
 // secret 은 글자를 화면에 보이지 않고 한 줄을 받는다. 비밀번호를 받을 때 쓴다.
 func (e *lineEditor) secret(prompt string) (string, bool) {
 	fmt.Fprint(e.out, prompt)
+	if e.tape != nil { // 물은 말만 적어 둔다. 친 값은 화면에도 기록에도 남기지 않는다
+		e.tape.keep([]byte(prompt + "\n"))
+	}
 	if !e.raw() {
 		line, err := e.in.ReadString('\n')
 		return strings.TrimRight(line, "\r\n"), err == nil || line != ""
