@@ -70,7 +70,7 @@ func Tools(dir string) []tool.Tool {
 				if err := parse(args, &a); err != nil {
 					return nil, err
 				}
-				return readFile(dir, a.Path, a.MaxChars, a.Offset)
+				return readFile(ctx, dir, a.Path, a.MaxChars, a.Offset)
 			},
 		},
 		{
@@ -327,7 +327,7 @@ type readResult struct {
 	Content    string `json:"content"`
 }
 
-func readFile(dir, rel string, limit, offset int) (any, error) {
+func readFile(ctx context.Context, dir, rel string, limit, offset int) (any, error) {
 	root, err := openRoot(dir)
 	if err != nil {
 		return nil, err
@@ -357,7 +357,7 @@ func readFile(dir, rel string, limit, offset int) (any, error) {
 	if st.Size() > maxFileBytes {
 		return nil, fmt.Errorf("%q 은(는) 10MB 를 넘어 읽지 않습니다", rel)
 	}
-	text, note, err := extract(f, rel)
+	text, note, err := extract(ctx, f, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +476,7 @@ func searchFiles(ctx context.Context, dir, query, folder string) (any, error) {
 			res.Unreadable++
 			return true
 		}
-		text, _, err := extract(f, e.rel)
+		text, _, err := extract(ctx, f, e.rel)
 		f.Close()
 		if err != nil {
 			res.Unreadable++
@@ -551,6 +551,6 @@ func ReadText(dir, rel string) (string, error) {
 	if err != nil || !st.Mode().IsRegular() {
 		return "", fmt.Errorf("%q 은(는) 읽을 수 있는 파일이 아닙니다", rel)
 	}
-	text, _, err := extract(f, rel)
+	text, _, err := extract(context.Background(), f, rel)
 	return text, err
 }
