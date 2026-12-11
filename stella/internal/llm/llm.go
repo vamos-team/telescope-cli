@@ -271,7 +271,7 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 			msg := serverMessage(w.Error, raw)
 			switch {
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
-				return Message{}, "", errors.New("모델 서버가 API 키를 받지 않았습니다. stella api key 로 키를 다시 넣어 주세요")
+				return Message{}, "", fmt.Errorf("모델 서버가 API 키를 받지 않았습니다(%d). stella api key 로 키를 다시 넣어 주세요. 서버의 말: %s", resp.StatusCode, msg)
 			case resp.StatusCode == 404:
 				return Message{}, "", errors.New("모델 서버에서 주소나 모델 이름을 찾지 못했습니다. stella api 로 확인해 주세요: " + msg)
 			case resp.StatusCode == 429 || resp.StatusCode >= 500:
