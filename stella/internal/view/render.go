@@ -767,7 +767,7 @@ func (m *model) frame(w, h int) []string {
 			dw = w - 1
 			dbody-- // 좁은 화면에서는 맨 위에 어디서 왔는지 한 줄을 둔다
 		}
-		d := m.detailLines(dw)
+		d := m.fitLines(m.detailLines(dw), dw)
 		if m.jump && m.mode == modeSearch && m.hsel < len(m.hits) && m.meta["t:"+m.hits[m.hsel].id] != nil {
 			// 긴 표에서는 낱말에 맞은 행이 보이는 데까지 내려 준다.
 			m.jump = false
@@ -924,6 +924,29 @@ func (m *model) backLine() string {
 		return "← 목록 · " + c.kindOf().Short + " 「" + m.title(c) + "」"
 	}
 	return "← 목록"
+}
+
+// fitLines 는 w 칸을 넘는 줄을 여러 줄로 접는다. 안내 글처럼 칸 너비를 모르고 만든 줄이 창을 넘어 화면 틀을 밀지 않게 한다.
+// 접은 줄은 색을 다시 입히지 못하므로 흐린 줄만 흐리게 되돌린다.
+func (m *model) fitLines(lines []string, w int) []string {
+	if w < 1 {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if width(plain(l)) <= w {
+			out = append(out, l)
+			continue
+		}
+		faint := strings.HasPrefix(l, dim)
+		for _, part := range wrap(plain(l), w) {
+			if faint {
+				part = m.paint(dim, part)
+			}
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // padTo 는 색 코드가 섞인 줄을 w 칸으로 맞춘다.

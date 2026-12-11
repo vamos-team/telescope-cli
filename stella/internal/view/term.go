@@ -188,7 +188,12 @@ func Run(opt Options) (ask string, err error) {
 				if i > 0 {
 					b.WriteString("\r\n")
 				}
-				b.WriteString(l + "\033[K")
+				// 창 끝까지 찬 줄 뒤에 줄 끝 지우기를 보내면 터미널이 마지막 글자를 지운다("143,726"이 "143,72"로 보인다).
+				// 그런 줄은 지울 것이 없으니 보내지 않는다.
+				b.WriteString(l)
+				if width(plain(l)) < w {
+					b.WriteString("\033[K")
+				}
 			}
 			b.WriteString("\033[J")
 			io.WriteString(opt.Out, b.String())

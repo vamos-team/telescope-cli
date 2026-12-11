@@ -72,7 +72,7 @@ func cells(line string) []string {
 }
 
 // table 은 표를 그린다. limit 이 0 보다 크면 표의 전체 너비를 그 안에 맞춘다.
-// 줄일 때는 첫 열(계정 이름)부터 줄이고, 숫자 열은 자르지 않는다.
+// 줄일 때는 글이 든 열 가운데 넓은 것부터 줄이고, 숫자 열은 자르지 않는다. 그래도 넘치면 줄마다 풀어 적는다.
 func (st style) table(rows [][]string, limit int) []string {
 	n := 0
 	for _, r := range rows {
@@ -88,7 +88,11 @@ func (st style) table(rows [][]string, limit int) []string {
 			}
 		}
 	}
-	shrink(w, numericCols(rows, n), limit)
+	num := numericCols(rows, n)
+	if !shrink(w, num, limit) {
+		// 숫자를 자르지 않고는 창에 들어가지 않는다. 표 대신 줄마다 풀어 적는다.
+		return st.stacked(rows, n)
+	}
 	line := func(l, m, r string) string {
 		var b strings.Builder
 		b.WriteString(st.dim + l)
@@ -119,7 +123,7 @@ func (st style) table(rows [][]string, limit int) []string {
 			if ri == 0 {
 				text = st.bold + plain(c) + st.reset
 			}
-			if ri > 0 && i > 0 && numRe.MatchString(plain(c)) {
+			if ri > 0 && i > 0 && (num[i] || numRe.MatchString(plain(c))) { // 숫자 열은 "-" 도 오른쪽에 붙인다
 				b.WriteString(" " + pad + text + " ")
 			} else {
 				b.WriteString(" " + text + pad + " ")
@@ -134,14 +138,23 @@ func (st style) table(rows [][]string, limit int) []string {
 	return append(out, line("└", "┴", "┘"))
 }
 
-// numericCols 는 본문 칸이 모두 숫자인 열이다. 첫 열은 계정 이름이라 넣지 않는다.
+// blankCell 은 값이 없다는 표시만 든 칸이다. 숫자 열인지 가릴 때 세지 않는다.
+func blankCell(c string) bool {
+	switch strings.TrimSpace(plain(c)) {
+	case "", "-", "–", "—", "−", "N/A", "n/a":
+		return true
+	}
+	return false
+}
+
+// numericCols 는 본문 칸이 모두 숫자인 열이다. 빈 칸과 "-" 는 세지 않는다. 첫 열은 계정 이름이라 넣지 않는다.
 func numericCols(rows [][]string, n int) []bool {
 	num := make([]bool, n)
 	for i := 1; i < n; i++ {
 		seen := false
 		num[i] = true
 		for _, r := range rows[1:] {
-			if i >= len(r) || strings.TrimSpace(plain(r[i])) == "" {
+			if i >= len(r) || blankCell(r[i]) {
 				continue
 			}
 			seen = true
@@ -155,26 +168,74 @@ func numericCols(rows [][]string, n int) []bool {
 	return num
 }
 
-// shrink 는 표의 전체 너비가 limit 를 넘으면 열 너비를 줄인다. 숫자 열은 그대로 두고, 열마다 4칸까지만 줄인다.
-func shrink(w []int, num []bool, limit int) {
+// shrink 는 표의 전체 너비가 limit 를 넘으면 글이 든 열을 넓은 것부터 줄인다. 숫자 열은 자르면 다른 숫자로 읽히므로 그대로 둔다.
+// 첫 열(계정 이름)은 8칸, 그 밖의 글 열은 6칸 아래로 줄이지 않는다. 그래도 넘치면 false 를 돌려준다.
+func shrink(w []int, num []bool, limit int) bool {
 	if limit <= 0 {
-		return
+		return true
 	}
 	total := 1
 	for _, x := range w {
 		total += x + 3 // 칸의 앞뒤 한 칸씩과 세로선
 	}
-	for i := range w {
-		if total <= limit {
-			return
+	floor := func(i int) int {
+		if i == 0 {
+			return 8
 		}
-		if num[i] || w[i] <= 4 {
+		return 6
+	}
+	for total > limit {
+		widest := -1
+		for i := range w {
+			if num[i] || w[i] <= floor(i) {
+				continue
+			}
+			if widest < 0 || w[i] > w[widest] {
+				widest = i
+			}
+		}
+		if widest < 0 {
+			return false
+		}
+		w[widest]--
+		total--
+	}
+	return true
+}
+
+// stacked 는 창에 들어가지 않는 표를 줄마다 풀어 적는다: 첫 칸을 제목으로, 나머지를 "머리글  값"으로.
+func (st style) stacked(rows [][]string, n int) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	head := rows[0]
+	hw := 0
+	for i := 1; i < n && i < len(head); i++ {
+		if x := width(plain(head[i])); x > hw {
+			hw = x
+		}
+	}
+	var out []string
+	for _, r := range rows[1:] {
+		if len(r) == 0 {
 			continue
 		}
-		cut := min(total-limit, w[i]-4)
-		w[i] -= cut
-		total -= cut
+		out = append(out, st.bold+plain(r[0])+st.reset)
+		for i := 1; i < n; i++ {
+			h, c := "", ""
+			if i < len(head) {
+				h = plain(head[i])
+			}
+			if i < len(r) {
+				c = r[i]
+			}
+			if blankCell(c) && strings.TrimSpace(plain(c)) == "" {
+				continue
+			}
+			out = append(out, "  "+st.dim+h+strings.Repeat(" ", max(0, hw-width(h)))+st.reset+"  "+st.inline(c))
+		}
 	}
+	return out
 }
 
 // Render 는 에이전트의 답(가벼운 마크다운)을 터미널에 맞게 그린다.
