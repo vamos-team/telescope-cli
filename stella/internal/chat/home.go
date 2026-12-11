@@ -72,7 +72,7 @@ func (s *Session) home(st style, h Home, w int) string {
 	line("")
 	acct := s.account()
 	if !acct.LoggedIn {
-		line("  %s○%s 로그인이 필요합니다  %s", st.warn, st.reset, d("· 사번과 비밀번호로 로그인하면 14일 동안 유지됩니다"))
+		line("  %s○%s 로그인이 필요합니다  %s", st.warn, st.reset, d("· 사번과 비밀번호로 한 번 로그인하면 한동안 유지되고, 기한은 로그인한 뒤 여기에 보입니다"))
 		if acct.Dir != "" {
 			line("  %s", d("사내 자료: "+short(acct.Dir)))
 		}

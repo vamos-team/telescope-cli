@@ -1928,7 +1928,9 @@
   // ---- 조회 창: 공시 표를 낱말로 바로 찾아 보고 판에 올리며, 회사의 주요 지표를 기간별로 본다 ----
   // 모두 telescope 에서 그때그때 읽는다(같은 것을 2분 안에 다시 보면 stella 가 받아 둔 것을 씁니다).
   var look = { tab: "find", seq: 0, tseq: 0, mseq: 0, timer: 0, keys: null, rerender: null };
-  var COMPANIES = ["SKT", "KT", "LGU+"];
+  // 회사 목록과 연도 범위는 여기 적어 두지 않고 telescope 가 가진 것을 읽어 온다(loadScope). 읽기 전에는 비어 있다.
+  var COMPANIES = [];
+  var YEARS = [];
   // ---- 도구 창: 재무제표 조회(look) · 비교(cmp) · 시각화(viz). 한 번에 하나만 연다 ----
   // 넓은 창에서는 판 오른쪽에 붙어 판이 좁아지고, 가운데 폭에서는 판 위에 뜨며, 좁은 창에서는 아래에서 올라온다(app.css).
   var PANELS = { look: "btnLook", cmp: "btnCmp", viz: "btnViz" };
@@ -2223,7 +2225,7 @@
   // newSlot 은 값 칸 하나의 처음 모습입니다. 출처는 주요 지표(metric), 고른 표 칸(cell), 직접 넣은 값(number) 가운데 하나입니다.
   function newSlot(src) {
     var y = new Date().getFullYear();
-    return { src: src || "metric", metric: "", mname: "", companies: ["SKT", "KT", "LGU+"], from: String(y - 4), to: String(y - 1),
+    return { src: src || "metric", metric: "", mname: "", companies: COMPANIES.slice(), from: String(YEARS.length ? Math.max(YEARS[0], YEARS[YEARS.length - 1] - 3) : y - 4), to: String(YEARS.length ? YEARS[YEARS.length - 1] : y - 1),
       freq: "year", basis: "consolidated", cell: null, number: "", unit: "억원", note: "", card: "" };
   }
   // slotName 은 값 칸을 줄 이름과 제목에 쓸 짧은 이름으로 부릅니다.
@@ -3111,7 +3113,7 @@
         var top = Object.keys(count).filter(function (k) { return count[k] === n; });
         co[c.card_id] = top.length === 1 ? top[0] : top.length > 1 ? MANY : "메모";
       });
-      var fixed = ["SKT", "KT", "LGU+"];
+      var fixed = COMPANIES;
       function rank(k) {
         var i = fixed.indexOf(k);
         if (i >= 0) return "0" + i;
@@ -3607,10 +3609,31 @@
   $("tabMetric").addEventListener("click", function () { lookTab("metric"); });
   $("lookQ").addEventListener("input", findSoon);
   $("lookQ").addEventListener("keydown", function (e) { if (e.key === "Enter") { clearTimeout(look.timer); findNow(); } });
-  (function () {
-    var y = new Date().getFullYear(), ys = $("lookYear");
-    for (var i = y; i >= 2021; i--) ys.appendChild(h("option", { value: String(i), text: i + "년" }));
-  })();
+  // loadScope 는 telescope 가 가진 회사와 연도를 읽어 조회 창의 회사 단추, 연도 고르기, 지표 탭의 기본 기간을 채운다.
+  // 읽지 못하면 조금 뒤에 다시 읽는다(로그인이 풀렸거나 서버에 닿지 않을 때).
+  function applyScope(sc) {
+    COMPANIES = (sc.companies || []).slice();
+    YEARS = (sc.years || []).slice();
+    var co = $("lookCo"), cur = lookFilter().company;
+    Array.prototype.slice.call(co.querySelectorAll('button[data-v]:not([data-v=""])')).forEach(function (b) { co.removeChild(b); });
+    COMPANIES.forEach(function (c) { co.appendChild(h("button", { type: "button", "data-v": c, "aria-pressed": c === cur ? "true" : "false", text: c })); });
+    var ys = $("lookYear"), keep = ys.value;
+    while (ys.options.length > 1) ys.remove(1);
+    // 공시는 지표의 마지막 연간 값보다 한 해 앞서 나올 수 있어, 올해까지 고를 수 있게 둔다
+    var last = Math.max(YEARS.length ? YEARS[YEARS.length - 1] : 0, new Date().getFullYear()), first = YEARS.length ? YEARS[0] : last;
+    for (var i = last; i >= first; i--) ys.appendChild(h("option", { value: String(i), text: i + "년" }));
+    ys.value = keep;
+    var sel = $("mCompany"), was = sel.value;
+    sel.textContent = "";
+    COMPANIES.forEach(function (c) { sel.appendChild(h("option", { value: c, text: c })); });
+    if (was && COMPANIES.indexOf(was) >= 0) sel.value = was;
+    if (!$("mFrom").value && YEARS.length) { $("mFrom").value = String(Math.max(YEARS[0], YEARS[YEARS.length - 1] - 3)); $("mTo").value = String(YEARS[YEARS.length - 1]); }
+  }
+  function loadScope(tries) {
+    api("GET", "/api/scope").then(applyScope).catch(function () {
+      if ((tries || 0) < 5) setTimeout(function () { loadScope((tries || 0) + 1); }, 4000);
+    });
+  }
   $("lookCo").addEventListener("click", function (e) {
     var b = e.target.closest("button");
     if (!b) return;
@@ -3618,12 +3641,7 @@
     clearTimeout(look.timer); findNow();
   });
   ["lookYear", "lookQtr"].forEach(function (id) { $(id).addEventListener("change", function () { clearTimeout(look.timer); findNow(); }); });
-  (function () {
-    var sel = $("mCompany");
-    COMPANIES.forEach(function (c) { sel.appendChild(h("option", { value: c, text: c })); });
-    var y = new Date().getFullYear();
-    $("mFrom").value = String(y - 3); $("mTo").value = String(y);
-  })();
+  loadScope(0);
   ["mCompany", "mFrom", "mTo"].forEach(function (id) { $(id).addEventListener("change", runMetrics); });
   ["mPer", "mBasis"].forEach(function (id) { $(id).addEventListener("change", drawMetrics); });
   $("look").addEventListener("wheel", function (e) { e.stopPropagation(); }, { passive: true });

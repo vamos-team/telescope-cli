@@ -100,7 +100,7 @@ func usage() {
 telescope 페이지에 정리합니다.
 
 시작하기
-  stella login                  telescope 계정으로 로그인합니다 (한 번 하면 14일 동안 유지됩니다)
+  stella login                  telescope 계정으로 로그인합니다 (한 번 하면 한동안 유지되고, 기한은 stella status 에 보입니다)
   stella                        대화를 시작합니다
   stella "질문"                 질문 하나에 답하고 끝냅니다
 
@@ -1237,11 +1237,13 @@ func runChat(o chatOpts) error {
 					cur = "default"
 				}
 				return []chat.Page{
-					{ID: "default", Name: "default", Info: "Claude Code 의 기본 모델"},
-					{ID: "opus", Name: "opus", Info: "가장 꼼꼼합니다. 느리고 비쌉니다"},
-					{ID: "sonnet", Name: "sonnet", Info: "빠르기와 꼼꼼함의 균형"},
-					{ID: "haiku", Name: "haiku", Info: "가장 빠릅니다. 긴 분석에는 약합니다"},
-				}, cur, "Claude Code 로 답합니다. 모델을 고릅니다", nil
+					// Claude Code 는 고를 수 있는 모델 목록을 내주지 않는다. 그래서 Claude Code 가 받는 별칭만 보이고,
+					// 별칭이 실제로 어느 모델인지는 Claude Code 가 정한다(답한 뒤 "○○ 모델이 답했습니다"에 실제 이름이 나온다).
+					{ID: "default", Name: "default", Info: "Claude Code 에 정해 둔 모델"},
+					{ID: "opus", Name: "opus"},
+					{ID: "sonnet", Name: "sonnet"},
+					{ID: "haiku", Name: "haiku"},
+				}, cur, "Claude Code 로 답합니다. 별칭이 가리키는 실제 모델은 Claude Code 가 정합니다", nil
 			}
 			title := fmt.Sprintf("%s 의 모델을 고릅니다 (지금: %s)", apiHost(c.APIBase), c.APIModel)
 			key, _ := keychain.Get(apiKeyName)
