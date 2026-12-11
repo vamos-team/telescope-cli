@@ -68,6 +68,8 @@ type Session struct {
 	// NewPage 는 새 페이지를 만들어 작업 중인 페이지로 정하고 알릴 글을 돌려준다.
 	// local 이면 내 컴퓨터 페이지를 만들고, from 이 있으면 그 페이지의 카드와 연결을 복사해 온다.
 	NewPage func(name string, local bool, from string) (string, error)
+	// Engine 은 지금 무엇으로 답하는지를 첫 화면에 보일 말로 돌려준다(예: "Claude Code · sonnet", "gpt-6.1-terra · api.openai.com").
+	Engine func() string
 	// Models 는 지금 고를 수 있는 모델 목록과 지금 모델, 목록 위에 보일 한 줄을 돌려준다. nil 이면 /model 은 글로만 알린다.
 	Models func() (items []Page, current, title string, err error)
 	// SetModel 은 모델을 바꾸고 알릴 글을 돌려준다.

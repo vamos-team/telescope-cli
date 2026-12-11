@@ -1212,6 +1212,20 @@ func runChat(o chatOpts) error {
 			}
 			return fmt.Sprintf("✓ 새 페이지를 만들고 작업 중인 페이지로 정했습니다: %v번 「%v」 (%v)", m["canvas_id"], m["name"], m["quarter"]), nil
 		},
+		Engine: func() string {
+			c, err := config.Load()
+			if err != nil {
+				return ""
+			}
+			if c.UseAPI() {
+				return c.APIModel + " · " + apiHost(c.APIBase)
+			}
+			m := model()
+			if m == "" {
+				m = "기본 모델"
+			}
+			return "Claude Code · " + m
+		},
 		Models: func() ([]chat.Page, string, string, error) {
 			c, err := config.Load()
 			if err != nil {
