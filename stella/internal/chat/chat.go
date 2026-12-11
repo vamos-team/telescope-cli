@@ -529,6 +529,15 @@ func (s *Session) Run(live bool) error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
+	// 화면에 찍는 글을 적어 둔다. 창 크기가 바뀌면 화면을 비우고 이 기록을 새 폭으로 다시 찍는다
+	// (입력 칸과 고르기 목록은 적지 않고 그때 새로 그린다).
+	screen := s.Out
+	var rec *tape
+	if live {
+		rec = &tape{w: screen}
+		s.Out = rec
+		defer func() { s.Out = screen }()
+	}
 	hasCanvas := s.banner(st, live)
 	select {
 	case <-sig:
@@ -538,7 +547,7 @@ func (s *Session) Run(live bool) error {
 	default:
 	}
 	first := true // 첫 화면의 번호는 첫 입력에서만 듣는다. 그 뒤의 "1" 은 에이전트에게 하는 대답일 수 있다
-	ed := &lineEditor{in: bufio.NewReader(s.In), out: s.Out, color: s.Color}
+	ed := &lineEditor{in: bufio.NewReader(s.In), out: screen, color: s.Color, tape: rec}
 	defer ed.restore()
 	resume := ""
 	var asked []string // 이 대화에서 에이전트에게 보낸 차례마다 사용자가 친 글(0 번이 가장 최근). 질문이 아닌 차례는 빈 글
