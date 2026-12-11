@@ -274,6 +274,10 @@ func Run(ctx context.Context, c *api.Client, sp *Spec, o Options) (*Result, erro
 		if err := checkFormat(row.Name, format, v.dim); err != nil {
 			return nil, err
 		}
+		// percent 는 값을 그대로 % 로 적는다(6.3 이 6.3%). 식의 결과가 % 값이 아니면 100배 작게 보인다.
+		if format == FormatPercent && v.pct == "" {
+			r.warn(fmt.Sprintf("%q 줄은 format 이 percent 인데 식의 결과가 %% 값이 아닙니다. 0.063 은 6.3%% 가 아니라 0.1%% 로 보입니다. 비율이면 식에 * 100 을 넣어 주세요(예: op / rev * 100)", row.Name))
+		}
 		rr := RowResult{Name: row.Name, Expr: row.Expr, Format: format}
 		add := func(k key, n num) {
 			if n.v != nil && (math.IsNaN(*n.v) || math.IsInf(*n.v, 0)) {
@@ -445,8 +449,8 @@ func (r *runner) load(ctx context.Context, name string, v VarSpec) ([]loaded, er
 		if !numberAt(line, text) {
 			return nil, fmt.Errorf("값 %s 의 숫자 %q 를 사내 자료 %s %d번째 줄에서 온전한 숫자로 찾지 못했습니다(지금 그 줄: %q). 계산을 정한 뒤 파일이 바뀌었거나 숫자의 일부만 적혔습니다. 그 줄의 숫자 전체(쉼표·괄호·빼기 표시 포함)로 다시 계산해야 합니다", name, in.Text, in.Path, in.Line, clip(strings.TrimSpace(line), 80))
 		}
-		n, err := parseNumber(text)
-		if err != nil {
+		n, pct, err := docNumber(text) // 괄호, △, − 로 적은 음수를 읽는다
+		if err != nil || pct {
 			return nil, fmt.Errorf("값 %s 의 글 %q 를 숫자로 읽지 못했습니다", name, in.Text)
 		}
 		u := unitOf(v.Unit)
@@ -839,6 +843,10 @@ func docNumber(cell string) (v float64, percent bool, err error) {
 			break
 		}
 	}
+	// "△(879)", "△-879" 처럼 음수 표시가 겹치면 뒤집어 양수로 읽지 않고 받지 않는다.
+	if neg && (strings.HasPrefix(t, "(") || strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+")) {
+		return 0, false, errors.New("음수 표시가 겹침")
+	}
 	v, err = parseNumber(t)
 	if err != nil {
 		return 0, false, err
@@ -973,10 +981,12 @@ func DocRowLabel(header, row []string, col int) string {
 // report 가 calc 를 쓰므로 가져오지 않고 같은 식을 둔다.
 var (
 	rowPerShareRe = regexp.MustCompile(`(?i)주당|\b(EPS|BPS|DPS)\b`)
-	rowSharesRe   = regexp.MustCompile(`주식\s*수|주식의\s*수|발행주식|\(주\)`)
-	rowPercentRe  = regexp.MustCompile(`%|(율|비율)\s*(\([^)]*\))?\s*$`)
-	rowTimesRe    = regexp.MustCompile(`배수\s*(\([^)]*\))?\s*$`)
-	rowNotPerRe   = regexp.MustCompile(`주\s*당기`) // "보통주 당기순이익"의 "주 당기"는 주당이 아니다
+	// "(주)"는 "…수(주)"처럼 수를 세는 이름 끝에 붙었을 때만 단위다("SK브로드밴드(주)"는 회사 이름이다).
+	// "%"는 이름 끝이거나 "(%)"일 때만 단위다("무보증사채(3.20%)", "지분 20% 이상 …"은 금액 행이다).
+	rowSharesRe  = regexp.MustCompile(`주식\s*수|주식의\s*수|발행주식|수\s*\(주\)\s*$`)
+	rowPercentRe = regexp.MustCompile(`\(%\)\s*$|%\s*$|(율|비율)\s*(\([^)]*\))?\s*$`)
+	rowTimesRe   = regexp.MustCompile(`배수\s*(\([^)]*\))?\s*$`)
+	rowNotPerRe  = regexp.MustCompile(`주\s*당기`) // "보통주 당기순이익"의 "주 당기"는 주당이 아니다
 )
 
 // rowUnit 은 금액 표의 행 가운데 주당 금액, 주식 수, 비율, 배수 행의 단위를 돌려준다.
@@ -1033,6 +1043,14 @@ func numberAt(line, text string) bool {
 		if !okL {
 			b := line[s-1]
 			okL = !(isD(b) || b == '.' || b == '-' || b == '(' || (b == ',' && s >= 2 && isD(line[s-2])))
+			// 음수 표시(△ ▲ − – —)가 바로 앞이나 빈칸 하나 건너 앞에 있으면 그 표시까지가 숫자다.
+			if prev := strings.TrimRight(line[:s], " "); okL && len(line[:s])-len(prev) <= 1 {
+				for _, m := range []string{"△", "▲", "▽", "▼", "−", "–", "—"} {
+					if strings.HasSuffix(prev, m) {
+						okL = false
+					}
+				}
+			}
 		}
 		okR := e == len(line)
 		if !okR {

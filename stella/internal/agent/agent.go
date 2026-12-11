@@ -142,7 +142,7 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 	}
 	bin, err := lookPath("claude")
 	if err != nil {
-		return nil, nil, errors.New("Claude Code 를 찾지 못했습니다. claude 명령을 설치한 뒤 다시 실행해 주세요")
+		return nil, nil, errors.New("Claude Code 를 찾지 못했습니다. claude 명령을 설치하거나, /api 에서 OpenAI 호환 API 를 골라 주세요")
 	}
 	dir, err := resolveDir(opt.InternalDir)
 	if err != nil {

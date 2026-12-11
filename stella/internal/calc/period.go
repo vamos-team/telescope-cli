@@ -149,6 +149,10 @@ func parseNumber(s string) (float64, error) {
 	neg := false
 	if strings.HasPrefix(t, "(") && strings.HasSuffix(t, ")") {
 		neg, t = true, strings.TrimSpace(t[1:len(t)-1])
+		// "(-879)" 처럼 음수 표시가 겹치면 어느 쪽인지 알 수 없다. 뒤집어 양수로 읽지 않고 받지 않는다.
+		if strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+") {
+			return 0, errors.New("음수 표시가 겹침")
+		}
 	}
 	t = strings.ReplaceAll(t, ",", "")
 	if t == "" {

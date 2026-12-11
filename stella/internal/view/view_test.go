@@ -412,3 +412,24 @@ func TestStampCard(t *testing.T) {
 		t.Errorf("도장 내용 = %s", got)
 	}
 }
+
+// 칸 너비를 넘는 안내 줄은 접어서 화면 틀을 밀지 않게 한다. 흐린 줄은 접은 뒤에도 흐리다.
+func TestFitLinesWrapsLongLines(t *testing.T) {
+	m := &model{color: true}
+	long := "열 3개 가운데 앞의 2개만 보입니다. 창을 넓히면 더 보입니다."
+	out := m.fitLines([]string{"짧은 줄", long, dim + long + reset}, 40)
+	if out[0] != "짧은 줄" || len(out) < 5 {
+		t.Fatalf("접은 결과 = %q", out)
+	}
+	for _, l := range out {
+		if width(plain(l)) > 40 {
+			t.Errorf("줄이 칸을 넘습니다(%d칸): %q", width(plain(l)), l)
+		}
+	}
+	if !strings.HasPrefix(out[len(out)-1], dim) {
+		t.Errorf("흐린 줄을 접은 뒤 색이 빠졌습니다: %q", out[len(out)-1])
+	}
+	if got := strings.Join(m.fitLines([]string{long}, 200), ""); got != long {
+		t.Errorf("들어가는 줄을 건드렸습니다: %q", got)
+	}
+}

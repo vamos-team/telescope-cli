@@ -313,3 +313,77 @@ func TestDerivedMetricAndNames(t *testing.T) {
 		t.Errorf("지표 없이 서버를 불렀습니다 %v %v", err, f.paths)
 	}
 }
+
+// 음수 표시가 겹친 글은 뒤집어 양수로 읽지 않고 받지 않는다.
+func TestDoubleNegativeRefused(t *testing.T) {
+	for _, s := range []string{"(-879)", "(+879)", "( -1,234 )"} {
+		if v, err := parseNumber(s); err == nil {
+			t.Errorf("parseNumber(%q) = %v, 받지 않아야 합니다", s, v)
+		}
+	}
+	for _, s := range []string{"△(879)", "△-879", "−(1,234)", "(-879)"} {
+		if v, _, err := docNumber(s); err == nil {
+			t.Errorf("docNumber(%q) = %v, 받지 않아야 합니다", s, v)
+		}
+	}
+	for s, want := range map[string]float64{"(879)": -879, "△1,234": -1234, "−1,234": -1234, "-879": -879, "1,234.5": 1234.5} {
+		if v, _, err := docNumber(s); err != nil || v != want {
+			t.Errorf("docNumber(%q) = %v, %v (원하는 값 %v)", s, v, err, want)
+		}
+	}
+}
+
+// 음수 표시가 붙은 숫자에서 숫자만 떼어 양수로 읽지 못한다.
+func TestNumberAtKeepsNegativeMark(t *testing.T) {
+	for _, line := range []string{"영업손실 △1,234", "영업손실 △ 1,234", "영업손실 −1,234", "영업손실 ▲1,234", "영업손실 (1,234)", "영업손실 -1,234"} {
+		if numberAt(line, "1,234") {
+			t.Errorf("%q 에서 1,234 만 떼어 읽었습니다", line)
+		}
+	}
+	for line, text := range map[string]string{"영업손실 △1,234": "△1,234", "매출 1,234 백만원": "1,234", "영업손실 −1,234": "−1,234"} {
+		if !numberAt(line, text) {
+			t.Errorf("%q 에서 %q 를 찾지 못했습니다", line, text)
+		}
+	}
+}
+
+// 회사 이름의 (주)와 이름 중간의 % 는 단위 표기가 아니다. 금액 행은 표의 단위를 따른다.
+func TestRowUnitOnlyAtNameEnd(t *testing.T) {
+	money := units["백만원"]
+	for _, label := range []string{"SK브로드밴드(주)", "(주)가나통신", "제87-1회 무보증사채(3.20%)", "지분 20% 이상 관계기업투자", "차입금(이자율 3%~5%)"} {
+		if _, name, ok := rowUnit(label, money); ok {
+			t.Errorf("%q 를 %s 행으로 봤습니다. 금액 행입니다", label, name)
+		}
+	}
+	for label, want := range map[string]string{"가중평균유통보통주식수(주)": "주", "유통주식수 (주)": "주", "발행주식의 수": "주", "영업이익률(%)": "%", "부채비율": "%", "배당성향 %": "%", "기본주당이익": "원"} {
+		if _, name, ok := rowUnit(label, money); !ok || name != want {
+			t.Errorf("rowUnit(%q) = %q, %v (원하는 값 %q)", label, name, ok, want)
+		}
+	}
+}
+
+// percent 는 값을 그대로 % 로 적으므로, 100 을 곱하지 않은 비율에는 100배 작게 보인다고 알린다.
+func TestPercentWithoutTimes100Warns(t *testing.T) {
+	f := &fake{metrics: map[string][]metricVal{
+		"rev": annual("rev", map[string][]float64{"SKT": {100, 110}}, "원"),
+		"op":  annual("op", map[string][]float64{"SKT": {10, 11}}, "원"),
+	}}
+	c := f.server(t)
+	vars := `"vars":{"rev":{"metric":"rev","companies":["SKT"],"from":"2021","to":"2022"},"op":{"metric":"op","companies":["SKT"],"from":"2021","to":"2022"}}`
+	res, err := run(t, c, `{`+vars+`,"rows":[{"name":"이익률","expr":"op / rev","format":"percent"}]}`, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := strings.Join(res.Warnings, "\n"); !strings.Contains(w, "* 100") || !strings.Contains(w, "이익률") {
+		t.Errorf("100 을 곱하지 않은 percent 에 경고가 없습니다: %v", res.Warnings)
+	}
+	for _, expr := range []string{"op / rev * 100", "growth(rev)", "share(op, rev)"} {
+		res, err := run(t, c, `{`+vars+`,"rows":[{"name":"이익률","expr":"`+expr+`","format":"percent"}]}`, Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", expr, err)
+		}
+		if w := strings.Join(res.Warnings, "\n"); strings.Contains(w, "식에 * 100") {
+			t.Errorf("%s: 맞게 쓴 식에 경고가 붙었습니다: %v", expr, res.Warnings)
+		}
+	}
+}

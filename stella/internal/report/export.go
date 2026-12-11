@@ -53,7 +53,7 @@ func ChartFetcher(c *api.Client) func(ctx context.Context, req map[string]any) (
 // keepUnitRe 는 금액 표 안에서도 단위를 바꾸면 안 되는 행(주당 금액, 주식 수, 비율)의 계정 이름이다.
 // 행마다 단위가 오지 않아(표 하나에 단위 하나) 이름으로 가린다. 터미널 페이지 화면과 브라우저 화면이 함께 쓴다.
 var (
-	keepUnitRe = regexp.MustCompile(`(?i)주당|\b(EPS|BPS|DPS)\b|주식\s*수|주식의\s*수|발행주식|\(주\)|%|(율|비율|배수)\s*(\([^)]*\))?\s*$`)
+	keepUnitRe = regexp.MustCompile(`(?i)주당|\b(EPS|BPS|DPS)\b|주식\s*수|주식의\s*수|발행주식|수\s*\(주\)\s*$|\(%\)\s*$|%\s*$|(율|비율|배수)\s*(\([^)]*\))?\s*$`)
 	notPerRe   = regexp.MustCompile(`주\s*당기`) // "보통주 당기순이익"의 "주 당기"는 주당이 아니다
 )
 
