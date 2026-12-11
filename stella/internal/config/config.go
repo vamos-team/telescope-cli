@@ -18,7 +18,16 @@ type Config struct {
 	CanvasID    string `json:"canvas_id"`    // 작업 중인 페이지(사용자가 /page, /new 로 정함)
 	CanvasName  string `json:"canvas_name"`  // 그 페이지의 이름(화면 표시용)
 	Model       string `json:"model"`        // 에이전트 모델(예: opus, sonnet, haiku). 비면 Claude Code 의 기본값
+
+	// 에이전트를 OpenAI 호환 API 로 돌릴 때의 설정이다. 키는 여기 두지 않고 키체인에 둔다.
+	Backend  string         `json:"backend,omitempty"`   // "api" 면 API 로, 비었거나 "claude" 면 Claude Code 로 돌린다
+	APIBase  string         `json:"api_base,omitempty"`  // 주소. 예: https://host/v1
+	APIModel string         `json:"api_model,omitempty"` // 모델 이름
+	APIExtra map[string]any `json:"api_extra,omitempty"` // 요청에 그대로 더할 값(temperature, top_p, reasoning_effort 등)
 }
+
+// UseAPI 는 에이전트를 OpenAI 호환 API 로 돌리는지다.
+func (c *Config) UseAPI() bool { return c != nil && c.Backend == "api" }
 
 // Path 는 설정 파일의 위치다. STELLA_CONFIG 로 바꿀 수 있다.
 func Path() string {

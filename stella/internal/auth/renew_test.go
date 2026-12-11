@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -224,7 +225,7 @@ func TestRenewStopsWhenLoginChangedMeanwhile(t *testing.T) {
 			t.Errorf("서버가 거절한 뒤: %v", err)
 		}
 		after, _ := config.Load()
-		if k.refresh != 0 || store["refresh_token"] != "keep-1" || *after != *disk {
+		if k.refresh != 0 || store["refresh_token"] != "keep-1" || !reflect.DeepEqual(*after, *disk) {
 			t.Errorf("재발급 %d번, 키체인 %v, 설정 %+v", k.refresh, store, after)
 		}
 	}

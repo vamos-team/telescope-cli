@@ -32,6 +32,7 @@ import (
 	"stella/internal/canvas"
 	"stella/internal/chat"
 	"stella/internal/config"
+	"stella/internal/keychain"
 	"stella/internal/local"
 	"stella/internal/mcp"
 	"stella/internal/report"
@@ -41,7 +42,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.1.3"
+const version = "1.2.0"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -71,6 +72,8 @@ func main() {
 		err = runPage(args[1:])
 	case "model":
 		err = runModel(args[1:])
+	case "api":
+		err = runAPI(args[1:])
 	case "statusline":
 		runStatusline()
 	case "hook": // Claude Code 가 질문마다 부른다(사용 안내에는 보이지 않는다)
@@ -125,6 +128,11 @@ telescope 페이지에 정리합니다.
   stella model                  지금 모델을 봅니다
   stella model sonnet           모델을 정합니다 (opus, sonnet, haiku. default 는 Claude Code 기본값)
   stella --model haiku "질문"   이번 한 번만 그 모델로 답합니다
+  stella api                    에이전트를 OpenAI 호환 API 로 돌리는 설정을 봅니다
+  stella api <주소> <모델>      그 주소와 모델로 돌립니다 (예: stella api https://host/v1 모델이름)
+  stella api key                API 키를 키체인에 넣습니다 (화면에 보이지 않습니다)
+  stella api set 이름=값        요청에 더할 값을 정합니다 (예: temperature=1.0)
+  stella api off                다시 Claude Code 로 돌립니다
   stella status                 로그인과 연결 상태를 봅니다
   stella logout                 로그아웃합니다
                                 (대화 안에서도 /login, /folder 로 로그인과 폴더를 정할 수 있습니다)
@@ -441,6 +449,12 @@ func runStatus() error {
 	}
 	fmt.Printf("보고서 폴더 %s\n", reportDir(cfg))
 	switch {
+	case cfg.UseAPI():
+		fmt.Printf("에이전트    OpenAI 호환 API · %s · %s\n", cfg.APIModel, apiHost(cfg.APIBase))
+		if _, err := keychain.Get(apiKeyName); err != nil {
+			fmt.Println("            API 키가 없습니다. stella api key 로 넣어 주세요.")
+		}
+		fmt.Println("            조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.")
 	case !agent.Available():
 		fmt.Println("에이전트    Claude Code 를 찾지 못했습니다. 설치한 뒤 다시 실행해 주세요.")
 	default:
@@ -449,6 +463,146 @@ func runStatus() error {
 		} else {
 			fmt.Println("에이전트    Claude Code")
 		}
+	}
+	return nil
+}
+
+// apiKeyName 은 키체인에서 API 키를 찾는 이름이다.
+const apiKeyName = "api-key"
+
+// apiHost 는 주소에서 서버 이름만 돌려준다(화면에 보일 때 쓴다).
+func apiHost(base string) string {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u.Host == "" {
+		return base
+	}
+	return u.Host
+}
+
+// runAPI 는 에이전트를 OpenAI 호환 API 로 돌리는 설정을 보거나 바꾼다.
+func runAPI(args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	show := func() {
+		if !cfg.UseAPI() {
+			fmt.Println("에이전트: Claude Code")
+			if cfg.APIBase != "" {
+				fmt.Printf("저장된 API 설정: %s · %s (stella api on 으로 다시 켭니다)\n", cfg.APIBase, cfg.APIModel)
+			}
+		} else {
+			fmt.Printf("에이전트: OpenAI 호환 API\n주소: %s\n모델: %s\n", cfg.APIBase, cfg.APIModel)
+		}
+		if len(cfg.APIExtra) > 0 {
+			b, _ := json.Marshal(cfg.APIExtra)
+			fmt.Println("더하는 값: " + string(b))
+		}
+		if _, err := keychain.Get(apiKeyName); err != nil {
+			fmt.Println("API 키: 없음 (stella api key 로 넣습니다)")
+		} else {
+			fmt.Println("API 키: 키체인에 있음")
+		}
+	}
+	if len(args) == 0 {
+		show()
+		fmt.Println("\n정하려면: stella api <주소> <모델> · 키: stella api key · 끄려면: stella api off")
+		return nil
+	}
+	switch args[0] {
+	case "off", "claude":
+		cfg.Backend = ""
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		fmt.Println("✓ 이제 Claude Code 로 답합니다. API 설정과 키는 남겨 두었습니다.")
+		return nil
+	case "on":
+		if cfg.APIBase == "" || cfg.APIModel == "" {
+			return errors.New("먼저 주소와 모델을 정해 주세요: stella api <주소> <모델>")
+		}
+		cfg.Backend = "api"
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("✓ 이제 %s 의 %s 모델로 답합니다.\n", apiHost(cfg.APIBase), cfg.APIModel)
+		return nil
+	case "key":
+		if len(args) > 1 && (args[1] == "delete" || args[1] == "지우기") {
+			if err := keychain.Delete(apiKeyName); err != nil {
+				fmt.Println("지울 API 키가 없습니다.")
+				return nil
+			}
+			fmt.Println("✓ API 키를 키체인에서 지웠습니다.")
+			return nil
+		}
+		key := ""
+		if isTTY(os.Stdin) {
+			key = askSecret(bufio.NewReader(os.Stdin), "API 키")
+		} else { // 다른 명령의 출력을 이어 받을 때(키를 화면에 띄우지 않고 넣을 때)
+			b, _ := io.ReadAll(io.LimitReader(os.Stdin, 8192))
+			key = string(b)
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return errors.New("API 키를 입력해 주세요")
+		}
+		if err := keychain.Set(apiKeyName, key); err != nil {
+			return err
+		}
+		fmt.Println("✓ API 키를 키체인에 넣었습니다. 설정 파일에는 적지 않습니다.")
+		return nil
+	case "set":
+		if len(args) < 2 {
+			return errors.New("이름=값 모양으로 넣어 주세요. 예: stella api set temperature=1.0 (지우려면 값을 비웁니다)")
+		}
+		for _, kv := range args[1:] {
+			k, v, ok := strings.Cut(kv, "=")
+			k = strings.TrimSpace(k)
+			if !ok || k == "" {
+				return errors.New("이름=값 모양으로 넣어 주세요: " + kv)
+			}
+			if k == "model" || k == "messages" || k == "tools" {
+				return errors.New(k + " 는 여기서 정하지 않습니다")
+			}
+			if strings.TrimSpace(v) == "" {
+				delete(cfg.APIExtra, k)
+				continue
+			}
+			var val any
+			if json.Unmarshal([]byte(v), &val) != nil {
+				val = v // 숫자나 참·거짓이 아니면 글로 넣는다
+			}
+			if cfg.APIExtra == nil {
+				cfg.APIExtra = map[string]any{}
+			}
+			cfg.APIExtra[k] = val
+		}
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		show()
+		return nil
+	}
+	if len(args) < 2 {
+		return errors.New("주소와 모델을 함께 넣어 주세요: stella api <주소> <모델>")
+	}
+	base := strings.TrimRight(strings.TrimSpace(args[0]), "/")
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
+	}
+	if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" {
+		fmt.Println("! http 주소입니다. 질문과 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요.")
+	}
+	cfg.Backend, cfg.APIBase, cfg.APIModel = "api", base, strings.TrimSpace(args[1])
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	fmt.Printf("✓ 이제 %s 의 %s 모델로 답합니다.\n", u.Host, cfg.APIModel)
+	fmt.Println("  조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.")
+	if _, err := keychain.Get(apiKeyName); err != nil {
+		fmt.Println("  API 키가 아직 없습니다. stella api key 로 넣어 주세요.")
 	}
 	return nil
 }
@@ -493,6 +647,11 @@ func runModel(args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if cfg.UseAPI() {
+		fmt.Printf("모델: %s (OpenAI 호환 API · %s)\n", cfg.APIModel, apiHost(cfg.APIBase))
+		fmt.Println("API 로 돌릴 때의 모델은 stella api <주소> <모델> 로 바꿉니다. Claude Code 로 돌리려면 stella api off 를 실행합니다.")
+		return nil
 	}
 	if len(args) == 0 {
 		if cfg.Model == "" {
@@ -831,12 +990,17 @@ func runChat(o chatOpts) error {
 			return err
 		}
 	}
-	if !agent.Available() {
-		// 미정: Claude Code 가 없을 때 모델 API 를 직접 부르는 방식은 다음 단계에서 넣는다
-		return errors.New("Claude Code 를 찾지 못했습니다. Claude Code 를 설치한 뒤 다시 실행해 주세요")
-	}
-	if ok := agent.LoggedIn(); ok != nil && !*ok {
-		return errors.New("Claude Code 에 로그인되어 있지 않습니다. 터미널에서 claude auth login 을 한 번 실행해 주세요")
+	if cfg.UseAPI() {
+		if cfg.APIBase == "" || cfg.APIModel == "" {
+			return errors.New("API 주소와 모델 이름이 정해지지 않았습니다. stella api <주소> <모델> 로 정하거나 stella api off 로 Claude Code 로 돌려 주세요")
+		}
+	} else {
+		if !agent.Available() {
+			return errors.New("Claude Code 를 찾지 못했습니다. Claude Code 를 설치하거나, stella api <주소> <모델> 로 OpenAI 호환 API 를 정해 주세요")
+		}
+		if ok := agent.LoggedIn(); ok != nil && !*ok {
+			return errors.New("Claude Code 에 로그인되어 있지 않습니다. 터미널에서 claude auth login 을 한 번 실행해 주세요")
+		}
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -894,14 +1058,19 @@ func runChat(o chatOpts) error {
 	}
 	// model 은 설정을 다시 읽는다(대화 중에 /model 로 바꿀 수 있다). --model 이 있으면 그것이 이긴다
 	model := func() string {
+		c, err := config.Load()
+		if err == nil && c.UseAPI() {
+			return c.APIModel
+		}
 		if once != "" {
 			return once
 		}
-		if c, err := config.Load(); err == nil {
+		if err == nil {
 			return c.Model
 		}
 		return ""
 	}
+	talks := &apiTalks{}
 	name := cfg.UserName
 	if name == "" {
 		name = cfg.EmployeeNo
@@ -919,6 +1088,9 @@ func runChat(o chatOpts) error {
 			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
 			if c, err := config.Load(); err == nil {
 				dir = c.InternalDir
+			}
+			if c, err := config.Load(); err == nil && c.UseAPI() {
+				return talks.ask(ctx, c, prompt, resume, dialog, on)
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
 				Resume: resume, Dialog: dialog, Model: model(), Questions: agent.QuestionsOf(ctx)}, on)
