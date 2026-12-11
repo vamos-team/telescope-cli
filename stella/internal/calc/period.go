@@ -120,14 +120,26 @@ type unitInfo struct {
 }
 
 var units = map[string]unitInfo{
-	"원": {1, 1, "money"}, "KRW": {1, 1, "money"}, "천원": {1e3, 1, "money"}, "백만원": {1e6, 1, "money"},
-	"억원": {1e8, 1, "money"}, "십억원": {1e9, 1, "money"}, "조원": {1e12, 1, "money"},
+	"원": {1, 1, "money"}, "KRW": {1, 1, "money"}, "천원": {1e3, 1, "money"}, "만원": {1e4, 1, "money"},
+	"십만원": {1e5, 1, "money"}, "백만원": {1e6, 1, "money"}, "천만원": {1e7, 1, "money"},
+	"억원": {1e8, 1, "money"}, "십억원": {1e9, 1, "money"}, "백억원": {1e10, 1, "money"},
+	"천억원": {1e11, 1, "money"}, "조원": {1e12, 1, "money"},
 	"%": {1, 0, "percent"}, "배": {1, 0, "times"},
+}
+
+// unitHead 는 단위 앞에 붙는 머리말이다: "단위:", "(단위 : 백만원)".
+var unitHead = regexp.MustCompile(`^단위[:：]?`)
+
+// unitKey 는 단위 글에서 빈칸, 괄호, "단위:" 머리말을 벗긴다.
+func unitKey(u string) string {
+	k := strings.ReplaceAll(strings.TrimSpace(u), " ", "")
+	k = strings.Trim(k, "()[]（）")
+	return strings.Trim(unitHead.ReplaceAllString(k, ""), "()[]（）")
 }
 
 // unitOf 는 단위 글을 풀어 준다. 모르는 단위(주, 명 등)는 일반 수다.
 func unitOf(u string) unitInfo {
-	k := strings.ReplaceAll(strings.TrimSpace(u), " ", "")
+	k := unitKey(u)
 	if k == "" {
 		return unitInfo{1, 0, "count"}
 	}
@@ -138,6 +150,19 @@ func unitOf(u string) unitInfo {
 		return units["원"]
 	}
 	return unitInfo{1, 0, "count"}
+}
+
+// moneyLike 는 금액 단위로 보이는 글이다.
+var moneyLike = regexp.MustCompile(`(?i)원|달러|유로|엔|위안|usd|eur|jpy|cny|\$|€|¥`)
+
+// unknownMoney 는 금액 단위로 보이는데 풀지 못한 단위인지 본다. 이런 값은 환산 없이 그냥 수로 셈하게 되어 자릿수가 틀린다.
+func unknownMoney(u string) bool {
+	k := unitKey(u)
+	if k == "" || strings.EqualFold(k, "krw") {
+		return false
+	}
+	_, ok := units[k]
+	return !ok && moneyLike.MatchString(k)
 }
 
 // plainNumber 는 쉼표를 뺀 숫자 글의 모양이다: 부호, 숫자, 소수점만.
