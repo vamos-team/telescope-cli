@@ -208,3 +208,39 @@ func TestProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestModelMissing(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		msg    string
+		want   bool
+	}{
+		{404, "The model `gpt5` does not exist or you do not have access to it.", true},                                   // OpenAI, vLLM
+		{400, "Invalid model name passed in model=gpt-5. Call `/v1/models` to view available models for your key.", true}, // LiteLLM
+		{404, `model "llama9" not found, try pulling it first`, true},                                                     // Ollama
+		{404, "404 page not found", false},                                                                                // 주소가 틀림
+		{400, "The model gpt-5.2 does not support tools.", false},                                                         // 이름이 들었지만 다른 거절
+		{400, "This model's maximum context length is 128000 tokens.", false},
+		{400, "Unsupported value: 'reasoning_effort' does not exist for this model.", false},
+		{500, "model not found", false},
+	} {
+		if got := modelMissing(c.status, c.msg); got != c.want {
+			t.Errorf("modelMissing(%d, %q) = %v", c.status, c.msg, got)
+		}
+	}
+}
+
+// 질문하다가 서버가 모델 이름을 모른다고 하면, 다시 묻지 않고 바로 고치는 길을 알린다.
+func TestRunExplainsUnknownModel(t *testing.T) {
+	tries := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tries++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid model name passed in model=gpt-5","code":"400"}}`))
+	}))
+	defer srv.Close()
+	_, err := Run(context.Background(), Options{Base: srv.URL + "/v1", Model: "gpt-5", Prompt: "질문"})
+	if err == nil || !strings.Contains(err.Error(), "모델 서버가 gpt-5 모델을 모릅니다") || !strings.Contains(err.Error(), "/model") || tries != 1 {
+		t.Errorf("오류 = %v, 보낸 횟수 %d", err, tries)
+	}
+}
