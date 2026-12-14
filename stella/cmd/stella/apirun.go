@@ -66,7 +66,7 @@ func (a *apiTalks) ask(ctx context.Context, cfg *config.Config, prompt, resume s
 	}
 	res, err := llm.Run(ctx, llm.Options{
 		Base: cfg.APIBase, Key: key, Model: cfg.APIModel, Extra: cfg.APIExtra,
-		System:  agent.SystemPrompt(cfg.InternalDir) + agent.CanvasNote(!dialog) + apiNote,
+		System:  agent.SystemPrompt(cfg.Internal()) + agent.CanvasNote(!dialog) + apiNote,
 		History: history,
 		Prompt:  fmt.Sprintf("[%s]\n\n%s", fact, prompt),
 		Tools:   tools(cfg, true), // 차례마다 새로 만든다(도구가 차례 안에서만 기억하는 값이 있다)

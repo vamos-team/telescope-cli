@@ -177,9 +177,9 @@ func tools(cfg *config.Config, agent bool) []tool.Tool {
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, localPages(cfg), canvas.Pages{Current: current, Set: set, Agent: agent, Confirm: confirmWrite})...)
 	out = append(out, analyst.Tools(c)...)
-	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
-	out = append(out, local.Tools(cfg.InternalDir)...)
-	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.InternalDir), Page: func(ctx context.Context) (*report.Page, error) {
+	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.Internal())})...)
+	out = append(out, local.Tools(cfg.Internal())...)
+	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.Internal()), Page: func(ctx context.Context) (*report.Page, error) {
 		id, _ := current()
 		if id == "" {
 			return nil, nil
@@ -449,7 +449,9 @@ func runStatus() error {
 	} else {
 		fmt.Printf("로그인      %s%s\n", cfg.EmployeeNo, keepText(cfg))
 	}
-	if cfg.InternalDir != "" {
+	if cfg.InternalGone() {
+		fmt.Printf("사내 자료   %s (폴더를 찾지 못해 읽지 않습니다. 대화에서 /folder 로 다시 정해 주세요)\n", cfg.InternalDir)
+	} else if cfg.InternalDir != "" {
 		fmt.Printf("사내 자료   %s\n", cfg.InternalDir)
 	} else {
 		fmt.Println("사내 자료   정하지 않음")
@@ -1086,6 +1088,9 @@ func runChat(o chatOpts) error {
 		if _, err := auth.TokenSource(cfg)(); err != nil {
 			return err
 		}
+		if cfg.InternalGone() { // 대화 화면은 첫 화면에서 알린다
+			fmt.Fprintf(os.Stderr, "! 사내 자료 폴더를 찾지 못해 이번에는 읽지 않습니다: %s\n  대화에서 /folder 로 다시 정해 주세요.\n", cfg.InternalDir)
+		}
 	}
 	// 대화 화면은 답하는 모델이 준비되지 않았어도 켠다. 그 안에서 /api 로 고르고 키를 넣을 수 있다.
 	// 질문 하나만 하고 끝내는 실행은 여기서 미리 확인한다.
@@ -1185,9 +1190,9 @@ func runChat(o chatOpts) error {
 		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
 			// 작업 중인 페이지가 지워졌으면 이번 질문의 알림(stella hook prompt)이 "없습니다"가 되게 먼저 비운다
 			verify()
-			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
+			dir := cfg.Internal() // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다. 폴더가 없어졌으면 사내 자료 없이 답한다
 			if c, err := config.Load(); err == nil {
-				dir = c.InternalDir
+				dir = c.Internal()
 			}
 			if c, err := config.Load(); err == nil && c.UseAPI() {
 				return talks.ask(ctx, c, prompt, resume, dialog, on)
@@ -1882,7 +1887,7 @@ func runClaude() error {
 	if err != nil {
 		return err
 	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir})
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.Internal()})
 	if err != nil {
 		return err
 	}
@@ -1965,8 +1970,8 @@ func markName(m map[string]any) string {
 
 // toolRunner 는 이름으로 조회 도구를 불러 결과를 JSON 모양 그대로 돌려준다. 페이지 화면이 쓴다.
 func toolRunner(c *api.Client, cfg *config.Config) func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
-	lookup = append(lookup, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
+	lookup := append(telescope.Tools(c), local.Tools(cfg.Internal())...)
+	lookup = append(lookup, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.Internal())})...)
 	return func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		for _, t := range lookup {
 			if t.Name != name {
@@ -2010,7 +2015,7 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 		if err != nil {
 			return ""
 		}
-		return cfg.InternalDir
+		return cfg.Internal()
 	}
 	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain, Chart: chart, Calc: calcRun})
 	if err != nil {

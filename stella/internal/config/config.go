@@ -26,6 +26,21 @@ type Config struct {
 	APIExtra map[string]any `json:"api_extra,omitempty"` // 요청에 그대로 더할 값(temperature, top_p, reasoning_effort 등)
 }
 
+// Internal 은 지금 읽을 수 있는 사내 자료 폴더다. 정하지 않았거나, 정한 폴더가 없어졌으면(지워졌거나 외장 디스크가 빠짐) 빈 글이다.
+// 없어진 폴더 때문에 공개 자료 질문까지 막히지 않게, 그때는 사내 자료 없이 돌고 화면에서 InternalGone 으로 알린다.
+func (c *Config) Internal() string {
+	if c == nil || c.InternalDir == "" {
+		return ""
+	}
+	if st, err := os.Stat(c.InternalDir); err != nil || !st.IsDir() {
+		return ""
+	}
+	return c.InternalDir
+}
+
+// InternalGone 은 사내 자료 폴더를 정했는데 지금 그 폴더를 찾지 못하는지다.
+func (c *Config) InternalGone() bool { return c != nil && c.InternalDir != "" && c.Internal() == "" }
+
 // UseAPI 는 에이전트를 OpenAI 호환 API 로 돌리는지다.
 func (c *Config) UseAPI() bool { return c != nil && c.Backend == "api" }
 
