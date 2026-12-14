@@ -6,7 +6,8 @@ import (
 )
 
 func TestMatch(t *testing.T) {
-	ids := []string{"gpt-5.2", "gpt-5.2-mini", "Qwen/Qwen3-32B", "llama3:latest", "text-embedding-3-small", "a/dup-1", "b/dup-1"}
+	ids := []string{"gpt-5.2", "gpt-5.2-mini", "Qwen/Qwen3-32B", "llama3:latest", "text-embedding-3-small", "a/dup-1", "b/dup-1",
+		"openai/gpt-4o", "qwen2.5:7b", "llama3.1:8b"}
 	for _, c := range []struct {
 		name, want string
 		near       []string
@@ -14,13 +15,19 @@ func TestMatch(t *testing.T) {
 		{"gpt-5.2", "gpt-5.2", nil},                       // 같은 이름
 		{" gpt-5.2 ", "gpt-5.2", nil},                     // 앞뒤 빈칸
 		{"GPT-5.2", "gpt-5.2", nil},                       // 대소문자만 다름
-		{"gpt 5.2 mini", "gpt-5.2-mini", nil},             // 기호만 다름
+		{"gpt 5.2 mini", "gpt-5.2-mini", nil},             // 이음 기호만 다름
+		{"gpt_5.2__mini", "gpt-5.2-mini", nil},            // 이음 기호의 종류와 수만 다름
 		{"qwen3-32b", "Qwen/Qwen3-32B", nil},              // 조직 이름 없이
+		{"qwen/qwen3-32b", "Qwen/Qwen3-32B", nil},         // 조직 이름까지 대소문자만 다름
 		{"llama3", "llama3:latest", nil},                  // :latest 없이
 		{"dup-1", "", []string{"a/dup-1", "b/dup-1"}},     // 둘로 맞으면 고르게 한다
 		{"gpt5", "", []string{"gpt-5.2", "gpt-5.2-mini"}}, // 비슷한 이름은 고르게만 한다
 		{"gtp-5.2", "", []string{"gpt-5.2"}},              // 글자가 뒤바뀐 이름
-		{"claude-opus", "", nil},                          // 비슷한 것도 없음
+		{"gpt5.2", "", []string{"gpt-5.2", "gpt-5.2-mini"}},
+		{"azure/gpt-4o", "", []string{"openai/gpt-4o"}}, // 조직 이름을 적었는데 다르면 저절로 쓰지 않는다
+		{"qwen2:57b", "", []string{"qwen2.5:7b"}},       // 기호를 없애야 같아지는 다른 모델
+		{"llama3:18b", "", []string{"llama3.1:8b", "llama3:latest"}},
+		{"claude-opus", "", nil}, // 비슷한 것도 없음
 		{"", "", nil},
 	} {
 		got, near := Match(ids, c.name)
