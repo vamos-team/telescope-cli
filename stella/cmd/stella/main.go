@@ -1970,8 +1970,9 @@ func markName(m map[string]any) string {
 
 // toolRunner 는 이름으로 조회 도구를 불러 결과를 JSON 모양 그대로 돌려준다. 페이지 화면이 쓴다.
 func toolRunner(c *api.Client, cfg *config.Config) func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-	lookup := append(telescope.Tools(c), local.Tools(cfg.Internal())...)
-	lookup = append(lookup, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.Internal())})...)
+	// 페이지 화면은 정해 둔 폴더를 그대로 넘긴다. 폴더가 없어졌으면 카드마다 "폴더가 있는지 확인해 주세요"로 알리게 된다.
+	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
+	lookup = append(lookup, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	return func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		for _, t := range lookup {
 			if t.Name != name {
@@ -2015,7 +2016,7 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 		if err != nil {
 			return ""
 		}
-		return cfg.Internal()
+		return cfg.InternalDir // 없어진 폴더도 그대로 넘겨, 카드에 "정해져 있지 않다"가 아니라 "찾지 못했다"가 보이게 한다
 	}
 	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain, Chart: chart, Calc: calcRun})
 	if err != nil {
