@@ -399,7 +399,13 @@ func Probe(ctx context.Context, base, key, model string) (string, bool) {
 	return "모델 서버에는 연결했지만 " + model + " 라는 모델이 목록에 없습니다. /api 에서 이름을 확인해 주세요.", false
 }
 
-// Models 는 모델 서버가 주는 모델 이름 목록이다. 목록을 주지 않는 서버면 오류다.
+// Models 가 돌려주는 오류다. 부르는 쪽이 상황에 맞는 안내를 붙인다.
+var (
+	ErrKey    = errors.New("모델 서버가 API 키를 받지 않았습니다") // 401, 403
+	ErrNoList = errors.New("모델 서버가 모델 목록을 주지 않았습니다") // 목록을 주지 않는 서버
+)
+
+// Models 는 모델 서버가 주는 모델 이름 목록이다. 목록을 주지 않는 서버면 ErrNoList, 키를 받지 않으면 ErrKey 다.
 func Models(ctx context.Context, base, key string) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(base), "/")+"/models", nil)
 	if err != nil {
@@ -415,7 +421,7 @@ func Models(ctx context.Context, base, key string) ([]string, error) {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, errors.New("모델 서버가 API 키를 받지 않았습니다. /api 에서 키를 다시 넣어 주세요")
+		return nil, ErrKey
 	}
 	var list struct {
 		Data []struct {
@@ -423,7 +429,7 @@ func Models(ctx context.Context, base, key string) ([]string, error) {
 		} `json:"data"`
 	}
 	if resp.StatusCode >= 300 || json.Unmarshal(raw, &list) != nil || len(list.Data) == 0 {
-		return nil, errors.New("모델 서버가 모델 목록을 주지 않았습니다")
+		return nil, ErrNoList
 	}
 	out := make([]string, 0, len(list.Data))
 	for _, m := range list.Data {
