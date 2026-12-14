@@ -558,3 +558,24 @@ func TestModelCommand(t *testing.T) {
 		t.Errorf("목록 없이 알리는 글이 없습니다: %s", got)
 	}
 }
+
+// 답을 받다가 실패하면 그 이유를 그대로 보인다. "멈췄습니다"는 사용자가 멈췄을 때만 쓴다.
+func TestFailedAnswerShowsReason(t *testing.T) {
+	var out bytes.Buffer
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("질문\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "", "" },
+		Ask: func(context.Context, string, string, func(agent.Event)) (agent.Result, error) {
+			return agent.Result{}, errors.New("모델 서버가 gpt5 모델을 모릅니다")
+		},
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "모델 서버가 gpt5 모델을 모릅니다") || strings.Contains(got, "멈췄습니다") {
+		t.Errorf("실패한 이유가 보이지 않습니다:\n%s", got)
+	}
+}
