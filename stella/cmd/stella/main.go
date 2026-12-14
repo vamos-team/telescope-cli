@@ -488,15 +488,61 @@ func useAPI(base, model string) (string, error) {
 	if model == "" {
 		return "", errors.New("모델 이름을 넣어 주세요")
 	}
+	model, note, err := checkModel(base, model)
+	if err != nil {
+		return "", err
+	}
 	cfg.Backend, cfg.APIBase, cfg.APIModel = "api", base, model
 	if err := cfg.Save(); err != nil {
 		return "", err
 	}
-	text := fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.\n  조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.", u.Host, model)
+	text := fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.", u.Host, model)
+	if note != "" {
+		text += "\n  " + note
+	}
+	text += "\n  조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다."
 	if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" {
 		text += "\n  ! http 주소라 질문과 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요."
 	}
 	return text, nil
+}
+
+// apiKey 는 키체인에 넣어 둔 API 키다. 없으면 빈 글이다(시험에서 바꿔 끼운다).
+var apiKey = func() string {
+	key, _ := keychain.Get(apiKeyName)
+	return key
+}
+
+// checkModel 은 모델 이름을 서버의 모델 목록과 맞춘다. 쓸 이름과, 알릴 말(이름을 고쳤거나 확인하지 못했을 때)을 돌려준다.
+// 목록에 맞는 이름이 없으면 *chat.UnknownModel 오류를 돌려주고, 부르는 쪽은 설정을 바꾸지 않는다.
+// 목록을 받지 못하면(키가 아직 없거나, 목록을 주지 않는 서버) 넣은 이름을 그대로 쓰고 그렇게 알린다.
+func checkModel(base, model string) (string, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ids, err := llm.Models(ctx, base, apiKey())
+	if err != nil {
+		return model, "! 모델 목록을 받지 못해 이름이 맞는지는 확인하지 못했습니다: " + err.Error(), nil
+	}
+	got, near := llm.Match(ids, model)
+	switch {
+	case got == model:
+		return got, "", nil
+	case got != "":
+		return got, fmt.Sprintf("서버에 적힌 이름 %s 로 맞췄습니다(넣은 이름: %s).", got, model), nil
+	}
+	sort.Strings(ids)
+	return "", "", &chat.UnknownModel{Name: model, Host: apiHost(base), Similar: chatModels(near), Known: chatModels(ids)}
+}
+
+// chatModels 는 이름만 봐도 대화에 쓰지 않는 모델(임베딩, 음성, 그림 등)을 뺀 목록이다.
+func chatModels(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if !notChatModel(id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // useClaude 는 에이전트를 Claude Code 로 돌리도록 정한다. API 설정과 키는 남겨 둔다.
@@ -1280,11 +1326,19 @@ func runChat(o chatOpts) error {
 				if id == "" {
 					return "", errors.New("모델 이름을 넣어 주세요")
 				}
-				c.APIModel = id
+				got, note, err := checkModel(c.APIBase, id)
+				if err != nil {
+					return "", err
+				}
+				c.APIModel = got
 				if err := c.Save(); err != nil {
 					return "", err
 				}
-				return fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.", apiHost(c.APIBase), id), nil
+				text := fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.", apiHost(c.APIBase), got)
+				if note != "" {
+					text += "\n  " + note
+				}
+				return text, nil
 			}
 			once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
 			return chatWords(capture(func() error { return runModel([]string{id}) })), nil

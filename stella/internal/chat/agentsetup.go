@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -18,13 +19,64 @@ type AgentState struct {
 type AgentSetup struct {
 	State     func() AgentState
 	UseClaude func() (string, error)
-	UseAPI    func(base, model string) (string, error)
-	SetKey    func(key string) (string, error)
+	// UseAPI 는 모델 이름을 서버 목록과 맞춘 뒤에 정한다. 목록에 맞는 이름이 없으면 *UnknownModel 을 돌려주고 바꾸지 않는다.
+	UseAPI func(base, model string) (string, error)
+	SetKey func(key string) (string, error)
 	// Check 는 지금 설정으로 모델 서버에 닿는지 본다. 돌려주는 글을 그대로 보이고, ok 가 거짓이면 주의로 보인다.
 	Check func() (text string, ok bool)
 }
 
 const defaultAPIBase = "https://api.openai.com/v1"
+
+// UnknownModel 은 모델 서버의 목록에 넣은 이름이 없을 때의 오류다. 이 오류가 오면 설정은 바뀌지 않은 것이다.
+// Similar 는 비슷한 이름(가까운 것부터), Known 은 서버에서 쓸 수 있는 대화용 모델 이름이다.
+type UnknownModel struct {
+	Name, Host     string
+	Similar, Known []string
+}
+
+func (e *UnknownModel) Error() string {
+	text := fmt.Sprintf("%s 에는 %s 모델이 없어 바꾸지 않았습니다.", e.Host, e.Name)
+	switch {
+	case len(e.Similar) > 0:
+		text += " 비슷한 이름: " + listNames(e.Similar, 5)
+	case len(e.Known) > 0:
+		text += " 쓸 수 있는 모델: " + listNames(e.Known, 8)
+	}
+	return text
+}
+
+// listNames 는 이름을 n 개까지 쉼표로 잇고, 남은 수를 붙인다.
+func listNames(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:n], ", ") + fmt.Sprintf(" 외 %d개", len(names)-n)
+}
+
+// pickKnown 은 서버 목록에 없는 이름을 넣었을 때 비슷한 이름(없으면 쓸 수 있는 이름)을 보여 고르게 한다.
+// 고른 이름을 돌려준다. 터미널이 아니거나, 고를 이름이 없거나, 그만두면 빈 글이다.
+func (s *Session) pickKnown(ed *lineEditor, st style, live bool, e *UnknownModel) string {
+	names, title := e.Similar, "비슷한 이름 가운데 고릅니다"
+	if len(names) == 0 {
+		names, title = e.Known, e.Host+" 의 모델 가운데 고릅니다"
+	}
+	if !live || len(names) == 0 {
+		s.note(st, noteErr, e.Error())
+		return ""
+	}
+	s.note(st, noteErr, fmt.Sprintf("%s 에는 %s 모델이 없습니다.", e.Host, e.Name))
+	items := make([]Page, len(names))
+	for i, n := range names {
+		items[i] = Page{ID: n, Name: n}
+	}
+	i := ed.pickWith(title, items, "", "↑↓ 고르기 · Enter 정하기 · q 그만두기")
+	if i < 0 {
+		s.note(st, noteInfo, "바꾸지 않았습니다.")
+		return ""
+	}
+	return names[i]
+}
 
 // agentSetup 은 답하는 모델을 고르게 한다. 바꿨으면 true 를 돌려준다.
 func (s *Session) agentSetup(ed *lineEditor, st style, live bool) bool {
@@ -130,13 +182,21 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool) bool {
 		s.note(st, noteInfo, "모델 이름이 없어 바꾸지 않았습니다.")
 		return false
 	}
+	// 모델 이름을 서버 목록과 맞춰 보는데, 목록도 키를 요구하는 서버가 있어 키를 먼저 받는다
+	key(!a.HasKey)
 	text, err := s.Agent.UseAPI(base, model)
+	var unknown *UnknownModel
+	if errors.As(err, &unknown) {
+		pick := s.pickKnown(ed, st, live, unknown)
+		if pick == "" {
+			return false
+		}
+		text, err = s.Agent.UseAPI(base, pick)
+	}
 	if err != nil {
 		return fail(err)
 	}
-	s.show(st, text)
-	key(!a.HasKey)
-	check()
+	s.show(st, text) // 이름을 맞춰 본 결과(고친 이름, 확인하지 못한 이유)도 이 글에 들어 있다
 	return true
 }
 
@@ -160,6 +220,14 @@ func (s *Session) firstAgent(ed *lineEditor, st style, live bool) {
 func (s *Session) modelPick(ed *lineEditor, st style, live bool, name string) bool {
 	set := func(id string) bool {
 		text, err := s.SetModel(id)
+		var unknown *UnknownModel
+		if errors.As(err, &unknown) {
+			pick := s.pickKnown(ed, st, live, unknown)
+			if pick == "" {
+				return false
+			}
+			text, err = s.SetModel(pick)
+		}
 		if err != nil {
 			s.note(st, noteErr, s.Explain(err))
 			return false

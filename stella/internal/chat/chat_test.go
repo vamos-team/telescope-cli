@@ -579,3 +579,27 @@ func TestFailedAnswerShowsReason(t *testing.T) {
 		t.Errorf("실패한 이유가 보이지 않습니다:\n%s", got)
 	}
 }
+
+// /model 에 서버에 없는 이름을 넣으면 바꾸지 않고, 비슷한 이름을 알린다(터미널이 아니면 고르는 목록 없이 글로).
+func TestModelCommandUnknownName(t *testing.T) {
+	var out bytes.Buffer
+	var set []string
+	s := &Session{
+		Version: "t", User: "가나", Out: &out, In: strings.NewReader("/model gpt5\nexit\n"),
+		Canvas:  func() (string, string) { return "", "" },
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		Models:  func() ([]Page, string, string, error) { return nil, "gpt-5.2", "", nil },
+		SetModel: func(id string) (string, error) {
+			set = append(set, id)
+			return "", &UnknownModel{Name: id, Host: "host", Similar: []string{"gpt-5.2", "gpt-5.2-mini"}}
+		},
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if len(set) != 1 || !strings.Contains(got, "host 에는 gpt5 모델이 없어 바꾸지 않았습니다. 비슷한 이름: gpt-5.2, gpt-5.2-mini") {
+		t.Errorf("바꾼 모델 %v, 화면 %s", set, got)
+	}
+}

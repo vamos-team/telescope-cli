@@ -1,0 +1,42 @@
+package llm
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestMatch(t *testing.T) {
+	ids := []string{"gpt-5.2", "gpt-5.2-mini", "Qwen/Qwen3-32B", "llama3:latest", "text-embedding-3-small", "a/dup-1", "b/dup-1"}
+	for _, c := range []struct {
+		name, want string
+		near       []string
+	}{
+		{"gpt-5.2", "gpt-5.2", nil},                       // 같은 이름
+		{" gpt-5.2 ", "gpt-5.2", nil},                     // 앞뒤 빈칸
+		{"GPT-5.2", "gpt-5.2", nil},                       // 대소문자만 다름
+		{"gpt 5.2 mini", "gpt-5.2-mini", nil},             // 기호만 다름
+		{"qwen3-32b", "Qwen/Qwen3-32B", nil},              // 조직 이름 없이
+		{"llama3", "llama3:latest", nil},                  // :latest 없이
+		{"dup-1", "", []string{"a/dup-1", "b/dup-1"}},     // 둘로 맞으면 고르게 한다
+		{"gpt5", "", []string{"gpt-5.2", "gpt-5.2-mini"}}, // 비슷한 이름은 고르게만 한다
+		{"gtp-5.2", "", []string{"gpt-5.2"}},              // 글자가 뒤바뀐 이름
+		{"claude-opus", "", nil},                          // 비슷한 것도 없음
+		{"", "", nil},
+	} {
+		got, near := Match(ids, c.name)
+		if got != c.want || !reflect.DeepEqual(near, c.near) {
+			t.Errorf("Match(%q) = %q, %v; 바란 것 %q, %v", c.name, got, near, c.want, c.near)
+		}
+	}
+}
+
+func TestDistance(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{{"", "", 0}, {"abc", "abc", 0}, {"gtp52", "gpt52", 1}, {"kitten", "sitting", 3}, {"가나", "가다", 1}, {"", "abc", 3}} {
+		if got := distance(c.a, c.b); got != c.want {
+			t.Errorf("distance(%q, %q) = %d, 바란 것 %d", c.a, c.b, got, c.want)
+		}
+	}
+}
