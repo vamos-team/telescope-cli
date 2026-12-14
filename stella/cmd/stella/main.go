@@ -483,9 +483,9 @@ func useAPI(base, model string) (string, error) {
 		return "", err
 	}
 	base, model = strings.TrimRight(strings.TrimSpace(base), "/"), strings.TrimSpace(model)
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
+	u, err := llm.CheckBase(base)
+	if err != nil {
+		return "", err
 	}
 	if model == "" {
 		return "", errors.New("모델 이름을 넣어 주세요")

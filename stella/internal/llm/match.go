@@ -1,10 +1,21 @@
 package llm
 
 import (
+	"errors"
+	"net/url"
 	"sort"
 	"strings"
 	"unicode"
 )
+
+// CheckBase 는 모델 서버 주소가 https://host/v1 모양인지 본다. 대화 화면은 키를 묻기 전에, stella api 는 저장하기 전에 쓴다.
+func CheckBase(base string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(base), "/"))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
+	}
+	return u, nil
+}
 
 // Match 는 사용자가 넣은 모델 이름을 서버의 모델 목록과 맞춘다.
 //

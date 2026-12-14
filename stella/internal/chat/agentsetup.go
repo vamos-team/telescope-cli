@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"stella/internal/llm"
 )
 
 // AgentState 는 지금 무엇으로 답하는지다.
@@ -176,6 +178,9 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool) bool {
 	if !ok || base == "" {
 		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return false
+	}
+	if _, err := llm.CheckBase(base); err != nil { // 키를 묻기 전에 주소부터 본다
+		return fail(err)
 	}
 	model, ok := s.ask(ed, live, "모델 이름", a.Model)
 	if !ok || model == "" {

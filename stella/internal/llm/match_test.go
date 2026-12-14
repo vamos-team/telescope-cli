@@ -40,3 +40,14 @@ func TestDistance(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckBase(t *testing.T) {
+	for base, ok := range map[string]bool{
+		"https://api.openai.com/v1": true, " http://10.0.0.5:8000/v1/ ": true,
+		"gpt5": false, "api.openai.com/v1": false, "ftp://host/v1": false, "": false,
+	} {
+		if _, err := CheckBase(base); (err == nil) != ok {
+			t.Errorf("CheckBase(%q) = %v", base, err)
+		}
+	}
+}
