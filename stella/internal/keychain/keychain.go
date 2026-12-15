@@ -83,3 +83,25 @@ func Delete(name string) error {
 	}
 	return nil
 }
+
+// Services 는 이 도구가 키체인에 값을 둔 서비스 이름이다. 지금 이름, 예전 Go 판의 이름(stela),
+// 더 예전 Python 판(tele)의 이름(telescope-cli) 순서다. stella uninstall 이 모두 지운다.
+var Services = []string{service, oldService, "telescope-cli"}
+
+// Has 는 그 서비스 이름으로 넣어 둔 값이 하나라도 있는지다. 값은 읽지 않는다.
+func Has(svc string) bool {
+	_, err := Run("find-generic-password", "-s", svc)
+	return err == nil
+}
+
+// DeleteService 는 그 서비스 이름으로 넣어 둔 값을 모두 지우고, 지운 수를 돌려준다.
+func DeleteService(svc string) int {
+	n := 0
+	for n < 100 { // security 는 한 번에 하나씩 지운다. 지울 것이 없으면 오류로 끝난다
+		if _, err := Run("delete-generic-password", "-s", svc); err != nil {
+			break
+		}
+		n++
+	}
+	return n
+}
