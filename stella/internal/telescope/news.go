@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"stella/internal/api"
+	co "stella/internal/company"
 	"stella/internal/picked"
 	"stella/internal/tool"
 )
@@ -20,9 +21,6 @@ import (
 // 공용 쓰기라, 에이전트는 실제로 근거로 쓸 기사만 고르고 무엇을 골랐는지 사용자에게 알린다.
 
 const liveQueryMax = 100 // 서버가 받는 검색어 길이(앞뒤 공백을 뺀 글자 수)
-
-// liveCompanies 는 서버가 받는 회사 표기다(NewsLiveService.COMPANIES).
-var liveCompanies = map[string]string{"SKT": "SKT", "KT": "KT", "LGU+": "LGU+", "SKB": "SKB"}
 
 // liveFake 는 telescope 가 네이버 대신 시험용 가짜 결과를 줄 때 요약에 적는 말이다(NewsLiveClientStub).
 const liveFake = "가짜 결과입니다"
@@ -38,7 +36,7 @@ func searchLiveNewsTool(s *svc) tool.Tool {
 			"검색어는 telescope 를 거쳐 네이버로 전송되고 다른 사용자와 같은 검색 결과를 함께 씁니다. 사내 자료에서 읽은 말이나 내부 사정을 검색어에 넣지 않습니다. " +
 			"한 사람이 1분에 10번까지 부를 수 있고(같은 회사와 검색어를 1분 안에 다시 찾으면 세지 않습니다), 검색어를 조금씩 바꿔 여러 번 부르지 않습니다.",
 		Schema: tool.Object(map[string]any{
-			"company": tool.Prop("string", "회사입니다. SKT, KT, LGU+, SKB 가운데 하나입니다."),
+			"company": tool.Prop("string", "회사입니다. list_coverage 의 catalog 에 있는 회사 키를 넣습니다."),
 			"q":       tool.Prop("string", "검색어입니다. 100자까지 넣습니다(예: \"요금제 개편\"). 회사 이름은 company 로 넣으므로 다시 적지 않아도 됩니다."),
 			"sort": map[string]any{"type": "string", "enum": []string{"date", "sim"},
 				"description": "정렬입니다. date 는 최신순(기본값), sim 은 관련도순입니다. 네이버 검색에는 기간을 정하는 칸이 없어, 몇 주 넘게 지난 사건의 기사는 관련도순으로 찾습니다. telescope 가 정렬을 모르는 판이면 최신순으로 나옵니다."},
@@ -79,7 +77,7 @@ func (s *svc) searchLiveNews(ctx context.Context, args json.RawMessage) (any, er
 	if err := parse(args, &in); err != nil {
 		return nil, err
 	}
-	company, q, sort, err := liveInput(in.Company, in.Q, in.Sort)
+	company, q, sort, err := s.liveInput(ctx, in.Company, in.Q, in.Sort)
 	if err != nil {
 		return nil, err
 	}
@@ -117,11 +115,11 @@ func (s *svc) searchLiveNews(ctx context.Context, args json.RawMessage) (any, er
 	return out, nil
 }
 
-// liveInput 은 회사, 검색어, 정렬을 서버가 받는 모양으로 맞춘다.
-func liveInput(company, q, sort string) (string, string, string, error) {
-	c, ok := liveCompanies[strings.ToUpper(strings.TrimSpace(company))]
-	if !ok {
-		return "", "", "", errors.New("회사는 SKT, KT, LGU+, SKB 가운데 하나로 넣어 주세요")
+// liveInput 은 회사, 검색어, 정렬을 서버가 받는 모양으로 맞춘다. 회사는 telescope 의 회사 목록(켜진 회사)에서 찾는다.
+func (s *svc) liveInput(ctx context.Context, company, q, sort string) (string, string, string, error) {
+	c, err := co.Resolve(ctx, s.c, company, false)
+	if err != nil {
+		return "", "", "", err
 	}
 	q = strings.TrimSpace(q)
 	if q == "" || len([]rune(q)) > liveQueryMax {
@@ -180,7 +178,7 @@ func pickLiveNewsTool(s *svc) tool.Tool {
 			"after_load 면 이 telescope 서버에서는 다음 적재 뒤에 열리니, 그때까지는 언론사·날짜·제목으로 출처를 적고 카드로 올리지 않습니다. " +
 			"고르기는 한 사람이 1분에 20번까지입니다.",
 		Schema: tool.Object(map[string]any{
-			"company": tool.Prop("string", "기사를 찾을 때 넣은 회사입니다. SKT, KT, LGU+, SKB 가운데 하나입니다."),
+			"company": tool.Prop("string", "기사를 찾을 때 넣은 회사입니다."),
 			"q":       tool.Prop("string", "기사를 찾을 때 넣은 검색어입니다."),
 			"sort": map[string]any{"type": "string", "enum": []string{"date", "sim"},
 				"description": "기사를 찾을 때 넣은 정렬입니다. 비우면 최신순입니다."},
@@ -201,7 +199,7 @@ func (s *svc) pickLiveNews(ctx context.Context, args json.RawMessage) (any, erro
 	if err := parse(args, &in); err != nil {
 		return nil, err
 	}
-	company, q, sort, err := liveInput(in.Company, in.Q, in.Sort)
+	company, q, sort, err := s.liveInput(ctx, in.Company, in.Q, in.Sort)
 	if err != nil {
 		return nil, err
 	}

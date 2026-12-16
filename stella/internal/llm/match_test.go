@@ -2,6 +2,7 @@ package llm
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +57,16 @@ func TestCheckBase(t *testing.T) {
 		if _, err := CheckBase(base); (err == nil) != ok {
 			t.Errorf("CheckBase(%q) = %v", base, err)
 		}
+	}
+}
+
+func TestCheckBaseRejectsSpaces(t *testing.T) {
+	for _, b := range []string{"https://api.exaone.ai/v1 k-exaone", "https://a.example/v1\tm"} {
+		if _, err := CheckBase(b); err == nil || !strings.Contains(err.Error(), "빈칸") {
+			t.Errorf("%q: %v", b, err)
+		}
+	}
+	if _, err := CheckBase("  https://api.exaone.ai/v1/  "); err != nil {
+		t.Errorf("앞뒤 빈칸만 있는 주소를 막았습니다: %v", err)
 	}
 }

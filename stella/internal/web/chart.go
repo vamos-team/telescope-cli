@@ -19,13 +19,12 @@ import (
 //     웹 화면이 직접 계산해 그리지만, 서버도 같은 값을 표 모양으로 주므로(#683) 그것을 받아 연도별 표로 보인다.
 //   - 비교 카드: 묶인 공시 표 카드들의 고른 행을 계정 이름으로 맞춰 막대로 그린다. 표준 계정 번호가 오지 않아 이름으로만 맞춘다.
 
-var peers = map[string]bool{"SKT": true, "KT": true, "LGU+": true}
-
 // dashParams 는 대시보드 카드 번호를 그림 요청으로 바꾼다. 그릴 수 없는 칸이면 ok 가 false 다.
 func dashParams(panel string) (kind string, req map[string]any, ok bool) {
 	// 예전 번호(kpis 등)는 웹 화면이 자기 계산으로 그리는 칸이라 서버 그림과 숫자가 다를 수 있어 그리지 않는다.
 	p := strings.Split(panel, ":")
-	if len(p) != 6 || p[0] != "v2" || !peers[p[2]] || (p[3] != "y" && p[3] != "q") ||
+	// 회사는 telescope 가 가린다(회사 목록을 코드에 적어 두지 않는다)
+	if len(p) != 6 || p[0] != "v2" || !reCompany.MatchString(p[2]) || (p[3] != "y" && p[3] != "q") ||
 		(p[4] != "consolidated" && p[4] != "separate") || (p[5] != "eok" && p[5] != "bil" && p[5] != "tril") {
 		return panel, nil, false
 	}

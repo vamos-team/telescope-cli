@@ -175,3 +175,52 @@ func TestAPISetupListsResetOnlyWhenSet(t *testing.T) {
 		t.Errorf("화면:\n%s", out.String())
 	}
 }
+
+// /effort 는 목록에서 고르거나 이름을 붙여 바로 바꾸고, "기본값"을 고르면 빈 값으로 정한다.
+func TestEffortPick(t *testing.T) {
+	var out bytes.Buffer
+	var set []string
+	s := &Session{Out: &out, Explain: func(err error) string { return err.Error() },
+		Efforts: func() ([]string, string, string) {
+			return []string{"low", "high", "max"}, "high", "api.exaone.ai · k-exaone"
+		},
+		SetEffort: func(l string) (string, error) { set = append(set, l); return "✓ " + l, nil },
+	}
+	// 지금 값(high)에서 한 칸 내려 max
+	if !s.effortPick(liveEditor(t, &out, "j\r"), newStyle(false), true, "") {
+		t.Fatalf("화면:\n%s", out.String())
+	}
+	// 바로 바꾸기
+	s.effortPick(liveEditor(t, &out, ""), newStyle(false), true, "low")
+	// 기본값: high 에서 두 칸 내리면 기본값
+	s.effortPick(liveEditor(t, &out, "jj\r"), newStyle(false), true, "")
+	if strings.Join(set, ",") != "max,low," {
+		t.Errorf("정한 값 %q", set)
+	}
+	if !strings.Contains(out.String(), "지금: high · api.exaone.ai · k-exaone") {
+		t.Errorf("화면:\n%s", out.String())
+	}
+}
+
+// 주소 칸에 "주소 모델"을 한 줄로 넣으면 나눠 받고, 모델 칸에는 그 이름을 미리 채운다(Enter 로 그대로 쓴다).
+func TestAPISetupSplitsAddressAndModel(t *testing.T) {
+	var out bytes.Buffer
+	var saved, used []string
+	s := apiSession(&out, &saved, &used, true)
+	var bases []string
+	use := s.Agent.UseAPI
+	s.Agent.UseAPI = func(base, model, key string) (string, error) {
+		bases = append(bases, base)
+		return use(base, model, key)
+	}
+	keys := "\r" + "https://api.exaone.ai/v1 k-exaone\r" + "\r" + "\r"
+	if !s.agentSetup(liveEditor(t, &out, keys), newStyle(false), true) {
+		t.Fatalf("바뀌지 않았습니다:\n%s", out.String())
+	}
+	if strings.Join(bases, ",") != "https://api.exaone.ai/v1" || strings.Join(used, ",") != "k-exaone|" {
+		t.Errorf("주소 %v, 모델 %v", bases, used)
+	}
+	if !strings.Contains(out.String(), "주소와 모델 이름을 나눠 받았습니다") {
+		t.Errorf("화면:\n%s", out.String())
+	}
+}

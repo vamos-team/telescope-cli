@@ -62,7 +62,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/canvases") && !strings.HasPrefix(r.URL.Path, "/api/v1/documents/") &&
 		!strings.HasPrefix(r.URL.Path, "/api/v1/filings/document-tables/") &&
-		!strings.HasPrefix(r.URL.Path, "/api/v1/analyst-views") && !strings.HasPrefix(r.URL.Path, "/api/v1/jobs/") {
+		!strings.HasPrefix(r.URL.Path, "/api/v1/analyst-views") && !strings.HasPrefix(r.URL.Path, "/api/v1/jobs/") && r.URL.Path != "/api/v1/companies" {
 		f.t.Errorf("공개 페이지 API 밖의 경로를 불렀습니다: %s", r.URL.Path)
 	}
 	write := func(status int, data any, code string) {
@@ -73,6 +73,14 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			body["error"] = map[string]any{"code": code, "message": "서버 메시지"}
 		}
 		_ = json.NewEncoder(w).Encode(body)
+	}
+	if r.URL.Path == "/api/v1/companies" { // 회사 목록(telescope 가 정한 순서)
+		write(200, []map[string]any{
+			{"shortName": "SKT", "name": "SK텔레콤", "listed": true},
+			{"shortName": "KT", "name": "케이티", "listed": true},
+			{"shortName": "LGU+", "name": "LG유플러스", "listed": true},
+		}, "")
+		return
 	}
 	meta := map[string]any{"id": 7, "name": "검토 판", "quarter": "2026년 1분기", "owner": map[string]any{"id": 1, "name": "가나다"},
 		"myRole": "edit", "updatedAt": "2026-03-01T10:00:00", "updatedBy": map[string]any{"id": 1, "name": "가나다"}, "cardCount": len(f.cards)}

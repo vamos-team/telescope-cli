@@ -301,6 +301,10 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 					continue
 				}
 			}
+			if e, ok := o.Extra["reasoning_effort"]; ok && resp.StatusCode == 400 {
+				// 서버마다 받는 추론 강도가 달라(EXAONE 은 low·high·max) 거절해도 까닭을 적지 않는 서버가 있다
+				return Message{}, "", fmt.Errorf("모델 서버가 요청을 받지 않았습니다(%d): %s\n  정해 둔 추론 강도(%v)를 이 서버가 받지 않는 것일 수 있습니다. /effort 로 다른 값이나 기본값을 골라 주세요", resp.StatusCode, msg, e)
+			}
 			return Message{}, "", fmt.Errorf("모델 서버가 요청을 받지 않았습니다(%d): %s", resp.StatusCode, msg)
 		}
 		if len(w.Choices) == 0 {

@@ -119,7 +119,7 @@ func TestStartAnalystViewWaitsAndFails(t *testing.T) {
 func TestStartAnalystViewRefusals(t *testing.T) {
 	e := analystSetup(t)
 	for _, tc := range []struct{ args, want string }{
-		{`{"card_ids":["` + docN + `"],"company":"삼성"}`, "SKT, KT, LGU+"},
+		{`{"card_ids":["` + docN + `"],"company":"삼성"}`, "telescope 에 없는 회사"},
 		{`{"card_ids":[],"company":"SKT"}`, "1장 이상"},
 		{`{"card_ids":["` + cardA + `"],"company":"SKT"}`, "IR 문서 카드나 뉴스 카드"},
 		{`{"card_ids":["` + docN + `","` + strings.ToUpper(docN) + `"],"company":"SKT"}`, "두 번"},

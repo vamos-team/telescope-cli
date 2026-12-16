@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"stella/internal/company"
 	"stella/internal/view"
 
 	"stella/internal/prose"
@@ -28,9 +29,6 @@ const (
 	maxInsights     = 3
 	maxSummaryCards = 50 // 웹 요약이 한 번에 고르는 카드 수(#627)
 )
-
-// groupOrder 는 웹 요약 본문의 문단 순서다(SKT → KT → LGU+ → 그 밖). 그 밖은 받은 순서대로 둔다.
-var groupOrder = map[string]int{"": 0, "SKT": 1, "KT": 2, "LGU+": 3, "SKB": 4}
 
 // citeRe 는 답에 쓰는 근거 표시다. 메모에는 글자 그대로 보이므로 지운다.
 var citeRe = regexp.MustCompile(`\s*\[(?:doc:|news:|\d{6,}:)[^\]]*\]`)
@@ -52,7 +50,8 @@ type summaryPoint struct {
 }
 
 // formatSummary 는 요약 메모의 글을 만든다. kinds 는 근거 카드의 종류 목록, quarter 는 페이지의 기준 분기다.
-func formatSummary(title string, points []summaryPoint, insights []string, kinds []string, quarter string) string {
+// companies 는 telescope 의 회사 목록이다. 문단은 묶음 없는 것 → 회사(목록 순서) → 그 밖(받은 순서)으로 둔다.
+func formatSummary(title string, points []summaryPoint, insights []string, kinds []string, quarter string, companies company.List) string {
 	var b strings.Builder
 	b.WriteString(summaryHead + " · " + title + "\n")
 
@@ -72,10 +71,13 @@ func formatSummary(title string, points []summaryPoint, insights []string, kinds
 		g.lines = append(g.lines, p.Text)
 	}
 	rank := func(g *group) int {
-		if r, ok := groupOrder[strings.ToUpper(g.name)]; ok {
+		if g.name == "" {
+			return 0
+		}
+		if r := companies.Order(g.name); r > 0 {
 			return r
 		}
-		return len(groupOrder)
+		return len(companies) + 1
 	}
 	// 안정 정렬: 알려진 회사는 정한 순서, 그 밖은 받은 순서
 	for i := 1; i < len(groups); i++ {
@@ -205,7 +207,13 @@ func (s *svc) addSummaryMemo(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, errors.New("요약할 수 있는 카드가 없습니다. 웹 AI 카드와 도장은 근거가 아니니, 표, 문서, 메모 같은 카드를 넣어 주세요")
 	}
 
-	text := formatSummary(title, points, insights, kinds, d.Meta.Quarter)
+	companies, _ := company.Load(ctx, s.c) // 받지 못하면 받은 순서대로 둔다
+	for i, p := range points {
+		if c, ok := companies.Find(p.Group); ok {
+			points[i].Group = c.Short
+		}
+	}
+	text := formatSummary(title, points, insights, kinds, d.Meta.Quarter, companies)
 	if err := checkMemo(text); err != nil {
 		return nil, err
 	}
@@ -288,12 +296,7 @@ func parsePoints(raw json.RawMessage) ([]summaryPoint, error) {
 	}
 	out := ps[:0:0]
 	for _, p := range ps {
-		p.Group = cleanLine(p.Group)
-		if strings.EqualFold(p.Group, "lgu+") {
-			p.Group = "LGU+"
-		} else if g := strings.ToUpper(p.Group); g == "SKT" || g == "KT" || g == "SKB" {
-			p.Group = g
-		}
+		p.Group = cleanLine(p.Group) // 회사 이름은 addSummaryMemo 가 telescope 의 회사 키로 맞춘다
 		if p.Text = cleanLine(p.Text); p.Text == "" {
 			continue
 		}
@@ -301,7 +304,7 @@ func parsePoints(raw json.RawMessage) ([]summaryPoint, error) {
 			return nil, fmt.Errorf("사실 한 줄은 %d자 안으로 써 주세요. 한 줄에 사실 하나만 적습니다", maxPointLen)
 		}
 		if len([]rune(p.Group)) > 20 {
-			return nil, errors.New("group 은 회사 이름(SKT, KT, LGU+)이나 \"비교\", \"문서\"처럼 짧게 적어 주세요")
+			return nil, errors.New("group 은 회사 이름이나 \"비교\", \"문서\"처럼 짧게 적어 주세요")
 		}
 		out = append(out, p)
 	}

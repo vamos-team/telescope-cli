@@ -89,7 +89,7 @@ func TestParseValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := sp.Vars["rev"]
-	if strings.Join(v.Companies, ",") != "SKT,KT,LGU+" || v.Freq != "year" || v.Basis != "consolidated" {
+	if len(v.Companies) != 0 || v.Freq != "year" || v.Basis != "consolidated" { // 회사는 계산할 때 telescope 의 상장사로 채운다
 		t.Errorf("기본값 %+v", v)
 	}
 	// {"spec": {...}} 로 감싼 모양
@@ -165,12 +165,12 @@ func TestParseValidation(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rev2 라는 값이 vars 에 없습니다") {
 		t.Errorf("모르는 이름 오류 %v", err)
 	}
-	// 회사 표기 맞추기와 겹침 빼기
+	// 겹침 빼기(회사 키로 맞추는 일은 계산할 때 telescope 의 회사 목록으로 한다)
 	sp, err = Parse(json.RawMessage(`{"vars":{"r":{"metric":"rev","companies":["skt","LG유플러스","SKT"],"basis":"별도","freq":"분기","from":"2024q1","to":"2025Q4"}},"rows":[{"name":"x","expr":"r","format":"amount"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := sp.Vars["r"]; strings.Join(v.Companies, ",") != "SKT,LGU+" || v.Basis != "separate" || v.Freq != "quarter" || v.From != "2024Q1" {
+	if v := sp.Vars["r"]; strings.Join(v.Companies, ",") != "skt,LG유플러스,SKT" || v.Basis != "separate" || v.Freq != "quarter" || v.From != "2024Q1" {
 		t.Errorf("맞춘 값 %+v", v)
 	}
 }
@@ -259,6 +259,12 @@ type fake struct {
 
 func (f *fake) server(t *testing.T) *api.Client {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/companies" { // 회사 목록(telescope 가 정한 순서)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"shortName": "SKT", "name": "SK텔레콤", "listed": true}, {"shortName": "KT", "name": "케이티", "listed": true},
+				{"shortName": "LGU+", "name": "LG유플러스", "listed": true}, {"shortName": "SKB", "name": "SK브로드밴드", "listed": false}}})
+			return
+		}
 		f.mu.Lock()
 		f.paths = append(f.paths, r.URL.Path)
 		f.queries = append(f.queries, r.URL.RawQuery)

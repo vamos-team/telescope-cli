@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"stella/internal/api"
+	co "stella/internal/company"
 	"stella/internal/tool"
 )
 
@@ -160,7 +161,7 @@ func Tools(c *api.Client) []tool.Tool {
 				"여기에 나오지 않았다고 자료에 없다고 말하지 않습니다. 그 분기의 문서를 list_documents 로 찾아 find_in_document 로 한 번 더 확인합니다.",
 			Schema: tool.Object(map[string]any{
 				"q":       tool.Prop("string", "찾는 내용입니다(200자까지). 예: \"해킹 사고 대응에 쓴 비용\", \"무선 가입자 순증과 해지율\""),
-				"company": tool.Prop("string", "이 회사의 문서만 찾습니다. SKT, KT, LGU+, SK브로드밴드 가운데 하나를 넣습니다. 비우면 모든 회사입니다."),
+				"company": tool.Prop("string", "이 회사의 문서만 찾습니다. list_coverage 의 catalog 에 있는 회사 키를 넣습니다. 비우면 모든 회사입니다."),
 				"limit":   tool.Prop("integer", fmt.Sprintf("돌려받을 대목의 수입니다. 기본 %d, 최대 %d입니다.", defPassages, maxPassages)),
 			}, "q"),
 			Run: s.searchDocuments,
@@ -180,8 +181,8 @@ func Tools(c *api.Client) []tool.Tool {
 		},
 		{
 			Name: "list_coverage",
-			Description: "telescope 의 주요 지표가 어느 회사와 어느 기간까지 있는지 알려 줍니다. 회사 목록(companies), 연간 값이 있는 연도(years), 가장 최근 분기(latestQuarter)를 돌려줍니다. " +
-				"회사 이름이나 \"최근 몇 년\"의 범위를 짐작하지 말고, 모르면 먼저 이 도구로 확인합니다. 여기 없는 회사도 공시 표와 문서는 있을 수 있으니 search_filing_tables, list_documents 로 따로 찾습니다.",
+			Description: "telescope 가 다루는 회사와 주요 지표의 기간을 알려 줍니다. 회사 목록(catalog: 회사 키, 정식 이름, 상장 여부, 업종), 지표 값이 있는 회사(companies), 연간 값이 있는 연도(years), 가장 최근 분기(latestQuarter)를 돌려줍니다. " +
+				"회사 목록은 telescope 관리자가 정하므로 회사 이름이나 \"최근 몇 년\"의 범위를 짐작하지 말고, 모르면 먼저 이 도구로 확인합니다. 다른 도구의 company 에는 catalog 의 회사 키를 넣습니다. 지표와 예측모델 의견은 상장사만 있습니다.",
 			Schema: tool.Object(map[string]any{}),
 			Run:    s.coverage,
 		},
@@ -197,12 +198,12 @@ func Tools(c *api.Client) []tool.Tool {
 			Description: "회사의 주요 재무 지표 값을 기간별로 받습니다. 값마다 근거가 된 공시 표의 번호(tableId)가 붙어 있습니다. " +
 				"companies 와 metrics 는 쉼표로 구분한 목록이고, from 과 to 는 기간의 범위입니다(연간은 \"2025\", 분기는 \"2025Q1\" 모양). 연간 범위는 그해의 분기와 연간 값을 모두 포함합니다. " +
 				"metrics 에는 지표 이름을 넣습니다. 자주 쓰는 것은 rev(매출), op(영업이익), ni(당기순이익), A(자산총계), L(부채총계), E(자본총계), cfo(영업활동 현금흐름), capex(유형자산 취득)이고, 전체 목록과 분기 값이 있는지는 list_metric_keys 로 확인합니다. " +
-				"companies 를 비우면 SKT, KT, LGU+ 세 회사만 돌려줍니다(SK브로드밴드는 이름을 넣어야 나옵니다). 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
+				"companies 를 비우면 telescope 의 상장사 전부를 돌려줍니다(list_coverage 의 catalog 에서 listed 인 회사). 모르는 회사나 지표 이름을 넣으면 입력 오류가 납니다. " +
 				"결과는 값 목록(지표 metric, 회사, 연결·별도 구분 basis(consolidated 는 연결, separate 는 별도), 기간, 값, 단위, tableId)과 값이 없는 칸의 사유(missing)입니다. " +
 				"값의 근거를 확인하거나 페이지에 올리려면 tableId 로 get_filing_table 을 부릅니다. 계산으로 낸 값(예: 4분기 = 연간 - 3분기 누적)은 tableId 가 없고 derived.inputs 에 계산에 쓴 값과 그 근거 표 번호가 있습니다. " +
 				"답에서 이 값에는 근거 표시를 붙이지 않고 \"telescope 지표, ○○ 표\"처럼 말로 출처를 적습니다. tableId 만 대괄호로 적으면 근거로 풀리지 않습니다. 칸을 근거로 붙이려면 get_filing_table 로 그 행을 읽고 [표번호#r행c열] 로 붙입니다.",
 			Schema: tool.Object(map[string]any{
-				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값을 그대로 넣습니다. 비우면 SKT, KT, LGU+ 입니다."),
+				"companies": tool.Prop("string", "회사 목록입니다. 쉼표로 구분하며 이전 결과의 company 값이나 list_coverage 의 catalog 에 있는 회사 키를 넣습니다. 비우면 telescope 의 상장사 전부입니다."),
 				"metrics":   tool.Prop("string", "지표 이름 목록입니다. 쉼표로 구분합니다(예: \"rev,op\"). 비우면 전체입니다."),
 				"from":      tool.Prop("string", "시작 기간입니다. \"2024\" 또는 \"2024Q1\" 모양입니다."),
 				"to":        tool.Prop("string", "끝 기간입니다. \"2025\" 또는 \"2025Q4\" 모양입니다."),
@@ -1310,7 +1311,7 @@ func (s *svc) searchDocuments(ctx context.Context, args json.RawMessage) (any, e
 	}
 	switch {
 	case len(out) == 0 && company != "":
-		notes = append(notes, "맞는 대목이 없습니다. company 는 SKT, KT, LGU+, SK브로드밴드 가운데 하나여야 하고, 다른 값이면 오류 없이 빈 결과가 옵니다.")
+		notes = append(notes, "맞는 대목이 없습니다. company 는 list_coverage 의 catalog 에 있는 회사 키여야 하고, 다른 값이면 오류 없이 빈 결과가 옵니다.")
 	case len(out) == 0:
 		notes = append(notes, "맞는 대목이 없습니다.")
 	default:
@@ -1392,6 +1393,16 @@ func (s *svc) coverage(ctx context.Context, _ json.RawMessage) (any, error) {
 		out["companies"] = []string{}
 	}
 	putStr(out, "latestQuarter", latestQ)
+	if l, err := co.Load(ctx, s.c); err == nil {
+		catalog := make([]map[string]any, 0, len(l))
+		for _, c := range l {
+			m := map[string]any{"company": c.Short, "listed": c.Listed}
+			putStr(m, "name", c.Name)
+			putStr(m, "industry", c.IndustryName)
+			catalog = append(catalog, m)
+		}
+		out["catalog"] = catalog
+	}
 	if len(companies) == 0 || len(years) == 0 {
 		out["note"] = "telescope 가 지표 값을 돌려주지 않아 범위를 알 수 없습니다."
 	}
@@ -1466,10 +1477,15 @@ func (s *svc) getDashboard(ctx context.Context, args json.RawMessage) (any, erro
 	if in.From != "" && in.To != "" && periodBound(in.From, true) > periodBound(in.To, false) {
 		return nil, errors.New("from 이 to 보다 뒤입니다. 기간의 순서를 확인해 주세요")
 	}
-	// 터미널 도구용 공개 조회(#540)는 회사와 지표를 꼭 받는다. 비었으면 웹 화면의 대시보드처럼 세 회사와 모든 지표로 채운다.
-	companies, metrics := csv(in.Companies), csv(in.Metrics)
+	// 터미널 도구용 공개 조회(#540)는 회사와 지표를 꼭 받는다. 비었으면 웹 화면의 대시보드처럼
+	// telescope 의 상장사 전부와 모든 지표로 채운다. 회사 목록은 telescope 에서 받는다.
+	companies, metrics := s.companyKeys(ctx, csv(in.Companies)), csv(in.Metrics)
 	if companies == "" {
-		companies = "SKT,KT,LGU+"
+		l, err := co.Load(ctx, s.c)
+		if err != nil || len(l.Shorts(true)) == 0 {
+			return nil, errors.New("telescope 의 회사 목록을 받지 못했습니다. companies 에 회사를 넣어 주세요(list_coverage 로 확인합니다)")
+		}
+		companies = strings.Join(l.Shorts(true), ",")
 	}
 	if metrics == "" {
 		all, err := s.metricIDs(ctx)
@@ -1519,7 +1535,7 @@ func (s *svc) getDashboard(ctx context.Context, args json.RawMessage) (any, erro
 	}
 	if err := s.get(ctx, "/api/v1/financials/metrics", q, &d); err != nil {
 		if strings.HasSuffix(err.Error(), "(C001)") {
-			return nil, fmt.Errorf("입력값이 올바르지 않습니다. 회사 표기(SKT, KT, LGU+, SK브로드밴드)와 지표 이름이 telescope에 있는 것인지 확인해 주세요. 지표 이름은 list_metric_keys 로 봅니다 (C001)")
+			return nil, fmt.Errorf("입력값이 올바르지 않습니다. 회사(list_coverage 의 catalog 에 있는 상장사)와 지표 이름이 telescope에 있는 것인지 확인해 주세요. 지표 이름은 list_metric_keys 로 봅니다 (C001)")
 		}
 		return nil, err
 	}
@@ -1584,6 +1600,25 @@ func periodBound(p string, low bool) int {
 }
 
 // csv 는 쉼표 목록에서 빈 항목과 겹친 항목을 뺀다.
+// companyKeys 는 쉼표로 이은 회사들을 telescope 의 회사 키로 맞춘다("SK텔레콤" → "SKT").
+// 목록에 없는 값은 그대로 두고 telescope 가 가리게 한다.
+func (s *svc) companyKeys(ctx context.Context, v string) string {
+	if v == "" {
+		return ""
+	}
+	l, err := co.Load(ctx, s.c)
+	if err != nil {
+		return v
+	}
+	parts := strings.Split(v, ",")
+	for i, p := range parts {
+		if c, ok := l.Find(p); ok {
+			parts[i] = c.Short
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
 func csv(v string) string {
 	var out []string
 	seen := map[string]bool{}

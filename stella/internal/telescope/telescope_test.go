@@ -29,6 +29,10 @@ type fake struct {
 func newFake(t *testing.T) (*fake, []tool.Tool) {
 	f := &fake{t: t, routes: map[string]func(http.ResponseWriter, *http.Request){}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/companies" && f.routes[r.URL.Path] == nil { // 회사 목록(따로 정하지 않으면 통신 3사와 비상장 SKB)
+			ok(w, testCompanies)
+			return
+		}
 		f.mu.Lock() // find_in_document 는 여러 단위를 동시에 읽는다
 		f.seen = append(f.seen, r)
 		f.paths = append(f.paths, r.URL.EscapedPath())
@@ -443,7 +447,7 @@ func TestErrors(t *testing.T) {
 	}
 	// 모르는 회사·지표는 서버가 C001 로 답한다. 빈 항목은 보내지 않는다.
 	_, err = call(t, tools, "get_dashboard", `{"companies":"없는회사,, 없는회사 ,","metrics":"rev"}`)
-	if err == nil || !strings.Contains(err.Error(), "(C001)") || !strings.Contains(err.Error(), "회사 표기") || strings.Contains(err.Error(), "\n") {
+	if err == nil || !strings.Contains(err.Error(), "(C001)") || !strings.Contains(err.Error(), "list_coverage") || strings.Contains(err.Error(), "\n") {
 		t.Errorf("C001 = %v", err)
 	}
 	if got := f.seen[len(f.seen)-1].URL.Query().Get("companies"); got != "없는회사" {
@@ -938,7 +942,15 @@ func TestCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(res)
-	if got := string(b); got != `{"companies":["가나통신","다라통신"],"latestQuarter":"2025Q1","years":[2022,2023,2024]}` {
+	if got := string(b); got != `{"catalog":[{"company":"SKT","listed":true,"name":"SK텔레콤"},{"company":"KT","listed":true,"name":"케이티"},{"company":"LGU+","listed":true,"name":"LG유플러스"},{"company":"SKB","listed":false,"name":"SK브로드밴드"}],"companies":["가나통신","다라통신"],"latestQuarter":"2025Q1","years":[2022,2023,2024]}` {
 		t.Errorf("범위 = %s", got)
 	}
+}
+
+// testCompanies 는 시험용 회사 목록이다(실제로는 telescope 의 GET /api/v1/companies).
+var testCompanies = []map[string]any{
+	{"shortName": "SKT", "name": "SK텔레콤", "listed": true},
+	{"shortName": "KT", "name": "케이티", "listed": true},
+	{"shortName": "LGU+", "name": "LG유플러스", "listed": true},
+	{"shortName": "SKB", "name": "SK브로드밴드", "listed": false},
 }

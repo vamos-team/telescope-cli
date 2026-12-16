@@ -172,8 +172,8 @@ func blocksPeriod(prev string) bool {
 // isQuarterWord 는 "3분기", "Q3", "3Q" 처럼 분기만 적은 낱말인지 본다.
 func isQuarterWord(w string) bool { return reTokKorQ.MatchString(w) || reTokQOnly.MatchString(w) }
 
-func isCompanyWord(w string) bool {
-	for _, names := range companyAliases {
+func isCompanyWord(w string, all map[string][]string) bool {
+	for _, names := range all {
 		for _, n := range names {
 			if strings.EqualFold(w, n) {
 				return true
@@ -187,13 +187,14 @@ func isCompanyWord(w string) bool {
 // "26년 1분기"처럼 나눠 쓴 연도와 분기는 합친다. 연도나 분기가 둘 이상이면 처음 것을 쓴다.
 // "26"처럼 두 자리 숫자만 쓴 낱말은 검색어가 그 낱말 하나뿐이거나, 다른 낱말에 회사나 분기가 있을 때만 연도로 본다.
 // "주석", "IFRS", "기준서", "제" 바로 뒤의 숫자는 기간으로 보지 않는다.
-func splitPeriod(q string) ([]string, periodFilter) {
+// companies 는 회사 키 → 이름들이다(telescope 의 회사 목록). 비어 있으면 회사 낱말을 보지 않는다.
+func splitPeriod(q string, companies map[string][]string) ([]string, periodFilter) {
 	var words []string
 	var p periodFilter
 	fields := strings.Fields(q)
 	hasCtx := false // 두 자리 숫자를 연도로 읽게 하는 다른 낱말(회사, 분기)이 있는지
 	for _, w := range fields {
-		if isCompanyWord(w) || isQuarterWord(w) {
+		if isCompanyWord(w, companies) || isQuarterWord(w) {
 			hasCtx = true
 		}
 	}
@@ -225,7 +226,7 @@ func splitPeriod(q string) ([]string, periodFilter) {
 
 // parsePeriodParam 은 period 값("2026", "2026Q3", "Q3")을 읽는다. 검색어와 같은 모양도 받는다.
 func parsePeriodParam(s string) (periodFilter, bool) {
-	words, p := splitPeriod(s)
+	words, p := splitPeriod(s, nil)
 	if len(words) > 0 || p.empty() {
 		return periodFilter{}, false
 	}

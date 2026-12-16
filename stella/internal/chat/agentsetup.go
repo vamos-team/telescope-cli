@@ -32,7 +32,8 @@ type AgentSetup struct {
 	Check func() (text string, ok bool)
 }
 
-const defaultAPIBase = "https://api.openai.com/v1"
+// apiBaseExamples 는 주소를 처음 넣을 때 보이는 예시다. 미리 채우지는 않는다.
+var apiBaseExamples = []string{"https://api.openai.com/v1", "https://api.exaone.ai/v1", "http://사내서버:8000/v1"}
 
 // UnknownModel 은 모델 서버의 목록에 넣은 이름이 없을 때의 오류다. 이 오류가 오면 설정은 바뀌지 않은 것이다.
 // Similar 는 비슷한 이름(가까운 것부터), Known 은 서버에서 쓸 수 있는 대화용 모델 이름이다.
@@ -258,14 +259,23 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool, sub ...string)
 		s.show(st, text)
 		return a.Kind == "api" // API 로 답하던 중이었으면 답하는 쪽이 바뀌었다
 	}
-	def := a.Base
-	if def == "" {
-		def = defaultAPIBase
+	// 정한 주소가 없으면 미리 채우지 않는다(어느 서버를 쓸지는 사용자가 정한다). 예시만 보인다
+	label := "주소"
+	if a.Base == "" {
+		label = "주소 (예: " + strings.Join(apiBaseExamples, ", ") + ")"
 	}
-	base, ok := s.ask(ed, live, "주소", def)
+	base, ok := s.ask(ed, live, label, a.Base)
 	if !ok || base == "" {
 		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return false
+	}
+	modelDef := a.Model
+	if f := strings.Fields(base); len(f) == 2 {
+		// "주소 모델" 처럼 한 줄에 넣었으면 나눠 받는다. 모델 이름은 다음 칸에 미리 채워 확인받는다
+		if _, err := llm.CheckBase(f[0]); err == nil {
+			base, modelDef = f[0], f[1]
+			s.note(st, noteInfo, "주소와 모델 이름을 나눠 받았습니다. 주소: "+base)
+		}
 	}
 	u, err := llm.CheckBase(base) // 키를 묻기 전에 주소부터 본다
 	if err != nil {
@@ -274,7 +284,7 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool, sub ...string)
 	if llm.PlainHTTP(u) { // 키를 넣기 전에 알린다. 모델 목록을 받을 때 키가 함께 나간다
 		s.note(st, noteErr, "http 주소라 API 키와 질문, 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요.")
 	}
-	model, ok := s.ask(ed, live, "모델 이름", a.Model)
+	model, ok := s.ask(ed, live, "모델 이름", modelDef)
 	if !ok || model == "" {
 		s.note(st, noteInfo, "모델 이름이 없어 바꾸지 않았습니다.")
 		return false
@@ -388,4 +398,81 @@ func (s *Session) modelPick(ed *lineEditor, st style, live bool, name string) bo
 		return false
 	}
 	return set(items[i].ID)
+}
+
+// effortPick 은 추론 강도를 바꾼다. 이름을 붙였으면 바로 바꾸고, 아니면 목록에서 고른다.
+// 목록은 지금 답하는 쪽에 맞춰 온다: Claude Code 면 그 값들, API 면 그 서버가 받는 값들.
+func (s *Session) effortPick(ed *lineEditor, st style, live bool, name string) bool {
+	set := func(level string) bool {
+		text, err := s.SetEffort(level)
+		if err != nil {
+			s.note(st, noteErr, s.Explain(err))
+			return false
+		}
+		s.show(st, text)
+		return true
+	}
+	if name != "" {
+		return set(name)
+	}
+	levels, cur, where := s.Efforts()
+	now := cur
+	if now == "" {
+		now = "기본값"
+	}
+	if !live {
+		s.show(st, fmt.Sprintf("추론 강도: %s (%s)\n바꾸려면: /effort %s | default", now, where, strings.Join(levels, " | ")))
+		return false
+	}
+	const def, typed = "\x00default", "\x00typed"
+	items := make([]Page, 0, len(levels)+2)
+	for _, l := range levels {
+		items = append(items, Page{ID: l, Name: l, Info: effortInfo(l)})
+	}
+	items = append(items, Page{ID: def, Name: "기본값", Info: "정하지 않고 " + where + " 의 기본값을 씁니다"})
+	items = append(items, Page{ID: typed, Name: "직접 입력", Info: "목록에 없는 값을 씁니다"})
+	mark := cur
+	if mark == "" {
+		mark = def
+	}
+	i := ed.pickWith("추론 강도 (지금: "+now+" · "+where+")", items, mark, "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 값)")
+	if i < 0 {
+		s.note(st, noteInfo, "바꾸지 않았습니다.")
+		return false
+	}
+	switch items[i].ID {
+	case def:
+		return set("")
+	case typed:
+		v, ok := s.ask(ed, live, "추론 강도", "")
+		if !ok || v == "" {
+			s.note(st, noteInfo, "바꾸지 않았습니다.")
+			return false
+		}
+		return set(v)
+	}
+	if items[i].ID == cur {
+		s.note(st, noteInfo, "이미 그 값입니다.")
+		return false
+	}
+	return set(items[i].ID)
+}
+
+// effortInfo 는 추론 강도 값 옆에 보일 짧은 설명이다.
+func effortInfo(level string) string {
+	switch level {
+	case "none", "minimal":
+		return "추론을 거의 하지 않습니다. 가장 빠릅니다"
+	case "low":
+		return "간단한 질문에 빠르게 답합니다"
+	case "medium":
+		return "속도와 꼼꼼함을 함께 챙깁니다"
+	case "high":
+		return "여러 자료를 맞춰 보는 질문에 맞습니다"
+	case "xhigh":
+		return "high 보다 더 오래 생각합니다"
+	case "max":
+		return "가장 꼼꼼하지만 가장 느립니다"
+	}
+	return ""
 }
