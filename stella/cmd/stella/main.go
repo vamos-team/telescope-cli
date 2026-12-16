@@ -844,8 +844,8 @@ func modelName(s string) (string, error) {
 		return "", nil
 	}
 	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '[' || r == ']') {
-			return "", errors.New("모델 이름은 opus, sonnet, haiku 또는 모델 번호(예: claude-sonnet-5-5)로 적어 주세요")
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '[' || r == ']' || r == '/' || r == ':' || r == '_') {
+			return "", errors.New("모델 이름은 opus, sonnet, haiku 또는 모델 번호(예: claude-sonnet-5-5)로, API 로 돌릴 때는 서버에 적힌 이름(예: gpt-6.2-sol)으로 적어 주세요")
 		}
 	}
 	return s, nil
@@ -1271,13 +1271,14 @@ func runChat(o chatOpts) error {
 		return err
 	}
 	// model 은 설정을 다시 읽는다(대화 중에 /model 로 바꿀 수 있다). --model 이 있으면 그것이 이긴다
+	// (API 로 돌릴 때도 같다. 저장된 모델은 그대로 두고 이번 실행에만 쓴다)
 	model := func() string {
+		if once != "" {
+			return once
+		}
 		c, err := config.Load()
 		if err == nil && c.UseAPI() {
 			return c.APIModel
-		}
-		if once != "" {
-			return once
 		}
 		if err == nil {
 			return c.Model
@@ -1304,6 +1305,7 @@ func runChat(o chatOpts) error {
 				dir = c.Internal()
 			}
 			if c, err := config.Load(); err == nil && c.UseAPI() {
+				c.APIModel = model() // --model 은 이번 실행에만 쓰고 파일에는 남기지 않는다(c 는 저장하지 않는다)
 				return talks.ask(ctx, c, prompt, resume, dialog, on)
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,

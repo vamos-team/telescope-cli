@@ -188,3 +188,14 @@ func TestToolsWithoutGoneFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestModelNameTakesAPINames(t *testing.T) {
+	for _, s := range []string{"gpt-6.2-sol", "openai/gpt-4o", "qwen2.5:7b", "EXAONE_4.0", "claude-sonnet-5-5[1m]"} {
+		if got, err := modelName(s); err != nil || got != s {
+			t.Errorf("modelName(%q) = %q, %v", s, got, err)
+		}
+	}
+	if _, err := modelName("gpt 6"); err == nil {
+		t.Error("띄어쓰기가 든 이름을 받았습니다")
+	}
+}
