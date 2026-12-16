@@ -201,3 +201,26 @@ func TestEffortPick(t *testing.T) {
 		t.Errorf("화면:\n%s", out.String())
 	}
 }
+
+// 주소 칸에 "주소 모델"을 한 줄로 넣으면 나눠 받고, 모델 칸에는 그 이름을 미리 채운다(Enter 로 그대로 쓴다).
+func TestAPISetupSplitsAddressAndModel(t *testing.T) {
+	var out bytes.Buffer
+	var saved, used []string
+	s := apiSession(&out, &saved, &used, true)
+	var bases []string
+	use := s.Agent.UseAPI
+	s.Agent.UseAPI = func(base, model, key string) (string, error) {
+		bases = append(bases, base)
+		return use(base, model, key)
+	}
+	keys := "\r" + "https://api.exaone.ai/v1 k-exaone\r" + "\r" + "\r"
+	if !s.agentSetup(liveEditor(t, &out, keys), newStyle(false), true) {
+		t.Fatalf("바뀌지 않았습니다:\n%s", out.String())
+	}
+	if strings.Join(bases, ",") != "https://api.exaone.ai/v1" || strings.Join(used, ",") != "k-exaone|" {
+		t.Errorf("주소 %v, 모델 %v", bases, used)
+	}
+	if !strings.Contains(out.String(), "주소와 모델 이름을 나눠 받았습니다") {
+		t.Errorf("화면:\n%s", out.String())
+	}
+}

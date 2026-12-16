@@ -267,6 +267,14 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool, sub ...string)
 		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return false
 	}
+	modelDef := a.Model
+	if f := strings.Fields(base); len(f) == 2 {
+		// "주소 모델" 처럼 한 줄에 넣었으면 나눠 받는다. 모델 이름은 다음 칸에 미리 채워 확인받는다
+		if _, err := llm.CheckBase(f[0]); err == nil {
+			base, modelDef = f[0], f[1]
+			s.note(st, noteInfo, "주소와 모델 이름을 나눠 받았습니다. 주소: "+base)
+		}
+	}
 	u, err := llm.CheckBase(base) // 키를 묻기 전에 주소부터 본다
 	if err != nil {
 		return fail(err)
@@ -274,7 +282,7 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool, sub ...string)
 	if llm.PlainHTTP(u) { // 키를 넣기 전에 알린다. 모델 목록을 받을 때 키가 함께 나간다
 		s.note(st, noteErr, "http 주소라 API 키와 질문, 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요.")
 	}
-	model, ok := s.ask(ed, live, "모델 이름", a.Model)
+	model, ok := s.ask(ed, live, "모델 이름", modelDef)
 	if !ok || model == "" {
 		s.note(st, noteInfo, "모델 이름이 없어 바꾸지 않았습니다.")
 		return false
