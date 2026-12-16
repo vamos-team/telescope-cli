@@ -279,3 +279,19 @@ func TestNoCredit(t *testing.T) {
 		}
 	}
 }
+
+func TestRunHintsEffortOnBadRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"result_code":400,"description":"invalid request to model"}`))
+	}))
+	defer srv.Close()
+	_, err := Run(context.Background(), Options{Base: srv.URL + "/v1", Model: "k-exaone", Prompt: "질문", Extra: map[string]any{"reasoning_effort": "medium"}})
+	if err == nil || !strings.Contains(err.Error(), "정해 둔 추론 강도(medium)") {
+		t.Errorf("오류 = %v", err)
+	}
+	_, err = Run(context.Background(), Options{Base: srv.URL + "/v1", Model: "k-exaone", Prompt: "질문"})
+	if err == nil || strings.Contains(err.Error(), "추론 강도") {
+		t.Errorf("정하지 않았는데 추론 강도를 탓합니다: %v", err)
+	}
+}

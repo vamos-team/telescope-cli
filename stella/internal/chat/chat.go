@@ -74,6 +74,10 @@ type Session struct {
 	Models func() (items []Page, current, title string, err error)
 	// SetModel 은 모델을 바꾸고 알릴 글을 돌려준다.
 	SetModel func(id string) (string, error)
+	// Efforts 는 지금 답하는 쪽에서 고를 만한 추론 강도와 지금 값(비면 기본값), 적용되는 곳을 돌려준다.
+	// SetEffort 는 추론 강도를 정한다. 비우면 기본값으로 돌린다.
+	Efforts   func() (levels []string, current, where string)
+	SetEffort func(level string) (string, error)
 	// Agent 는 답하는 모델(Claude Code 또는 OpenAI 호환 API)을 고르는 일들이다. nil 이면 대화 안에서 바꿀 수 없다.
 	Agent *AgentSetup
 	// Cites 는 답에 붙은 근거를 계정 이름과 값, 문서 이름과 쪽으로 푼다. nil 이면 번호만 보인다.
@@ -410,6 +414,7 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /model 이름     그 모델로 바로 바꿉니다
 
   계정과 폴더
+    /effort         추론 강도를 고릅니다 (높을수록 꼼꼼하지만 느립니다. 이름을 붙이면 바로 바꿉니다)
     /api            무엇으로 답할지 고릅니다 (Claude Code 또는 OpenAI 호환 API. 주소, 모델, 키)
     /api key        API 키를 바꿉니다 (/api key delete 는 지웁니다)
     /api reset      API 주소, 모델, 키를 모두 지우고 Claude Code 로 돌립니다
@@ -699,6 +704,12 @@ func (s *Session) Run(live bool) error {
 			case "/model", "/모델":
 				if s.Models != nil && s.SetModel != nil {
 					s.modelPick(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))
+					fmt.Fprintln(s.Out)
+					continue
+				}
+			case "/effort", "/추론":
+				if s.Efforts != nil && s.SetEffort != nil {
+					s.effortPick(ed, st, live, strings.TrimSpace(strings.TrimPrefix(line, f[0])))
 					fmt.Fprintln(s.Out)
 					continue
 				}

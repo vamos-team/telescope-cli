@@ -224,3 +224,51 @@ func TestResetAPI(t *testing.T) {
 		t.Errorf("%q", text)
 	}
 }
+
+func TestSetEffort(t *testing.T) {
+	t.Setenv("STELLA_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	cfg, _ := config.Load()
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// Claude Code 는 정해진 값만 받는다
+	if _, err := setEffort("extreme"); err == nil {
+		t.Error("Claude Code 가 받지 않는 값을 받았습니다")
+	}
+	if text, err := setEffort("XHigh"); err != nil || !strings.Contains(text, "xhigh") {
+		t.Fatalf("%q %v", text, err)
+	}
+	if cfg, _ = config.Load(); cfg.Effort != "xhigh" {
+		t.Errorf("저장된 값 %q", cfg.Effort)
+	}
+	if _, err := setEffort("default"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ = config.Load(); cfg.Effort != "" {
+		t.Errorf("기본값으로 돌리지 않았습니다: %q", cfg.Effort)
+	}
+	// API 면 요청의 reasoning_effort 로 넣고, EXAONE 은 그 서버가 받는 값을 보인다
+	cfg.Backend, cfg.APIBase, cfg.APIModel = "api", "https://api.exaone.ai/v1", "k-exaone"
+	cfg.APIExtra = map[string]any{"temperature": 1.0}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if levels, _, where := effortLevels(cfg); strings.Join(levels, ",") != "low,high,max" || !strings.Contains(where, "k-exaone") {
+		t.Errorf("EXAONE 값 %v %q", levels, where)
+	}
+	if text, err := setEffort("low"); err != nil || strings.Contains(text, "확인하지 못했습니다") {
+		t.Fatalf("%q %v", text, err)
+	}
+	if cfg, _ = config.Load(); cfg.APIExtra["reasoning_effort"] != "low" || cfg.APIExtra["temperature"] != 1.0 || cfg.Effort != "" {
+		t.Errorf("저장된 값 %+v %q", cfg.APIExtra, cfg.Effort)
+	}
+	if text, _ := setEffort("medium"); !strings.Contains(text, "이 서버가 받는 값인지 확인하지 못했습니다") {
+		t.Errorf("목록에 없는 값에 주의가 없습니다: %q", text)
+	}
+	if _, err := setEffort("기본"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ = config.Load(); cfg.APIExtra["reasoning_effort"] != nil {
+		t.Errorf("지우지 않았습니다: %+v", cfg.APIExtra)
+	}
+}

@@ -175,3 +175,29 @@ func TestAPISetupListsResetOnlyWhenSet(t *testing.T) {
 		t.Errorf("화면:\n%s", out.String())
 	}
 }
+
+// /effort 는 목록에서 고르거나 이름을 붙여 바로 바꾸고, "기본값"을 고르면 빈 값으로 정한다.
+func TestEffortPick(t *testing.T) {
+	var out bytes.Buffer
+	var set []string
+	s := &Session{Out: &out, Explain: func(err error) string { return err.Error() },
+		Efforts: func() ([]string, string, string) {
+			return []string{"low", "high", "max"}, "high", "api.exaone.ai · k-exaone"
+		},
+		SetEffort: func(l string) (string, error) { set = append(set, l); return "✓ " + l, nil },
+	}
+	// 지금 값(high)에서 한 칸 내려 max
+	if !s.effortPick(liveEditor(t, &out, "j\r"), newStyle(false), true, "") {
+		t.Fatalf("화면:\n%s", out.String())
+	}
+	// 바로 바꾸기
+	s.effortPick(liveEditor(t, &out, ""), newStyle(false), true, "low")
+	// 기본값: high 에서 두 칸 내리면 기본값
+	s.effortPick(liveEditor(t, &out, "jj\r"), newStyle(false), true, "")
+	if strings.Join(set, ",") != "max,low," {
+		t.Errorf("정한 값 %q", set)
+	}
+	if !strings.Contains(out.String(), "지금: high · api.exaone.ai · k-exaone") {
+		t.Errorf("화면:\n%s", out.String())
+	}
+}

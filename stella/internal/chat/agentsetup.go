@@ -389,3 +389,80 @@ func (s *Session) modelPick(ed *lineEditor, st style, live bool, name string) bo
 	}
 	return set(items[i].ID)
 }
+
+// effortPick 은 추론 강도를 바꾼다. 이름을 붙였으면 바로 바꾸고, 아니면 목록에서 고른다.
+// 목록은 지금 답하는 쪽에 맞춰 온다: Claude Code 면 그 값들, API 면 그 서버가 받는 값들.
+func (s *Session) effortPick(ed *lineEditor, st style, live bool, name string) bool {
+	set := func(level string) bool {
+		text, err := s.SetEffort(level)
+		if err != nil {
+			s.note(st, noteErr, s.Explain(err))
+			return false
+		}
+		s.show(st, text)
+		return true
+	}
+	if name != "" {
+		return set(name)
+	}
+	levels, cur, where := s.Efforts()
+	now := cur
+	if now == "" {
+		now = "기본값"
+	}
+	if !live {
+		s.show(st, fmt.Sprintf("추론 강도: %s (%s)\n바꾸려면: /effort %s | default", now, where, strings.Join(levels, " | ")))
+		return false
+	}
+	const def, typed = "\x00default", "\x00typed"
+	items := make([]Page, 0, len(levels)+2)
+	for _, l := range levels {
+		items = append(items, Page{ID: l, Name: l, Info: effortInfo(l)})
+	}
+	items = append(items, Page{ID: def, Name: "기본값", Info: "정하지 않고 " + where + " 의 기본값을 씁니다"})
+	items = append(items, Page{ID: typed, Name: "직접 입력", Info: "목록에 없는 값을 씁니다"})
+	mark := cur
+	if mark == "" {
+		mark = def
+	}
+	i := ed.pickWith("추론 강도 (지금: "+now+" · "+where+")", items, mark, "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 값)")
+	if i < 0 {
+		s.note(st, noteInfo, "바꾸지 않았습니다.")
+		return false
+	}
+	switch items[i].ID {
+	case def:
+		return set("")
+	case typed:
+		v, ok := s.ask(ed, live, "추론 강도", "")
+		if !ok || v == "" {
+			s.note(st, noteInfo, "바꾸지 않았습니다.")
+			return false
+		}
+		return set(v)
+	}
+	if items[i].ID == cur {
+		s.note(st, noteInfo, "이미 그 값입니다.")
+		return false
+	}
+	return set(items[i].ID)
+}
+
+// effortInfo 는 추론 강도 값 옆에 보일 짧은 설명이다.
+func effortInfo(level string) string {
+	switch level {
+	case "none", "minimal":
+		return "추론을 거의 하지 않습니다. 가장 빠릅니다"
+	case "low":
+		return "간단한 질문에 빠르게 답합니다"
+	case "medium":
+		return "속도와 꼼꼼함을 함께 챙깁니다"
+	case "high":
+		return "여러 자료를 맞춰 보는 질문에 맞습니다"
+	case "xhigh":
+		return "high 보다 더 오래 생각합니다"
+	case "max":
+		return "가장 꼼꼼하지만 가장 느립니다"
+	}
+	return ""
+}
