@@ -32,7 +32,8 @@ type AgentSetup struct {
 	Check func() (text string, ok bool)
 }
 
-const defaultAPIBase = "https://api.openai.com/v1"
+// apiBaseExamples 는 주소를 처음 넣을 때 보이는 예시다. 미리 채우지는 않는다.
+var apiBaseExamples = []string{"https://api.openai.com/v1", "https://api.exaone.ai/v1", "http://사내서버:8000/v1"}
 
 // UnknownModel 은 모델 서버의 목록에 넣은 이름이 없을 때의 오류다. 이 오류가 오면 설정은 바뀌지 않은 것이다.
 // Similar 는 비슷한 이름(가까운 것부터), Known 은 서버에서 쓸 수 있는 대화용 모델 이름이다.
@@ -258,11 +259,12 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool, sub ...string)
 		s.show(st, text)
 		return a.Kind == "api" // API 로 답하던 중이었으면 답하는 쪽이 바뀌었다
 	}
-	def := a.Base
-	if def == "" {
-		def = defaultAPIBase
+	// 정한 주소가 없으면 미리 채우지 않는다(어느 서버를 쓸지는 사용자가 정한다). 예시만 보인다
+	label := "주소"
+	if a.Base == "" {
+		label = "주소 (예: " + strings.Join(apiBaseExamples, ", ") + ")"
 	}
-	base, ok := s.ask(ed, live, "주소", def)
+	base, ok := s.ask(ed, live, label, a.Base)
 	if !ok || base == "" {
 		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return false
