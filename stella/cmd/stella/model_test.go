@@ -188,3 +188,39 @@ func TestToolsWithoutGoneFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestModelNameTakesAPINames(t *testing.T) {
+	for _, s := range []string{"gpt-6.2-sol", "openai/gpt-4o", "qwen2.5:7b", "EXAONE_4.0", "claude-sonnet-5-5[1m]"} {
+		if got, err := modelName(s); err != nil || got != s {
+			t.Errorf("modelName(%q) = %q, %v", s, got, err)
+		}
+	}
+	if _, err := modelName("gpt 6"); err == nil {
+		t.Error("띄어쓰기가 든 이름을 받았습니다")
+	}
+}
+
+func TestResetAPI(t *testing.T) {
+	t.Setenv("STELLA_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	kc := fakeKeychain(t, map[string][]string{"stella": {"access_token"}})
+	cfg, _ := config.Load()
+	cfg.Backend, cfg.APIBase, cfg.APIModel, cfg.APIExtra = "api", "https://a.example/v1", "m", map[string]any{"temperature": 1.0}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	kc["stella"] = append(kc["stella"], apiKeyName)
+	text, err := resetAPI()
+	if err != nil || !strings.Contains(text, "모두 지웠습니다") {
+		t.Fatalf("%q %v", text, err)
+	}
+	cfg, _ = config.Load()
+	if cfg.Backend != "claude" || cfg.APIBase != "" || cfg.APIModel != "" || len(cfg.APIExtra) != 0 {
+		t.Errorf("남은 설정: %+v", cfg)
+	}
+	if strings.Join(kc["stella"], ",") != "access_token" {
+		t.Errorf("API 키만 지워야 합니다: %v", kc["stella"])
+	}
+	if text, _ := deleteAPIKey(); !strings.Contains(text, "지울 API 키가 없습니다") {
+		t.Errorf("%q", text)
+	}
+}

@@ -411,6 +411,8 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
 
   계정과 폴더
     /api            무엇으로 답할지 고릅니다 (Claude Code 또는 OpenAI 호환 API. 주소, 모델, 키)
+    /api key        API 키를 바꿉니다 (/api key delete 는 지웁니다)
+    /api reset      API 주소, 모델, 키를 모두 지우고 Claude Code 로 돌립니다
     /login          로그인합니다 (다른 사번으로 바꿀 때도 씁니다)
     /folder         사내 자료 폴더와 보고서 저장 폴더를 목록에서 펼쳐 가며 고릅니다
     /folder 경로    사내 자료 폴더를 바로 정합니다 (none 을 넣으면 쓰지 않습니다)
@@ -701,7 +703,7 @@ func (s *Session) Run(live bool) error {
 					continue
 				}
 			case "/api", "/agent", "/모델서버":
-				if s.agentSetup(ed, st, live) {
+				if s.agentSetup(ed, st, live, f[1:]...) {
 					// 답하는 모델이 바뀌었으니 대화를 새로 시작한다(앞의 대화는 이전 모델 쪽에 있다).
 					resume, asked = "", nil
 					s.note(st, noteInfo, "대화를 새로 시작합니다.")

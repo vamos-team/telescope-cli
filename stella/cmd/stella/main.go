@@ -44,7 +44,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.2.4"
+const version = "1.2.5"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -138,7 +138,9 @@ telescope 페이지에 정리합니다.
                                 배포 이름은 끝에 --force 를 붙입니다
   stella api key                API 키를 키체인에 넣습니다 (화면에 보이지 않습니다)
   stella api set 이름=값        요청에 더할 값을 정합니다 (예: temperature=1.0)
-  stella api off                다시 Claude Code 로 돌립니다
+  stella api off                다시 Claude Code 로 돌립니다 (API 설정과 키는 남겨 둡니다)
+  stella api key delete         API 키를 키체인에서 지웁니다
+  stella api reset              API 주소, 모델, 더하는 값과 키를 모두 지우고 Claude Code 로 돌립니다
   stella status                 로그인과 연결 상태를 봅니다
   stella logout                 로그아웃합니다
   stella uninstall              이 컴퓨터에서 stella 를 지웁니다 (로그인 정보, 설정, 캐시, 프로그램.
@@ -565,6 +567,13 @@ func modelList(base, key string) ([]string, error) {
 	return ids, err
 }
 
+// forgetModelList 는 받아 둔 목록을 버린다. 키나 주소를 지웠을 때 지난 키로 받은 목록이 남지 않게 한다.
+func forgetModelList() {
+	listCache.Lock()
+	listCache.base, listCache.key, listCache.ids = "", "", nil
+	listCache.Unlock()
+}
+
 // checkModel 은 모델 이름을 서버의 모델 목록과 맞춘다. 쓸 이름과, 알릴 말(이름을 고쳤거나 확인하지 못했을 때)을 돌려준다.
 // 알릴 말은 줄 머리가 "! "(주의), "· "(참고), "  "(앞 줄에 덧붙임) 가운데 하나다.
 // 목록에 맞는 이름이 없으면 *chat.UnknownModel 오류를 돌려주고, 부르는 쪽은 설정을 바꾸지 않는다.
@@ -662,6 +671,44 @@ func notChatModel(id string) bool {
 // apiKeyName 은 키체인에서 API 키를 찾는 이름이다.
 const apiKeyName = "api-key"
 
+// deleteAPIKey 는 키체인의 API 키를 지운다.
+func deleteAPIKey() (string, error) {
+	if _, err := keychain.Get(apiKeyName); err != nil {
+		return "지울 API 키가 없습니다.", nil
+	}
+	if err := keychain.Delete(apiKeyName); err != nil {
+		return "", err
+	}
+	forgetModelList()
+	return "✓ API 키를 키체인에서 지웠습니다.", nil
+}
+
+// resetAPI 는 API 설정(주소, 모델, 더하는 값)과 키를 모두 지우고 Claude Code 로 돌린다.
+func resetAPI() (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	cfg.APIBase, cfg.APIModel, cfg.APIExtra = "", "", nil
+	if cfg.Backend == "api" {
+		cfg.Backend = "claude"
+	}
+	if err := cfg.Save(); err != nil {
+		return "", err
+	}
+	if _, err := keychain.Get(apiKeyName); err == nil {
+		if err := keychain.Delete(apiKeyName); err != nil {
+			return "", err
+		}
+	}
+	forgetModelList()
+	text := "✓ API 주소, 모델, 더하는 값과 키를 모두 지웠습니다. 이제 Claude Code 로 답합니다."
+	if !agent.Available() {
+		text += "\n  ! Claude Code 가 설치되어 있지 않습니다. 설치하거나 /api 에서 OpenAI 호환 API 를 다시 정해 주세요."
+	}
+	return text, nil
+}
+
 // apiHost 는 주소에서 서버 이름만 돌려준다(화면에 보일 때 쓴다).
 func apiHost(base string) string {
 	u, err := url.Parse(strings.TrimSpace(base))
@@ -698,7 +745,7 @@ func runAPI(args []string) error {
 	}
 	if len(args) == 0 {
 		show()
-		fmt.Println("\n정하려면: stella api <주소> <모델> · 키: stella api key · 끄려면: stella api off")
+		fmt.Println("\n정하려면: stella api <주소> <모델> · 키: stella api key · 끄려면: stella api off · 모두 지우려면: stella api reset")
 		return nil
 	}
 	switch args[0] {
@@ -719,13 +766,20 @@ func runAPI(args []string) error {
 		}
 		fmt.Printf("✓ 이제 %s 의 %s 모델로 답합니다.\n", apiHost(cfg.APIBase), cfg.APIModel)
 		return nil
+	case "reset", "초기화":
+		text, err := resetAPI()
+		if err != nil {
+			return err
+		}
+		fmt.Println(text)
+		return nil
 	case "key":
 		if len(args) > 1 && (args[1] == "delete" || args[1] == "지우기") {
-			if err := keychain.Delete(apiKeyName); err != nil {
-				fmt.Println("지울 API 키가 없습니다.")
-				return nil
+			text, err := deleteAPIKey()
+			if err != nil {
+				return err
 			}
-			fmt.Println("✓ API 키를 키체인에서 지웠습니다.")
+			fmt.Println(text)
 			return nil
 		}
 		key := ""
@@ -844,8 +898,8 @@ func modelName(s string) (string, error) {
 		return "", nil
 	}
 	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '[' || r == ']') {
-			return "", errors.New("모델 이름은 opus, sonnet, haiku 또는 모델 번호(예: claude-sonnet-5-5)로 적어 주세요")
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '[' || r == ']' || r == '/' || r == ':' || r == '_') {
+			return "", errors.New("모델 이름은 opus, sonnet, haiku 또는 모델 번호(예: claude-sonnet-5-5)로, API 로 돌릴 때는 서버에 적힌 이름(예: gpt-6.2-sol)으로 적어 주세요")
 		}
 	}
 	return s, nil
@@ -1271,13 +1325,14 @@ func runChat(o chatOpts) error {
 		return err
 	}
 	// model 은 설정을 다시 읽는다(대화 중에 /model 로 바꿀 수 있다). --model 이 있으면 그것이 이긴다
+	// (API 로 돌릴 때도 같다. 저장된 모델은 그대로 두고 이번 실행에만 쓴다)
 	model := func() string {
+		if once != "" {
+			return once
+		}
 		c, err := config.Load()
 		if err == nil && c.UseAPI() {
 			return c.APIModel
-		}
-		if once != "" {
-			return once
 		}
 		if err == nil {
 			return c.Model
@@ -1304,6 +1359,7 @@ func runChat(o chatOpts) error {
 				dir = c.Internal()
 			}
 			if c, err := config.Load(); err == nil && c.UseAPI() {
+				c.APIModel = model() // --model 은 이번 실행에만 쓰고 파일에는 남기지 않는다(c 는 저장하지 않는다)
 				return talks.ask(ctx, c, prompt, resume, dialog, on)
 			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
@@ -1491,8 +1547,11 @@ func runChat(o chatOpts) error {
 				if err := keychain.Set(apiKeyName, key); err != nil {
 					return "", err
 				}
+				forgetModelList()
 				return "✓ API 키를 키체인에 넣었습니다. 설정 파일에는 적지 않습니다.", nil
 			},
+			DeleteKey: deleteAPIKey,
+			Reset:     resetAPI,
 			Check: func() (string, bool) {
 				c, err := config.Load()
 				if err != nil {
