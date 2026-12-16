@@ -17,7 +17,7 @@ func TestDashParams(t *testing.T) {
 	if _, req, ok := dashParams("v2:cf_act:SKT:q:consolidated:eok"); !ok || req["period"] != "y" {
 		t.Fatalf("연간 전용 그림은 연간으로 받아야 합니다: %v", req)
 	}
-	for _, p := range []string{"kpis", "op_bridge", "v2:perf_combo:삼성:y:consolidated:eok", "v2:perf_combo:KT:y", "v2:perf_combo:KT:y:consolidated:won"} {
+	for _, p := range []string{"kpis", "op_bridge", "v2:perf_combo::y:consolidated:eok", "v2:perf_combo:KT:y", "v2:perf_combo:KT:y:consolidated:won"} {
 		if _, _, ok := dashParams(p); ok {
 			t.Errorf("%q 는 그리지 않아야 합니다", p)
 		}

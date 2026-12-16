@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,7 +45,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.2.5"
+const version = "1.2.6"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -76,6 +77,8 @@ func main() {
 		err = runPage(args[1:])
 	case "model":
 		err = runModel(args[1:])
+	case "effort":
+		err = runEffort(args[1:])
 	case "api":
 		err = runAPI(args[1:])
 	case "statusline":
@@ -131,6 +134,7 @@ telescope 페이지에 정리합니다.
 설정
   stella model                  지금 모델을 봅니다
   stella model sonnet           모델을 정합니다 (opus, sonnet, haiku. default 는 Claude Code 기본값)
+  stella effort high            추론 강도를 정합니다 (Claude Code 는 low~max, API 는 서버가 받는 값. default 는 기본값)
   stella --model haiku "질문"   이번 한 번만 그 모델로 답합니다
   stella api                    에이전트를 OpenAI 호환 API 로 돌리는 설정을 봅니다
   stella api <주소> <모델>      그 주소와 모델로 돌립니다 (예: stella api https://host/v1 모델이름)
@@ -472,6 +476,9 @@ func runStatus() error {
 			fmt.Println("            API 키가 없습니다. stella api key 로 넣어 주세요.")
 		}
 		fmt.Println("            조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.")
+		if e, _ := cfg.APIExtra["reasoning_effort"].(string); e != "" {
+			fmt.Println("추론 강도   " + e)
+		}
 	case !agent.Available():
 		fmt.Println("에이전트    Claude Code 를 찾지 못했습니다. 설치한 뒤 다시 실행해 주세요.")
 	default:
@@ -479,6 +486,9 @@ func runStatus() error {
 			fmt.Println("에이전트    Claude Code 에 로그인되어 있지 않습니다. claude auth login 을 실행해 주세요.")
 		} else {
 			fmt.Println("에이전트    Claude Code")
+		}
+		if cfg.Effort != "" {
+			fmt.Println("추론 강도   " + cfg.Effort)
 		}
 	}
 	return nil
@@ -581,8 +591,11 @@ func forgetModelList() {
 func checkModel(base, model, key string) (string, string, error) {
 	ids, err := modelList(base, key)
 	switch {
+	case errors.Is(err, llm.ErrKey) && key == "" && apiKey() != "":
+		// 키체인에 키가 있어도 주소가 바뀌었으면 보내지 않는다(앞서 쓰던 서버의 키를 새 서버에 먼저 내보내지 않게)
+		return model, "! 키체인의 API 키는 앞서 쓰던 서버의 것이라 이 서버로 보내지 않아, 모델 이름이 맞는지는 확인하지 못했습니다. 이 서버의 키를 stella api key 로 넣으면 그때 확인합니다.", nil
 	case errors.Is(err, llm.ErrKey) && key == "":
-		return model, "! API 키가 없어 모델 이름이 맞는지는 확인하지 못했습니다. 키를 넣으면 그때 확인합니다.", nil
+		return model, "! 이 서버의 API 키를 아직 넣지 않아 모델 이름이 맞는지는 확인하지 못했습니다. 키를 넣으면 그때 확인합니다.", nil
 	case errors.Is(err, llm.ErrKey):
 		return model, "! 모델 서버가 API 키를 받지 않아 모델 이름이 맞는지는 확인하지 못했습니다. 이 서버의 키인지 확인해 주세요.", nil
 	case errors.Is(err, llm.ErrNoList):
@@ -863,7 +876,7 @@ func runAPI(args []string) error {
 	switch {
 	case apiKey() == "":
 		fmt.Println("  API 키가 아직 없습니다. stella api key 로 넣어 주세요.")
-	case !same && cfg.APIBase != "":
+	case !same && cfg.APIBase != "" && !strings.Contains(text, "앞서 쓰던 서버"):
 		fmt.Println("  키체인의 API 키는 앞서 쓰던 서버의 것일 수 있습니다. 이 서버의 키가 따로 있으면 stella api key 로 넣어 주세요.")
 	}
 	return nil
@@ -937,6 +950,90 @@ func runModel(args []string) error {
 	} else {
 		fmt.Printf("✓ 이제 %s 모델로 답합니다.\n", m)
 	}
+	return nil
+}
+
+// claudeEfforts 는 Claude Code 가 받는 추론 강도다(claude --effort).
+var claudeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// effortLevels 는 지금 답하는 쪽에서 고를 만한 추론 강도와 지금 값, 그리고 어디에 적용되는지를 돌려준다.
+// API 는 서버마다 받는 값이 달라, 알려진 서버(EXAONE)만 그 값을 쓰고 나머지는 OpenAI 의 값을 보인다.
+// 목록은 고르기 쉽게 보이는 것일 뿐이고, API 면 목록에 없는 값도 그대로 넣을 수 있다.
+func effortLevels(cfg *config.Config) (levels []string, current, where string) {
+	if !cfg.UseAPI() {
+		return claudeEfforts, cfg.Effort, "Claude Code"
+	}
+	current, _ = cfg.APIExtra["reasoning_effort"].(string)
+	where = apiHost(cfg.APIBase) + " · " + cfg.APIModel
+	if strings.Contains(strings.ToLower(cfg.APIBase), "exaone") {
+		return []string{"low", "high", "max"}, current, where
+	}
+	return []string{"low", "medium", "high"}, current, where
+}
+
+// setEffort 는 추론 강도를 정한다. 비우거나 default·기본이면 서버(또는 Claude Code)의 기본값으로 돌린다.
+// Claude Code 면 claude --effort 로, API 면 요청의 reasoning_effort 로 넘긴다.
+func setEffort(level string) (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	level = strings.ToLower(strings.TrimSpace(level))
+	reset := level == "" || level == "default" || level == "기본"
+	levels, _, where := effortLevels(cfg)
+	if cfg.UseAPI() {
+		if reset {
+			delete(cfg.APIExtra, "reasoning_effort")
+		} else {
+			if strings.ContainsAny(level, " \t\"'") {
+				return "", errors.New("추론 강도는 한 낱말로 적어 주세요. 예: " + strings.Join(levels, ", "))
+			}
+			if cfg.APIExtra == nil {
+				cfg.APIExtra = map[string]any{}
+			}
+			cfg.APIExtra["reasoning_effort"] = level
+		}
+	} else {
+		if !reset && !slices.Contains(claudeEfforts, level) {
+			return "", errors.New("Claude Code 의 추론 강도는 " + strings.Join(claudeEfforts, ", ") + " 가운데 하나입니다")
+		}
+		if reset {
+			level = ""
+		}
+		cfg.Effort = level
+	}
+	if err := cfg.Save(); err != nil {
+		return "", err
+	}
+	if reset {
+		return fmt.Sprintf("✓ 추론 강도를 기본값으로 돌렸습니다 (%s).", where), nil
+	}
+	text := fmt.Sprintf("✓ 추론 강도를 %s 로 정했습니다 (%s).", level, where)
+	if cfg.UseAPI() && !slices.Contains(levels, level) {
+		text += "\n  ! 이 서버가 받는 값인지 확인하지 못했습니다. 서버가 거절하면 /effort 로 다른 값을 골라 주세요."
+	}
+	return text, nil
+}
+
+// runEffort 는 대화 밖에서 추론 강도를 보거나 바꾼다.
+func runEffort(args []string) error {
+	if len(args) == 0 {
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		levels, cur, where := effortLevels(cfg)
+		if cur == "" {
+			cur = "기본값"
+		}
+		fmt.Printf("추론 강도: %s (%s)\n바꾸려면: stella effort %s | default\n", cur, where, strings.Join(levels, " | "))
+		return nil
+	}
+	text, err := setEffort(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(text)
 	return nil
 }
 
@@ -1362,8 +1459,12 @@ func runChat(o chatOpts) error {
 				c.APIModel = model() // --model 은 이번 실행에만 쓰고 파일에는 남기지 않는다(c 는 저장하지 않는다)
 				return talks.ask(ctx, c, prompt, resume, dialog, on)
 			}
+			effort := ""
+			if c, err := config.Load(); err == nil {
+				effort = c.Effort
+			}
 			return agent.Stream(ctx, agent.Options{Self: self, InternalDir: dir, Prompt: prompt,
-				Resume: resume, Dialog: dialog, Model: model(), Questions: agent.QuestionsOf(ctx)}, on)
+				Resume: resume, Dialog: dialog, Model: model(), Effort: effort, Questions: agent.QuestionsOf(ctx)}, on)
 		},
 		Account: func() chat.Account {
 			c, err := config.Load()
@@ -1487,6 +1588,14 @@ func runChat(o chatOpts) error {
 			}
 			return items, c.APIModel, title, nil
 		},
+		Efforts: func() ([]string, string, string) {
+			c, err := config.Load()
+			if err != nil {
+				return nil, "", ""
+			}
+			return effortLevels(c)
+		},
+		SetEffort: setEffort,
 		SetModel: func(id string) (string, error) {
 			c, err := config.Load()
 			if err != nil {
@@ -1616,6 +1725,8 @@ func runChat(o chatOpts) error {
 			case "model":
 				once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
 				return chatWords(capture(func() error { return runModel(args) })), true
+			case "effort":
+				return chatWords(capture(func() error { return runEffort(args) })), true
 			}
 			return "", false
 		},
@@ -2073,7 +2184,7 @@ func runClaude() error {
 	if err != nil {
 		return err
 	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.Internal()})
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.Internal(), Effort: cfg.Effort})
 	if err != nil {
 		return err
 	}

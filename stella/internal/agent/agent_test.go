@@ -98,7 +98,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Questions: []string{"매출 추이를 정리해 주세요", "", " SKT 매출 \x00"}, Model: "sonnet"})
+	cmd, cleanup, err := Command(Options{Self: "/opt/stella", InternalDir: dir, Prompt: "안내 문장. 매출 추이를 정리해 주세요", Questions: []string{"매출 추이를 정리해 주세요", "", " SKT 매출 \x00"}, Model: "sonnet", Effort: "low"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestCommandWithInternalDir(t *testing.T) {
 		t.Fatalf("Path = %s", cmd.Path)
 	}
 	args := cmd.Args[1:]
-	if flag(t, args, "-p") != "안내 문장. 매출 추이를 정리해 주세요" || flag(t, args, "--model") != "sonnet" || flag(t, args, "--add-dir") != dir || cmd.Dir != dir {
+	if flag(t, args, "-p") != "안내 문장. 매출 추이를 정리해 주세요" || flag(t, args, "--model") != "sonnet" || flag(t, args, "--effort") != "low" || flag(t, args, "--add-dir") != dir || cmd.Dir != dir {
 		t.Fatalf("args = %v", args)
 	}
 	if !slices.Contains(args, "--strict-mcp-config") {
@@ -171,7 +171,7 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 	}
 	defer cleanup()
 	args := cmd.Args[1:]
-	for _, f := range []string{"-p", "--model", "--add-dir"} {
+	for _, f := range []string{"-p", "--model", "--effort", "--add-dir"} {
 		if slices.Contains(args, f) {
 			t.Fatalf("%s 가 있으면 안 된다: %v", f, args)
 		}

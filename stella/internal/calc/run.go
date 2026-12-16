@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"stella/internal/api"
+	co "stella/internal/company"
 )
 
 // Options 는 계산에 필요한 바깥 기능이다.
@@ -178,6 +179,9 @@ func Run(ctx context.Context, c *api.Client, sp *Spec, o Options) (*Result, erro
 		return nil, err
 	}
 	r := &runner{c: c, o: o, tables: map[string]*tableOnce{}, docs: map[string]*docTableOnce{}}
+	if err := r.fillCompanies(ctx, sp); err != nil {
+		return nil, err
+	}
 
 	// 식에 쓰인 값만 읽는다.
 	used := map[string]bool{}
@@ -500,6 +504,44 @@ func basisName(b string) string {
 	return b
 }
 
+// fillCompanies 는 metric 값의 회사를 telescope 의 회사 키로 맞추고("SK텔레콤" → "SKT"),
+// 비어 있으면 telescope 의 상장사 전부로 채운다. 회사 목록은 telescope 에서 받는다.
+func (r *runner) fillCompanies(ctx context.Context, sp *Spec) error {
+	var l co.List
+	loaded := false
+	for n, v := range sp.Vars {
+		if v.Kind() != KindMetric {
+			continue
+		}
+		if !loaded {
+			loaded = true
+			if c, err := r.client(); err == nil {
+				l, _ = co.Load(ctx, c) // 받지 못하면 적은 그대로 두고 telescope 가 가리게 한다
+			}
+		}
+		if len(v.Companies) == 0 {
+			v.Companies = l.Shorts(true)
+			if len(v.Companies) == 0 {
+				return fmt.Errorf("값 %s 의 회사를 정하지 못했습니다. telescope 의 회사 목록을 받지 못했으니 companies 에 회사를 넣어 주세요", n)
+			}
+			if len(v.Companies) > MaxCompanies {
+				return fmt.Errorf("값 %s 의 회사를 넣어 주세요. 한 번에 %d곳까지 계산하는데 telescope 의 상장사는 %d곳입니다(%s)", n, MaxCompanies, len(v.Companies), l.Names(true))
+			}
+		} else {
+			cs := make([]string, len(v.Companies))
+			for i, c := range v.Companies {
+				cs[i] = c
+				if found, ok := l.Find(c); ok {
+					cs[i] = found.Short
+				}
+			}
+			v.Companies = cs
+		}
+		sp.Vars[n] = v
+	}
+	return nil
+}
+
 func (r *runner) loadMetric(ctx context.Context, name string, v VarSpec) ([]loaded, error) {
 	c, err := r.client()
 	if err != nil {
@@ -540,7 +582,7 @@ func (r *runner) loadMetric(ctx context.Context, name string, v VarSpec) ([]load
 	}
 	if err := c.Do(ctx, http.MethodGet, "/api/v1/financials/metrics", q, nil, &d); err != nil {
 		if api.IsCode(err, "C001") {
-			return nil, fmt.Errorf("값 %s 를 읽지 못했습니다. 회사 표기(SKT, KT, LGU+, SK브로드밴드)와 지표 이름 %q 가 telescope 에 있는 것인지 확인해 주세요. 지표 이름은 list_metric_keys 로 확인합니다 (C001)", name, v.Metric)
+			return nil, fmt.Errorf("값 %s 를 읽지 못했습니다. 회사(list_coverage 의 catalog 에 있는 상장사)와 지표 이름 %q 가 telescope 에 있는 것인지 확인해 주세요. 지표 이름은 list_metric_keys 로 확인합니다 (C001)", name, v.Metric)
 		}
 		return nil, fmt.Errorf("값 %s(지표 %s)를 telescope 에서 읽지 못했습니다: %w", name, v.Metric, err)
 	}

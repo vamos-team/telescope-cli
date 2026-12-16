@@ -40,13 +40,13 @@ func analystTools(s *svc) []tool.Tool {
 			Name: "start_analyst_view",
 			Description: "telescope 페이지에서 고른 카드로 애널리스트 의견을 서버에서 새로 만들고, 끝나면 페이지에 애널리스트 의견 카드로 올립니다. " +
 				"사용자가 애널리스트 의견(투자의견 예측)을 만들어 달라고 분명히 말했을 때만 부릅니다. telescope 서버에서 예측모델과 웹 AI 가 돌아 1~2분쯤 걸립니다. " +
-				"고른 카드에 IR 문서 카드나 뉴스 카드가 한 장 이상 있어야 하고, 회사는 SKT, KT, LGU+ 가운데 하나입니다. 다른 회사 카드는 비교 근거로만 쓰입니다. " +
+				"고른 카드에 IR 문서 카드나 뉴스 카드가 한 장 이상 있어야 하고, 회사는 list_coverage 의 catalog 에 있는 상장사입니다. 다른 회사 카드는 비교 근거로만 쓰입니다. " +
 				"만든 카드는 근거로 인용된 카드와 선으로 이어집니다. 내 컴퓨터 페이지에서는 만들 수 없습니다. " +
 				"3분 안에 끝나지 않으면 run_id 를 돌려주니, 잠시 뒤 run_id 를 넣어 다시 부르면 끝난 결과를 카드로 올립니다. " +
 				"결과를 사용자에게 말할 때는 참고 의견이라고 밝힙니다. " + analyst.Note,
 			Schema: tool.Object(withPos(map[string]any{
 				"card_ids": arrayOf("string", "의견을 만들 때 쓸 카드의 card_id 목록입니다(1~50장). IR 문서나 뉴스 카드를 한 장 이상 넣습니다."),
-				"company":  tool.Prop("string", "대상 회사입니다. SKT, KT, LGU+ 가운데 하나입니다."),
+				"company":  tool.Prop("string", "대상 회사입니다. list_coverage 의 catalog 에 있는 회사 키(상장사)를 넣습니다."),
 				"run_id":   tool.Prop("integer", "앞서 시작해 아직 끝나지 않았던 실행 번호입니다. 넣으면 새로 시작하지 않고 그 실행을 기다려 카드로 올립니다."),
 			})),
 			Run: s.startAnalystView,
@@ -133,9 +133,9 @@ func (s *svc) startAnalystView(ctx context.Context, raw json.RawMessage) (any, e
 
 	run, job := in.RunID, int64(0)
 	if run <= 0 {
-		company := analyst.Company(in.Company)
-		if company == "" {
-			return nil, errors.New("회사는 SKT, KT, LGU+ 가운데 하나여야 합니다")
+		company, err := analyst.Company(ctx, s.c, in.Company)
+		if err != nil {
+			return nil, err
 		}
 		if len(in.CardIDs) == 0 || len(in.CardIDs) > maxAnalystCards {
 			return nil, fmt.Errorf("카드를 1장 이상 %d장 이하로 골라 주세요", maxAnalystCards)

@@ -16,6 +16,11 @@ import (
 func TestInsightAndTool(t *testing.T) {
 	var q string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/companies" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"shortName": "SKT", "name": "SK텔레콤", "listed": true}, {"shortName": "KT", "name": "케이티", "listed": true}}})
+			return
+		}
 		q = r.URL.RawQuery
 		data := map[string]any{"company": "KT", "year": 2025, "status": "READY", "analystInsightId": 3, "jobId": 11, "asOfDate": "2025-12-31",
 			"result": map[string]any{"company": "KT", "year": 2025,
@@ -59,11 +64,6 @@ func TestNotReadyNotes(t *testing.T) {
 	}
 	if (&View{}).CardText() != "애널리스트 Agent" {
 		t.Error("빈 결과의 카드 글")
-	}
-	for in, want := range map[string]string{"sk 텔레콤": "SKT", "LG유플러스": "LGU+", "lgu+": "LGU+", "kt": "KT", "삼성": ""} {
-		if got := Company(in); got != want {
-			t.Errorf("Company(%q) = %q", in, got)
-		}
 	}
 }
 

@@ -26,11 +26,24 @@ const searchLimit = 20
 // coreStatements 는 기간이나 회사만 넣었을 때 대신 찾는 주요 재무제표다.
 var coreStatements = []string{"재무상태표", "손익계산서", "현금흐름표"}
 
-// companyAliases 는 검색어에 이미 회사 이름이 들어 있는지 볼 때 쓰는 다른 이름이다.
-var companyAliases = map[string][]string{
-	"SKT":  {"SKT", "SK텔레콤", "에스케이텔레콤"},
-	"KT":   {"KT", "케이티"},
-	"LGU+": {"LGU+", "LG유플러스", "엘지유플러스", "LGU"},
+// companyNames 는 검색어에 이미 회사 이름이 들어 있는지 볼 때 쓰는 이름들이다(회사 키 → 키와 정식 이름).
+// 회사 목록은 코드에 적어 두지 않고 telescope 에서 받는다(list_coverage 의 catalog). 받지 못하면 비어 있다.
+func (s *Server) companyNames(ctx context.Context) map[string][]string {
+	out := map[string][]string{}
+	cov, err := s.tool(ctx, "list_coverage", map[string]any{})
+	if err != nil {
+		return out
+	}
+	b, _ := json.Marshal(cov["catalog"])
+	var cat []struct {
+		Company string `json:"company"`
+		Name    string `json:"name"`
+	}
+	_ = json.Unmarshal(b, &cat)
+	for _, c := range cat {
+		out[strings.ToUpper(c.Company)] = []string{c.Company, c.Name}
+	}
+	return out
 }
 
 // search 는 조회 창의 공시 표 검색이다. 검색어 안의 기간 낱말("26", "2026년", "3분기", "1Q26" 등)은 빼서
@@ -51,7 +64,8 @@ func (s *Server) search(ctx context.Context, q url.Values) (map[string]any, erro
 			return nil, errors.New("기간은 2026 또는 2026Q3 모양으로 넣어 주세요")
 		}
 	}
-	words, fromQ := splitPeriod(raw)
+	names := s.companyNames(ctx)
+	words, fromQ := splitPeriod(raw, names)
 	if pf.empty() {
 		pf = fromQ
 	}
@@ -60,11 +74,11 @@ func (s *Server) search(ctx context.Context, q url.Values) (map[string]any, erro
 		return out, nil
 	}
 	text := strings.Join(words, " ")
-	if company != "" && !hasCompany(words, company) {
+	if company != "" && !hasCompany(words, company, names) {
 		text = strings.TrimSpace(company + " " + text)
 	}
 	var queries []string
-	if rest, co := withoutCompanies(words); len(rest) == 0 { // 기간과 회사만 넣었으면 주요 재무제표를 찾는다
+	if rest, co := withoutCompanies(words, names); len(rest) == 0 { // 기간과 회사만 넣었으면 주요 재무제표를 찾는다
 		if company != "" {
 			co = company
 		}
@@ -123,12 +137,12 @@ func tableItems(v any) []map[string]any {
 }
 
 // withoutCompanies 는 회사 이름이 아닌 낱말과, 낱말 가운데 처음 나온 회사 이름을 돌려준다.
-func withoutCompanies(words []string) ([]string, string) {
+func withoutCompanies(words []string, all map[string][]string) ([]string, string) {
 	var rest []string
 	co := ""
 	for _, w := range words {
 		found := false
-		for _, names := range companyAliases {
+		for _, names := range all {
 			for _, n := range names {
 				if strings.EqualFold(w, n) {
 					found = true
@@ -144,8 +158,8 @@ func withoutCompanies(words []string) ([]string, string) {
 	return rest, co
 }
 
-func hasCompany(words []string, company string) bool {
-	names := companyAliases[strings.ToUpper(company)]
+func hasCompany(words []string, company string, all map[string][]string) bool {
+	names := all[strings.ToUpper(company)]
 	if len(names) == 0 {
 		names = []string{company}
 	}

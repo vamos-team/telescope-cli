@@ -665,7 +665,7 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 			Description: "대시보드의 그림 한 칸을 페이지에 카드로 올립니다. 그림의 숫자는 telescope 가 계산합니다. " +
 				"panel 은 v2:종류:회사:기간:기준:단위 모양입니다. 종류는 kpis(요약 지표), perf_combo(매출·영업이익과 영업이익률), margin_lines(영업이익률·순이익률), " +
 				"growth_rev_op(매출·영업이익 성장률), stab_ratios(부채비율·유동비율), bs_le(부채와 자본), cf_act(현금흐름과 FCF), capex_combo(CapEx와 감가상각비), peer_opm(3사 영업이익률 순위), yoy_heat(주요 지표 전년 대비 증감)이고, " +
-				"회사는 SKT, KT, LGU+(peer_opm 은 칠해 보일 회사), 기간은 y(연간) 또는 q(분기), 기준은 consolidated(연결) 또는 separate(별도), 단위는 eok(억원), bil(십억원), tril(조원)입니다. " +
+				"회사는 list_coverage 의 catalog 에 있는 상장사의 회사 키(peer_opm 은 칠해 보일 회사), 기간은 y(연간) 또는 q(분기), 기준은 consolidated(연결) 또는 separate(별도), 단위는 eok(억원), bil(십억원), tril(조원)입니다. " +
 				"kpis, stab_ratios, bs_le, cf_act, capex_combo, peer_opm, yoy_heat 은 연간으로만 그려지니 기간에 y 를 넣습니다. 예: v2:perf_combo:KT:q:consolidated:eok. " +
 				"새 카드의 card_id 와 놓인 좌표를 돌려줍니다.",
 			Schema: tool.Object(withPos(map[string]any{
@@ -712,7 +712,7 @@ func Tools(c *api.Client, loc Local, p Pages) []tool.Tool {
 				"title": tool.Prop("string", "요약의 제목입니다. 24자 안의 한 줄로, 회사와 계정·주제를 담습니다. 예: SKT 감가상각비·영업이익 요약"),
 				"points": map[string]any{"type": "array", "description": "요약 본문의 사실 목록입니다(30줄까지). 한 항목이 메모의 한 줄입니다.",
 					"items": map[string]any{"type": "object", "properties": map[string]any{
-						"group": tool.Prop("string", "묶음 이름입니다. SKT, KT, LGU+ 같은 회사 이름이나 \"비교\", \"문서\"를 넣습니다. 비우면 묶음 없이 맨 앞에 둡니다."),
+						"group": tool.Prop("string", "묶음 이름입니다. 회사 이름(예: SKT)이나 \"비교\", \"문서\"를 넣습니다. 비우면 묶음 없이 맨 앞에 둡니다."),
 						"text":  tool.Prop("string", "사실 한 줄입니다(300자까지). 서술어 없이 명사·숫자로 끝냅니다."),
 					}, "required": []string{"text"}}},
 				"interpretation": arrayOf("string", "AI 해석 항목입니다(0~3개, 항목마다 \"~습니다\"체 1~2문장). 덧붙일 해석이 없으면 비웁니다."),

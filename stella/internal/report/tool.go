@@ -20,6 +20,7 @@ import (
 
 	"stella/internal/analyst"
 	"stella/internal/api"
+	"stella/internal/company"
 	"stella/internal/prose"
 	"stella/internal/tool"
 )
@@ -80,7 +81,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 			"sections 의 blocks 에 본문을 차례로 넣습니다. 블록의 type 은 일곱입니다. " +
 			"text: 문단입니다. 빈 줄로 문단을 나누고 \"- \"로 시작하는 줄은 목록이 됩니다. 표나 # 같은 기호는 쓰지 않습니다. 주장을 받치는 수치(금액, 비율, 증감을 단위와 함께)와 문단의 주장이 되는 문구는 **낱말** 로 감싸면 굵게 나옵니다. 연도나 쪽 번호 같은 숫자는 굵게 하지 않고, 문장 전체를 굵게 하지 않습니다. 가장 중요한 결론 구절은 ==구절== 로 감싸면 칠해집니다(문단에 하나 정도만). " +
 			"note: 확인하지 못한 것이나 주의할 점을 상자로 보입니다. " +
-			"chart: 재무 그림입니다. kind 는 " + strings.Join(names, ", ") + " 가운데 하나입니다. company 는 SKT, KT, LGU+ 만 되고(peer_opm 은 비웁니다), period 는 y(연간, 최근 5년) 또는 q(분기, 최근 8분기)입니다. 분기 그림은 perf_combo, margin_lines, growth_rev_op 만 됩니다. " +
+			"chart: 재무 그림입니다. kind 는 " + strings.Join(names, ", ") + " 가운데 하나입니다. company 는 list_coverage 의 catalog 에 있는 상장사만 되고(peer_opm 은 비웁니다), period 는 y(연간, 최근 5년) 또는 q(분기, 최근 8분기)입니다. 분기 그림은 perf_combo, margin_lines, growth_rev_op 만 됩니다. " +
 			"table: 표입니다. tableId 에 get_filing_table 이나 get_document_table 로 읽어 본 표 번호를 넣습니다. 긴 표는 rows 에 보일 행의 순서 번호(0부터)를, 넓은 표는 cols 에 보일 값 열의 순서 번호(0부터)를 넣어 줄입니다. " +
 			"주장의 근거가 되는 계정은 marks 에 {row, col} 로 넣으면 그 행과 칸이 칠해집니다(col 을 비우면 행만). row 와 col 은 원래 표의 순서 번호입니다. 공시 표의 금액은 억원으로 바꿔 보이며 unit 으로 bil(십억원), tril(조원), raw(원문 단위 그대로)를 고를 수 있습니다. " +
 			"quote: 문서 원문의 대목입니다. documentId 와 unitId 에 get_document_unit 이나 search_documents 로 읽어 본 값을 넣고, highlights 에 근거가 되는 구절을 원문 글자 그대로 넣으면 그 주변 글과 함께 구절이 칠해집니다. 원문에 없는 구절이면 보고서를 만들지 않습니다. " +
@@ -105,7 +106,7 @@ func Tools(c *api.Client, o Options) []tool.Tool {
 							"id":      tool.Prop("string", "chart, table, quote, calc 에 붙이는 짧은 이름입니다. 글에서 [[이름]] 으로 가리킵니다."),
 							"text":    tool.Prop("string", "text, note 의 글입니다."),
 							"kind":    tool.Prop("string", "chart 의 그림 종류입니다."),
-							"company": tool.Prop("string", "chart 의 회사입니다. SKT, KT, LGU+ 가운데 하나입니다."),
+							"company": tool.Prop("string", "chart 의 회사입니다. list_coverage 의 catalog 에 있는 회사 키(상장사)를 넣습니다."),
 							"period":  map[string]any{"type": "string", "enum": []string{"y", "q"}, "description": "chart 의 기간 단위입니다. 기본은 y(연간)입니다."},
 							"basis":   map[string]any{"type": "string", "enum": []string{"consolidated", "separate"}, "description": "chart 의 재무제표 기준입니다. 기본은 consolidated(연결)입니다."},
 							"unit":    map[string]any{"type": "string", "enum": []string{"eok", "bil", "tril", "raw"}, "description": "chart 와 table 의 금액 단위입니다. eok(억원, 기본), bil(십억원), tril(조원). raw 는 table 에서만 쓰며 원문 단위 그대로입니다."},
@@ -492,14 +493,13 @@ func (w *writer) figure(ctx context.Context, b blockIn) (*Figure, error) {
 		return nil, errors.New("없는 그림 종류입니다. 도구 설명의 kind 목록에서 골라 주세요")
 	}
 	req := map[string]any{"kind": kind}
-	company := strings.TrimSpace(b.Company)
 	if kind != "peer_opm" {
-		switch strings.ToUpper(company) {
-		case "SKT", "KT", "LGU+":
-			req["company"] = strings.ToUpper(company)
-		default:
-			return nil, errors.New("그림은 SKT, KT, LGU+ 만 그릴 수 있습니다. 다른 회사는 표로 넣어 주세요")
+		// 그림은 telescope 의 상장사만 그린다(서버도 같은 목록으로 가린다)
+		c, err := company.Resolve(ctx, w.c, b.Company, true)
+		if err != nil {
+			return nil, errors.New("그림을 그릴 회사가 아닙니다. 다른 회사는 표로 넣어 주세요: " + err.Error())
 		}
+		req["company"] = c
 	}
 	// 연간으로만 계산되는 그림은 telescope 화면과 같이 연간으로 받는다.
 	if b.Period == "q" && !annualOnly[kind] {
@@ -990,9 +990,9 @@ func (w *writer) analyst(ctx context.Context, b blockIn) (*Analyst, error) {
 	case b.AnalystID > 0:
 		v, err = analyst.Get(ctx, w.c, b.AnalystID)
 	case b.Year > 0:
-		company := analyst.Company(b.Company)
-		if company == "" {
-			return nil, errors.New("company 는 SKT, KT, LGU+ 가운데 하나여야 합니다")
+		var company string
+		if company, err = analyst.Company(ctx, w.c, b.Company); err != nil {
+			return nil, err
 		}
 		v, err = analyst.Insight(ctx, w.c, company, b.Year)
 	default:

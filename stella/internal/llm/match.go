@@ -10,7 +10,12 @@ import (
 
 // CheckBase 는 모델 서버 주소가 https://host/v1 모양인지 본다. 대화 화면은 키를 묻기 전에, stella api 는 저장하기 전에 쓴다.
 func CheckBase(base string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(base), "/"))
+	base = strings.TrimSpace(base)
+	if strings.ContainsAny(base, " \t\n") {
+		// url.Parse 는 빈칸이 든 경로도 받아, 그대로 두면 요청 주소가 ".../v1 모델/chat/completions" 가 된다
+		return nil, errors.New("주소에 빈칸이 있습니다. 주소만 넣어 주세요(모델 이름은 따로 넣습니다): " + base)
+	}
+	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
 	}

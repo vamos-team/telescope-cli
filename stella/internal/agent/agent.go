@@ -79,6 +79,7 @@ type Options struct {
 	InternalDir string // 사내 자료 폴더. 비면 파일 읽기 도구를 주지 않는다. 있으면 claude 를 이 폴더에서 실행한다
 	Prompt      string // 비면 대화형
 	Model       string
+	Effort      string   // 추론 강도(--effort). 비면 Claude Code 의 기본값
 	Stream      bool     // 진행 사건을 한 줄씩 JSON 으로 받는다(stella 의 대화 화면이 쓴다). Prompt 가 있어야 한다
 	Resume      string   // 이어 갈 대화 번호. 비면 새 대화
 	Dialog      bool     // 대화 화면에서 부르는 것인가(되묻기 지침이 달라진다)
@@ -203,6 +204,9 @@ func Command(opt Options) (*exec.Cmd, func(), error) {
 	}
 	if opt.Model != "" {
 		args = append(args, "--model", opt.Model)
+	}
+	if opt.Effort != "" {
+		args = append(args, "--effort", opt.Effort)
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = withQuestions(CleanEnv(os.Environ()), opt.Questions)
