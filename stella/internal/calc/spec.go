@@ -28,9 +28,6 @@ const (
 	maxText      = 60
 )
 
-// DefaultCompanies 는 metric 의 회사를 비웠을 때 쓰는 세 회사다.
-var DefaultCompanies = []string{"SKT", "KT", "LGU+"}
-
 // Spec 은 계산 하나의 규격이다. 카드와 보고서는 결과가 아니라 이것을 저장하고, 볼 때마다 다시 계산한다.
 type Spec struct {
 	Title string             `json:"title,omitempty"`
@@ -315,9 +312,7 @@ func (v *VarSpec) normalize(name string) error {
 				cs = append(cs, c)
 			}
 		}
-		if len(cs) == 0 {
-			cs = append([]string(nil), DefaultCompanies...)
-		}
+		// 비우면 계산할 때 telescope 의 상장사 전부로 채운다(회사 목록을 코드에 적어 두지 않는다)
 		if len(cs) > MaxCompanies {
 			return fmt.Errorf("값 %s 의 회사는 %d곳까지입니다", name, MaxCompanies)
 		}
@@ -431,18 +426,5 @@ func (v *VarSpec) normalize(name string) error {
 	return nil
 }
 
-// company 는 회사 표기를 telescope 의 표기로 맞춘다. 모르는 표기는 그대로 둔다(검증은 서버가 한다).
-func company(s string) string {
-	t := strings.TrimSpace(s)
-	switch strings.ToUpper(strings.Join(strings.Fields(t), "")) {
-	case "SKT", "SK텔레콤", "SKTELECOM":
-		return "SKT"
-	case "KT", "케이티":
-		return "KT"
-	case "LGU+", "LGU", "LG유플러스", "LGUPLUS", "엘지유플러스":
-		return "LGU+"
-	case "SK브로드밴드", "SKB":
-		return "SK브로드밴드"
-	}
-	return t
-}
+// company 는 회사 표기의 앞뒤 빈칸을 없앤다. telescope 의 회사 키로 맞추는 일은 계산할 때(Run) 회사 목록으로 한다.
+func company(s string) string { return strings.TrimSpace(s) }

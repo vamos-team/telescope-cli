@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"stella/internal/api"
+	"stella/internal/company"
 )
 
 // Note 는 에이전트와 보고서가 함께 보여 줄 읽는 법이다.
@@ -465,16 +466,8 @@ func (v *View) Tool() map[string]any {
 	return out
 }
 
-// Company 는 회사 이름을 서버 값(SKT, KT, LGU+)으로 맞춘다. 모르면 빈 문자열이다.
-func Company(s string) string {
-	k := strings.ToUpper(strings.Join(strings.Fields(s), ""))
-	switch k {
-	case "SKT", "SK텔레콤", "SKTELECOM":
-		return "SKT"
-	case "KT", "케이티":
-		return "KT"
-	case "LGU+", "LGU", "LG유플러스", "LGUPLUS", "엘지유플러스":
-		return "LGU+"
-	}
-	return ""
+// Company 는 적은 회사를 telescope 의 회사 키로 맞춘다. 예측모델은 상장사만 받으므로 상장사만 고른다.
+// 회사 목록은 telescope 에서 받는다(코드에 적어 두지 않는다).
+func Company(ctx context.Context, c *api.Client, s string) (string, error) {
+	return company.Resolve(ctx, c, s, true)
 }

@@ -30,6 +30,9 @@ func server(t *testing.T) (*api.Client, *[]map[string]any) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		send := func(data any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": data}) }
 		switch {
+		case r.URL.Path == "/api/v1/companies": // 회사 목록(telescope 가 정한 순서)
+			send([]map[string]any{{"shortName": "SKT", "name": "SK텔레콤", "listed": true}, {"shortName": "KT", "name": "케이티", "listed": true},
+				{"shortName": "LGU+", "name": "LG유플러스", "listed": true}, {"shortName": "SKB", "name": "SK브로드밴드", "listed": false}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/dashboard/charts":
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -232,7 +235,7 @@ func TestWriteReportStopsOnProblems(t *testing.T) {
 	if err == nil {
 		t.Fatal("문제가 있는데 만듦")
 	}
-	for _, want := range []string{"1장 1번째 블록", "SKT, KT, LGU+ 만", "없는 그림 종류", "그릴 값이 없습니다", "받지 않았습니다", "찾지 못했습니다", "없는 행", "없는 열", "원문에 없습니다", "[[없음]] 라는 id", "type 은"} {
+	for _, want := range []string{"1장 1번째 블록", "상장사가 아니", "없는 그림 종류", "그릴 값이 없습니다", "받지 않았습니다", "찾지 못했습니다", "없는 행", "없는 열", "원문에 없습니다", "[[없음]] 라는 id", "type 은"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("오류에 %q 가 없음: %v", want, err)
 		}

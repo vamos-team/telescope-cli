@@ -57,7 +57,7 @@ func TestPeriodTokens(t *testing.T) {
 		{"리스부채 만기", "리스부채 만기", ""},
 	}
 	for _, c := range cases {
-		w, p := splitPeriod(c.q)
+		w, p := splitPeriod(c.q, testCompanies)
 		if strings.Join(w, " ") != c.words || p.String() != c.want {
 			t.Errorf("%q: 낱말 %q 기간 %q, 바라는 것 %q %q", c.q, strings.Join(w, " "), p.String(), c.words, c.want)
 		}
@@ -93,6 +93,13 @@ func searchServer(t *testing.T, byQ map[string][]map[string]any) (*Server, *[]st
 	f := &fakePage{stamp: "s1"}
 	s, err := Start(Options{ID: "L12345678", Page: f,
 		Tool: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+			if name == "list_coverage" { // 회사 목록은 telescope 가 준다
+				return map[string]any{"catalog": []any{
+					map[string]any{"company": "SKT", "name": "SK텔레콤"},
+					map[string]any{"company": "KT", "name": "케이티"},
+					map[string]any{"company": "LGU+", "name": "LG유플러스"},
+				}}, nil
+			}
 			if name != "search_filing_tables" {
 				return nil, fmt.Errorf("모르는 도구 %s", name)
 			}
@@ -242,3 +249,6 @@ func TestSearchKeepsNoteNumbers(t *testing.T) {
 		t.Errorf("부른 검색어: %v", *asked)
 	}
 }
+
+// testCompanies 는 시험용 회사 목록이다(실제로는 telescope 의 list_coverage catalog 에서 받는다).
+var testCompanies = map[string][]string{"SKT": {"SKT", "SK텔레콤"}, "KT": {"KT", "케이티"}, "LGU+": {"LGU+", "LG유플러스"}}
