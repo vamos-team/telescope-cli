@@ -591,8 +591,11 @@ func forgetModelList() {
 func checkModel(base, model, key string) (string, string, error) {
 	ids, err := modelList(base, key)
 	switch {
+	case errors.Is(err, llm.ErrKey) && key == "" && apiKey() != "":
+		// 키체인에 키가 있어도 주소가 바뀌었으면 보내지 않는다(앞서 쓰던 서버의 키를 새 서버에 먼저 내보내지 않게)
+		return model, "! 키체인의 API 키는 앞서 쓰던 서버의 것이라 이 서버로 보내지 않아, 모델 이름이 맞는지는 확인하지 못했습니다. 이 서버의 키를 stella api key 로 넣으면 그때 확인합니다.", nil
 	case errors.Is(err, llm.ErrKey) && key == "":
-		return model, "! API 키가 없어 모델 이름이 맞는지는 확인하지 못했습니다. 키를 넣으면 그때 확인합니다.", nil
+		return model, "! 이 서버의 API 키를 아직 넣지 않아 모델 이름이 맞는지는 확인하지 못했습니다. 키를 넣으면 그때 확인합니다.", nil
 	case errors.Is(err, llm.ErrKey):
 		return model, "! 모델 서버가 API 키를 받지 않아 모델 이름이 맞는지는 확인하지 못했습니다. 이 서버의 키인지 확인해 주세요.", nil
 	case errors.Is(err, llm.ErrNoList):
@@ -873,7 +876,7 @@ func runAPI(args []string) error {
 	switch {
 	case apiKey() == "":
 		fmt.Println("  API 키가 아직 없습니다. stella api key 로 넣어 주세요.")
-	case !same && cfg.APIBase != "":
+	case !same && cfg.APIBase != "" && !strings.Contains(text, "앞서 쓰던 서버"):
 		fmt.Println("  키체인의 API 키는 앞서 쓰던 서버의 것일 수 있습니다. 이 서버의 키가 따로 있으면 stella api key 로 넣어 주세요.")
 	}
 	return nil

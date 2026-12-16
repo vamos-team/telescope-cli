@@ -82,9 +82,15 @@ func TestCheckModel(t *testing.T) {
 		t.Errorf("목록이 없는 서버 = %q, %q, %v", got, note, err)
 	}
 	locked, _ := modelServer(t, []string{"a"}, true)
-	if got, note, err := checkModel(locked, "b", ""); got != "b" || !strings.HasPrefix(note, "! API 키가 없어") || err != nil {
+	if got, note, err := checkModel(locked, "b", ""); got != "b" || !strings.HasPrefix(note, "! 이 서버의 API 키를 아직 넣지 않아") || err != nil {
 		t.Errorf("키 없이 = %q, %q, %v", got, note, err)
 	}
+	// 키체인에 키가 있어도 주소가 바뀌어 보내지 않았으면 "키가 없다"고 하지 않는다
+	fakeKey(t, "앞서-쓰던-키")
+	if _, note, _ := checkModel(locked, "b", ""); !strings.Contains(note, "앞서 쓰던 서버의 것이라 이 서버로 보내지 않아") {
+		t.Errorf("앞서 쓰던 키 = %q", note)
+	}
+	fakeKey(t, "")
 	if got, note, err := checkModel(strings.Replace(locked, "/v1", "/v2", 1), "b", "틀린-키"); got != "b" || err != nil || note == "" {
 		t.Errorf("목록을 받지 못한 서버 = %q, %q, %v", got, note, err)
 	}
