@@ -25,6 +25,9 @@ type AgentSetup struct {
 	// key 는 목록을 받을 때 쓸, 방금 넣은 키다(아직 키체인에 넣지 않은 것). 비면 넣어 둔 키를 쓴다.
 	UseAPI func(base, model, key string) (string, error)
 	SetKey func(key string) (string, error)
+	// DeleteKey 는 키체인의 API 키를 지운다. Reset 은 API 주소, 모델, 더하는 값과 키를 모두 지우고 Claude Code 로 돌린다.
+	DeleteKey func() (string, error)
+	Reset     func() (string, error)
 	// Check 는 지금 설정으로 모델 서버에 닿는지 본다. 돌려주는 글을 그대로 보이고, ok 가 거짓이면 주의로 보인다.
 	Check func() (text string, ok bool)
 }
@@ -107,7 +110,8 @@ func (s *Session) resolveUnknown(ed *lineEditor, st style, live bool, e *Unknown
 const listWait = "모델 서버의 목록과 이름을 맞춰 봅니다"
 
 // agentSetup 은 답하는 모델을 고르게 한다. 바꿨으면 true 를 돌려준다.
-func (s *Session) agentSetup(ed *lineEditor, st style, live bool) bool {
+// sub 를 붙이면 목록 없이 그 일로 바로 간다: claude(off), api, key, "key delete", reset.
+func (s *Session) agentSetup(ed *lineEditor, st style, live bool, sub ...string) bool {
 	if s.Agent == nil {
 		s.note(st, noteInfo, "여기서는 바꿀 수 없습니다. 대화 밖에서 stella api 를 실행해 주세요.")
 		return false
@@ -133,14 +137,49 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool) bool {
 		{ID: "claude", Name: "Claude Code", Info: claudeInfo},
 		{ID: "api", Name: "OpenAI 호환 API", Info: apiInfo},
 	}
-	if a.Base != "" {
-		items = append(items, Page{ID: "key", Name: "API 키 다시 넣기", Info: map[bool]string{true: "키체인에 있음", false: "아직 없음"}[a.HasKey]})
+	if a.Base != "" || a.HasKey {
+		items = append(items, Page{ID: "key", Name: "API 키 바꾸기", Info: map[bool]string{true: "키체인에 있음", false: "아직 없음"}[a.HasKey]})
+	}
+	if a.HasKey && s.Agent.DeleteKey != nil {
+		items = append(items, Page{ID: "keydel", Name: "API 키 지우기", Info: "키체인에서 지웁니다. 주소와 모델은 남깁니다"})
+	}
+	if (a.Base != "" || a.HasKey) && s.Agent.Reset != nil {
+		items = append(items, Page{ID: "reset", Name: "API 설정 초기화", Info: "주소, 모델, 더하는 값과 키를 모두 지우고 Claude Code 로 돌립니다"})
 	}
 	cur := a.Kind
 	if cur == "" {
 		cur = "claude"
 	}
-	i := ed.pickWith("무엇으로 답할까요? (지금: "+now+")", items, cur, "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 쓰는 것)")
+	pick := ""
+	switch strings.Join(sub, " ") {
+	case "":
+	case "off", "claude", "끄기":
+		pick = "claude"
+	case "api", "on", "주소":
+		pick = "api"
+	case "key", "키":
+		pick = "key"
+	case "key delete", "키 지우기", "key 지우기":
+		pick = "keydel"
+	case "reset", "초기화":
+		pick = "reset"
+	default:
+		s.note(st, noteErr, "/api 뒤에는 off, key, key delete, reset 가운데 하나를 붙입니다. 붙이지 않으면 목록에서 고릅니다.")
+		return false
+	}
+	i := -1
+	for j, it := range items {
+		if it.ID == pick {
+			i = j
+		}
+	}
+	if pick != "" && i < 0 {
+		s.note(st, noteInfo, "API 설정이나 키가 없어 할 일이 없습니다.")
+		return false
+	}
+	if pick == "" {
+		i = ed.pickWith("무엇으로 답할까요? (지금: "+now+")", items, cur, "↑↓ 고르기 · Enter 정하기 · q 그만두기 (* 는 지금 쓰는 것)")
+	}
 	if i < 0 {
 		s.note(st, noteInfo, "바꾸지 않았습니다.")
 		return false
@@ -199,6 +238,25 @@ func (s *Session) agentSetup(ed *lineEditor, st style, live bool) bool {
 			check()
 		}
 		return false
+	case "keydel":
+		text, err := s.Agent.DeleteKey()
+		if err != nil {
+			return fail(err)
+		}
+		s.show(st, text)
+		return false
+	case "reset":
+		yes, ok := s.ask(ed, live, "API 주소, 모델, 더하는 값과 키를 모두 지웁니다. 지우려면 y", "")
+		if !ok || (yes != "y" && yes != "Y" && yes != "예") {
+			s.note(st, noteInfo, "지우지 않았습니다.")
+			return false
+		}
+		text, err := s.Agent.Reset()
+		if err != nil {
+			return fail(err)
+		}
+		s.show(st, text)
+		return a.Kind == "api" // API 로 답하던 중이었으면 답하는 쪽이 바뀌었다
 	}
 	def := a.Base
 	if def == "" {

@@ -128,3 +128,50 @@ func TestAPISetupWarnsBeforeKey(t *testing.T) {
 		t.Errorf("틀린 주소:\n%s", out.String())
 	}
 }
+
+// /api reset 은 y 를 받아야 지우고, API 로 답하던 중이었으면 바뀐 것으로 본다. /api key delete 는 키만 지운다.
+func TestAPISetupResetAndDeleteKey(t *testing.T) {
+	var out bytes.Buffer
+	var saved, used []string
+	reset, deleted := 0, 0
+	s := apiSession(&out, &saved, &used, true)
+	s.Agent.Reset = func() (string, error) { reset++; return "✓ 모두 지웠습니다", nil }
+	s.Agent.DeleteKey = func() (string, error) { deleted++; return "✓ 키를 지웠습니다", nil }
+
+	if s.agentSetup(liveEditor(t, &out, "n\r"), newStyle(false), true, "reset") || reset != 0 {
+		t.Errorf("n 이면 지우지 않아야 합니다: %d\n%s", reset, out.String())
+	}
+	if !s.agentSetup(liveEditor(t, &out, "y\r"), newStyle(false), true, "reset") || reset != 1 {
+		t.Errorf("y 면 지우고 바뀐 것으로 봐야 합니다: %d\n%s", reset, out.String())
+	}
+	if s.agentSetup(liveEditor(t, &out, ""), newStyle(false), true, "key", "delete") || deleted != 1 {
+		t.Errorf("키를 지우지 않았습니다: %d\n%s", deleted, out.String())
+	}
+	if s.agentSetup(liveEditor(t, &out, ""), newStyle(false), true, "nonsense") || !strings.Contains(out.String(), "off, key, key delete, reset") {
+		t.Errorf("모르는 말에 안내가 없습니다:\n%s", out.String())
+	}
+	// /api key 는 목록 없이 바로 키를 묻는다
+	if s.agentSetup(liveEditor(t, &out, "sk-N\r"), newStyle(false), true, "key"); strings.Join(saved, ",") != "sk-N" {
+		t.Errorf("넣은 키 %v", saved)
+	}
+}
+
+// 목록에도 키 지우기와 초기화가 보인다. 넣은 것이 없으면 보이지 않는다.
+func TestAPISetupListsResetOnlyWhenSet(t *testing.T) {
+	var out bytes.Buffer
+	s := &Session{Out: &out, Explain: func(err error) string { return err.Error() },
+		Agent: &AgentSetup{
+			State:     func() AgentState { return AgentState{Kind: "claude", ClaudeOK: true} },
+			UseClaude: func() (string, error) { return "✓ Claude", nil },
+			DeleteKey: func() (string, error) { return "", nil },
+			Reset:     func() (string, error) { return "", nil },
+		}}
+	s.agentSetup(liveEditor(t, &out, "q"), newStyle(false), true)
+	if strings.Contains(out.String(), "API 설정 초기화") || strings.Contains(out.String(), "API 키 지우기") {
+		t.Errorf("지울 것이 없는데 보입니다:\n%s", out.String())
+	}
+	out.Reset()
+	if s.agentSetup(liveEditor(t, &out, ""), newStyle(false), true, "reset") || !strings.Contains(out.String(), "할 일이 없습니다") {
+		t.Errorf("화면:\n%s", out.String())
+	}
+}
