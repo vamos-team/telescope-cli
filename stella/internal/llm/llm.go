@@ -285,6 +285,9 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 				return Message{}, "", fmt.Errorf("모델 서버가 %s 모델을 모릅니다. 대화에서는 /model 로 서버의 목록에서 고르고, 대화 밖에서는 stella api <주소> <모델> 로 다시 정해 주세요. 서버의 말: %s", o.Model, msg)
 			case resp.StatusCode == 404:
 				return Message{}, "", errors.New("모델 서버에서 주소나 모델 이름을 찾지 못했습니다. stella api 로 확인해 주세요: " + msg)
+			case noCredit(resp.StatusCode, w.Error, msg):
+				// 잔액이나 지출 한도가 바닥난 것은 다시 보내도 풀리지 않는다
+				return Message{}, "", fmt.Errorf("모델 서버가 이 API 키로는 더 답하지 않습니다(%d). 키가 속한 조직이나 프로젝트의 잔액과 지출 한도를 확인하거나, 다른 키를 stella api key 로 넣어 주세요. 서버의 말: %s", resp.StatusCode, msg)
 			case resp.StatusCode == 429 || resp.StatusCode >= 500:
 				last = fmt.Errorf("모델 서버가 지금 답하지 못합니다(%d): %s", resp.StatusCode, msg)
 				continue
@@ -339,6 +342,34 @@ func modelMissing(status int, msg string) bool {
 }
 
 // serverMessage 는 서버의 오류 글을 짧게 돌려준다. 키 같은 값은 서버가 되돌려 주지 않는 한 들어 있지 않다.
+// noCredit 는 잔액이나 지출 한도가 바닥나 거절한 것인지 본다. OpenAI 는 이것도 429 로 보내지만
+// 잠깐 몰린 것(rate limit)과 달리 기다려도 풀리지 않는다. 오류의 code·type 을 먼저 보고, 없으면 글을 본다.
+func noCredit(status int, e json.RawMessage, msg string) bool {
+	if status != 429 && status != 402 {
+		return false
+	}
+	var obj struct {
+		Code any    `json:"code"`
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(e, &obj)
+	code, _ := obj.Code.(string)
+	for _, s := range []string{code, obj.Type} {
+		switch s {
+		case "insufficient_quota", "credit_balance_exhausted", "billing_hard_limit_reached",
+			"project_spend_limit_exceeded", "organization_spend_limit_exceeded":
+			return true
+		}
+	}
+	m := strings.ToLower(msg)
+	for _, w := range []string{"no credits", "exceeded your current quota", "insufficient_quota", "billing", "spend limit"} {
+		if strings.Contains(m, w) {
+			return true
+		}
+	}
+	return status == 402
+}
+
 func serverMessage(e json.RawMessage, raw []byte) string {
 	var obj struct {
 		Message string `json:"message"`
