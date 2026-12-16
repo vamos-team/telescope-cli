@@ -347,6 +347,25 @@ func TestNumberAtKeepsNegativeMark(t *testing.T) {
 	}
 }
 
+// CSV·TSV 는 칸으로 나눠 맞춘다. 앞 칸 숫자와 쉼표로 붙은 값(4.146,40 의 40)도 온전한 칸이면 받는다.
+func TestDelimitedCellAt(t *testing.T) {
+	line := `목업,2026-12-15,KT,공모 제199-2회,2026-07-10,4.146,40,입금 확인,"1,234",목업 자료`
+	if numberAt(line, "40") {
+		t.Fatal("numberAt 이 40 을 받으면 이 테스트의 전제가 바뀐 것입니다")
+	}
+	for text, want := range map[string]bool{"40": true, "4.146": true, "1,234": true, "234": false, "4": false, "146,40": false} {
+		if got := delimitedCellAt("장부.csv", line, text); got != want {
+			t.Errorf("delimitedCellAt(csv, %q) = %v, want %v", text, got, want)
+		}
+	}
+	if !delimitedCellAt("a/장부.TSV", "KT\t4.146\t40", "40") {
+		t.Error("TSV 칸 40 을 찾지 못했습니다")
+	}
+	if delimitedCellAt("메모.txt", line, "40") {
+		t.Error("CSV·TSV 가 아닌 파일은 칸으로 나누지 않아야 합니다")
+	}
+}
+
 // 회사 이름의 (주)와 이름 중간의 % 는 단위 표기가 아니다. 금액 행은 표의 단위를 따른다.
 func TestRowUnitOnlyAtNameEnd(t *testing.T) {
 	money := units["백만원"]

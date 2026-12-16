@@ -2,12 +2,14 @@ package calc
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -458,7 +460,7 @@ func (r *runner) load(ctx context.Context, name string, v VarSpec) ([]loaded, er
 			return nil, fmt.Errorf("값 %s 의 사내 자료 %s %d번째 줄을 읽지 못했습니다: %w", name, in.Path, in.Line, err)
 		}
 		text := strings.TrimSpace(in.Text)
-		if !numberAt(line, text) {
+		if !numberAt(line, text) && !delimitedCellAt(in.Path, line, text) {
 			return nil, fmt.Errorf("값 %s 의 숫자 %q 를 사내 자료 %s %d번째 줄에서 온전한 숫자로 찾지 못했습니다(지금 그 줄: %q). 계산을 정한 뒤 파일이 바뀌었거나 숫자의 일부만 적혔습니다. 그 줄의 숫자 전체(쉼표·괄호·빼기 표시 포함)로 다시 계산해야 합니다", name, in.Text, in.Path, in.Line, clip(strings.TrimSpace(line), 80))
 		}
 		n, pct, err := docNumber(text) // 괄호, △, − 로 적은 음수를 읽는다
@@ -1076,6 +1078,33 @@ func cellNumber(raw json.RawMessage) (float64, bool) {
 		return v, err == nil
 	}
 	return 0, false
+}
+
+// delimitedCellAt 은 CSV·TSV 파일의 한 줄을 칸으로 나눠, text 와 같은 칸이 있는지 본다.
+// CSV 는 칸을 쉼표로 나누므로 "4.146,40" 의 40 처럼 앞 칸 숫자와 쉼표로 붙은 값을 numberAt 은 천 단위 쉼표로 보고
+// 받지 않는다. 칸으로 나눠 보면 온전한 값이다. 따옴표로 감싼 "1,234" 같은 칸도 그대로 맞춘다.
+func delimitedCellAt(path, line, text string) bool {
+	var sep rune
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".csv":
+		sep = ','
+	case ".tsv":
+		sep = '\t'
+	default:
+		return false
+	}
+	rd := csv.NewReader(strings.NewReader(line))
+	rd.Comma, rd.LazyQuotes, rd.FieldsPerRecord = sep, true, -1
+	cells, err := rd.Read()
+	if err != nil {
+		return false
+	}
+	for _, c := range cells {
+		if strings.TrimSpace(c) == text {
+			return true
+		}
+	}
+	return false
 }
 
 // numberAt 은 text 가 line 안에 숫자 하나로 온전히 있는지 본다. 더 큰 숫자의 일부(예: "12,345" 의 "2,345",
