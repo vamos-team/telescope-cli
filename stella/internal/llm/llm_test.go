@@ -244,3 +244,38 @@ func TestRunExplainsUnknownModel(t *testing.T) {
 		t.Errorf("오류 = %v, 보낸 횟수 %d", err, tries)
 	}
 }
+
+func TestRunStopsOnNoCredit(t *testing.T) {
+	tries := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tries++
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"You have no credits remaining. Add credits to continue using the API.","type":"insufficient_quota","code":"credit_balance_exhausted"}}`))
+	}))
+	defer srv.Close()
+	_, err := Run(context.Background(), Options{Base: srv.URL + "/v1", Model: "gpt-6.2-sol", Prompt: "질문"})
+	if err == nil || !strings.Contains(err.Error(), "잔액과 지출 한도") || tries != 1 {
+		t.Errorf("오류 = %v, 보낸 횟수 %d", err, tries)
+	}
+}
+
+func TestNoCredit(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		msg    string
+		want   bool
+	}{
+		{429, `{"code":"credit_balance_exhausted"}`, "", true},
+		{429, `{"type":"insufficient_quota","code":null}`, "", true},
+		{429, `{}`, "You exceeded your current quota, please check your plan and billing details.", true},
+		{429, `{"code":"rate_limit_exceeded"}`, "Rate limit reached for requests", false},
+		{402, `{}`, "Payment required", true},
+		{500, `{"code":"credit_balance_exhausted"}`, "", false},
+	}
+	for _, c := range cases {
+		if got := noCredit(c.status, json.RawMessage(c.body), c.msg); got != c.want {
+			t.Errorf("noCredit(%d, %s, %q) = %v", c.status, c.body, c.msg, got)
+		}
+	}
+}
