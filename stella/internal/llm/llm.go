@@ -281,6 +281,8 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 			switch {
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
 				return Message{}, "", fmt.Errorf("모델 서버가 API 키를 받지 않았습니다(%d). stella api key 로 키를 다시 넣어 주세요. 서버의 말: %s", resp.StatusCode, msg)
+			case modelMissing(resp.StatusCode, msg):
+				return Message{}, "", fmt.Errorf("모델 서버가 %s 모델을 모릅니다. 대화에서는 /model 로 서버의 목록에서 고르고, 대화 밖에서는 stella api <주소> <모델> 로 다시 정해 주세요. 서버의 말: %s", o.Model, msg)
 			case resp.StatusCode == 404:
 				return Message{}, "", errors.New("모델 서버에서 주소나 모델 이름을 찾지 못했습니다. stella api 로 확인해 주세요: " + msg)
 			case resp.StatusCode == 429 || resp.StatusCode >= 500:
@@ -314,6 +316,26 @@ func call(ctx context.Context, o Options, msgs []Message, defs []map[string]any)
 		return out, w.Model, nil
 	}
 	return Message{}, "", last
+}
+
+// modelMissing 은 서버가 모델 이름을 몰라서 거절했는지다. 서버마다 404, 400, 422 로 다르게 답하고 문구도 달라서,
+// 오류 글에 "model" 과 "없다"는 문구가 함께 있을 때만 그렇게 본다. 이름만 보고 정하면
+// "이 모델은 도구를 받지 않는다"처럼 이름이 든 다른 거절까지 잘못 알리게 된다.
+// 추론 강도(reasoning_effort)를 거절한 글은 따로 다시 보내므로 여기서 빼낸다.
+func modelMissing(status int, msg string) bool {
+	if status != 400 && status != 404 && status != 422 {
+		return false
+	}
+	m := strings.ToLower(msg)
+	if !strings.Contains(m, "model") || strings.Contains(m, "reasoning_effort") {
+		return false
+	}
+	for _, w := range []string{"model_not_found", "not found", "does not exist", "invalid model", "unknown model", "no such model", "not a valid model"} {
+		if strings.Contains(m, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // serverMessage 는 서버의 오류 글을 짧게 돌려준다. 키 같은 값은 서버가 되돌려 주지 않는 한 들어 있지 않다.
@@ -377,7 +399,13 @@ func Probe(ctx context.Context, base, key, model string) (string, bool) {
 	return "모델 서버에는 연결했지만 " + model + " 라는 모델이 목록에 없습니다. /api 에서 이름을 확인해 주세요.", false
 }
 
-// Models 는 모델 서버가 주는 모델 이름 목록이다. 목록을 주지 않는 서버면 오류다.
+// Models 가 돌려주는 오류다. 부르는 쪽이 상황에 맞는 안내를 붙인다.
+var (
+	ErrKey    = errors.New("모델 서버가 API 키를 받지 않았습니다") // 401, 403
+	ErrNoList = errors.New("모델 서버가 모델 목록을 주지 않았습니다") // 목록을 주지 않는 서버
+)
+
+// Models 는 모델 서버가 주는 모델 이름 목록이다. 목록을 주지 않는 서버면 ErrNoList, 키를 받지 않으면 ErrKey 다.
 func Models(ctx context.Context, base, key string) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(base), "/")+"/models", nil)
 	if err != nil {
@@ -393,7 +421,7 @@ func Models(ctx context.Context, base, key string) ([]string, error) {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, errors.New("모델 서버가 API 키를 받지 않았습니다. /api 에서 키를 다시 넣어 주세요")
+		return nil, ErrKey
 	}
 	var list struct {
 		Data []struct {
@@ -401,7 +429,7 @@ func Models(ctx context.Context, base, key string) ([]string, error) {
 		} `json:"data"`
 	}
 	if resp.StatusCode >= 300 || json.Unmarshal(raw, &list) != nil || len(list.Data) == 0 {
-		return nil, errors.New("모델 서버가 모델 목록을 주지 않았습니다")
+		return nil, ErrNoList
 	}
 	out := make([]string, 0, len(list.Data))
 	for _, m := range list.Data {

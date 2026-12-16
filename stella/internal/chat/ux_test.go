@@ -272,7 +272,7 @@ func TestFirstHintAndBoxAfterNewPage(t *testing.T) {
 	if got := firstHint(in, true); got != "1–5 · / 명령" {
 		t.Errorf("%q", got)
 	}
-	if got := firstHint(Account{LoggedIn: true, Dir: "/자료"}, false); got != "1–2 · / 명령" {
+	if got := firstHint(Account{LoggedIn: true, Dir: t.TempDir()}, false); got != "1–2 · / 명령" {
 		t.Errorf("%q", got)
 	}
 	s := &Session{Canvas: func() (string, string) { return "7", "시험" }}

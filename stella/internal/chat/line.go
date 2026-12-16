@@ -259,7 +259,8 @@ func (e *lineEditor) menu(found []command, picking bool, sel, w, room int) []str
 	return out
 }
 
-func stty(args ...string) (string, error) {
+// stty 는 터미널 설정을 읽고 바꾼다. 시험에서는 바꿔 끼워 터미널 없이 글자 하나씩 받는 화면을 돌린다.
+var stty = func(args ...string) (string, error) {
 	c := exec.Command("stty", args...)
 	c.Stdin = os.Stdin
 	out, err := c.Output()
