@@ -860,6 +860,9 @@ func (s *Session) Run(live bool) error {
 		before := asked
 		asked = pushQuestion(asked, question)
 		id, err := s.turn(agent.WithQuestions(ctx, asked), st, line, resume, live)
+		// 사용자가 멈췄는지는 아래 cancel() 전에 본다. cancel() 뒤에는 ctx.Err() 가 늘 차 있어서,
+		// 모델 서버나 폴더의 오류까지 "멈췄습니다"로만 보이게 된다.
+		byUser := ctx.Err() != nil
 		close(stopped)
 		cancel()
 		if id != "" {
@@ -869,7 +872,7 @@ func (s *Session) Run(live bool) error {
 			asked = before
 		}
 		if err != nil {
-			if ctx.Err() != nil {
+			if byUser {
 				s.note(st, noteInfo, "멈췄습니다.")
 			} else {
 				s.note(st, noteErr, s.Explain(err))

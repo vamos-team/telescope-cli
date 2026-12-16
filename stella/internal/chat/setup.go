@@ -40,10 +40,19 @@ func choices(a Account, hasCanvas bool) []choice {
 		out = append(out, choice{"내 페이지에서 고르기", "/page"})
 	}
 	out = append(out, choice{"새 페이지 만들기", "/new"})
-	if a.Dir == "" {
+	if a.Dir == "" || dirGone(a.Dir) {
 		out = append(out, choice{"사내 자료 폴더 정하기", "/folder"})
 	}
 	return out
+}
+
+// dirGone 은 정해 둔 사내 자료 폴더를 지금 찾지 못하는지다(지워졌거나 외장 디스크가 빠짐). 그때 stella 는 사내 자료 없이 돈다.
+func dirGone(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	return err != nil || !st.IsDir()
 }
 
 // shortcut 은 첫 화면의 번호를 명령으로 바꾼다. 번호가 아니면 빈 글이다.

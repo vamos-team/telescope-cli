@@ -319,6 +319,7 @@ func TestLoginFolderAndNewPageInsideChat(t *testing.T) {
 
 func TestChoicesFollowState(t *testing.T) {
 	out, in := Account{}, Account{LoggedIn: true}
+	dir := t.TempDir()
 	for _, c := range []struct {
 		line   string
 		a      Account
@@ -328,7 +329,9 @@ func TestChoicesFollowState(t *testing.T) {
 		{"1", out, false, "/login"}, {"2", out, false, "/folder"}, {"3", out, false, ""},
 		{"1", in, false, "/page"}, {"2", in, false, "/new"}, {"3", in, false, "/folder"},
 		{"1", in, true, "/open"}, {"2", in, true, "/view"}, {"3", in, true, "/page"}, {"4", in, true, "/new"}, {"5", in, true, "/folder"},
-		{"3", Account{LoggedIn: true, Dir: "/자료"}, false, ""}, {"12", in, true, ""}, {"질문", in, true, ""},
+		{"3", Account{LoggedIn: true, Dir: dir}, false, ""}, {"12", in, true, ""}, {"질문", in, true, ""},
+		// 정해 둔 폴더가 없어졌으면 다시 정하기를 권한다
+		{"3", Account{LoggedIn: true, Dir: filepath.Join(dir, "없어진 폴더")}, false, "/folder"},
 	} {
 		if got := shortcut(c.line, c.a, c.canvas); got != c.want {
 			t.Errorf("shortcut(%q, 로그인 %v, 페이지 %v) = %q, 원하는 값 %q", c.line, c.a.LoggedIn, c.canvas, got, c.want)
@@ -556,5 +559,64 @@ func TestModelCommand(t *testing.T) {
 	}
 	if !strings.Contains(got, "지금: 시험-모델-1") || !strings.Contains(got, "/model <이름>") {
 		t.Errorf("목록 없이 알리는 글이 없습니다: %s", got)
+	}
+}
+
+// 답을 받다가 실패하면 그 이유를 그대로 보인다. "멈췄습니다"는 사용자가 멈췄을 때만 쓴다.
+func TestFailedAnswerShowsReason(t *testing.T) {
+	var out bytes.Buffer
+	s := &Session{
+		Version: "t", User: "가나", In: strings.NewReader("질문\nexit\n"), Out: &out,
+		Canvas: func() (string, string) { return "", "" },
+		Ask: func(context.Context, string, string, func(agent.Event)) (agent.Result, error) {
+			return agent.Result{}, errors.New("모델 서버가 gpt5 모델을 모릅니다")
+		},
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "모델 서버가 gpt5 모델을 모릅니다") || strings.Contains(got, "멈췄습니다") {
+		t.Errorf("실패한 이유가 보이지 않습니다:\n%s", got)
+	}
+}
+
+// /model 에 서버에 없는 이름을 넣으면 바꾸지 않고, 비슷한 이름을 알린다(터미널이 아니면 고르는 목록 없이 글로).
+func TestModelCommandUnknownName(t *testing.T) {
+	var out bytes.Buffer
+	var set []string
+	s := &Session{
+		Version: "t", User: "가나", Out: &out, In: strings.NewReader("/model gpt5\nexit\n"),
+		Canvas:  func() (string, string) { return "", "" },
+		Command: func(string, []string) (string, bool) { return "", false },
+		Explain: func(err error) string { return err.Error() },
+		Models:  func() ([]Page, string, string, error) { return nil, "gpt-5.2", "", nil },
+		SetModel: func(id string) (string, error) {
+			set = append(set, id)
+			return "", &UnknownModel{Name: id, Host: "host", Similar: []string{"gpt-5.2", "gpt-5.2-mini"}}
+		},
+	}
+	if err := s.Run(false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if len(set) != 1 || !strings.Contains(got, "host 에는 gpt5 모델이 없어 바꾸지 않았습니다. 비슷한 이름: gpt-5.2, gpt-5.2-mini") {
+		t.Errorf("바꾼 모델 %v, 화면 %s", set, got)
+	}
+}
+
+// 정해 둔 사내 자료 폴더가 없어졌으면 첫 화면에 그렇게 알리고 다시 정하기를 권한다.
+func TestHomeWarnsGoneFolder(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "없어진 폴더")
+	s := &Session{Version: "9.9", User: "가나", Dir: gone, Model: func() string { return "" }}
+	out := s.home(newStyle(false), Home{}, 100)
+	if !strings.Contains(out, "! 사내 자료 폴더를 찾지 못해 이번에는 읽지 않습니다") || !strings.Contains(out, "/folder") {
+		t.Errorf("없어진 폴더를 알리지 않습니다:\n%s", out)
+	}
+	s.Dir = t.TempDir()
+	if out := s.home(newStyle(false), Home{}, 100); strings.Contains(out, "찾지 못해") || !strings.Contains(out, "사내 자료: ") {
+		t.Errorf("있는 폴더인데 경고합니다:\n%s", out)
 	}
 }

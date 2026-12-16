@@ -73,7 +73,9 @@ func (s *Session) home(st style, h Home, w int) string {
 	acct := s.account()
 	if !acct.LoggedIn {
 		line("  %s○%s 로그인이 필요합니다  %s", st.warn, st.reset, d("· 사번과 비밀번호로 한 번 로그인하면 한동안 유지되고, 기한은 로그인한 뒤 여기에 보입니다"))
-		if acct.Dir != "" {
+		if dirGone(acct.Dir) {
+			line("  %s! 사내 자료 폴더를 찾지 못해 읽지 않습니다: %s%s", st.warn, short(acct.Dir), st.reset)
+		} else if acct.Dir != "" {
 			line("  %s", d("사내 자료: "+short(acct.Dir)))
 		}
 		line("")
@@ -116,7 +118,9 @@ func (s *Session) home(st style, h Home, w int) string {
 		}
 		line("  %s●%s %s 님  %s", st.ok, st.reset, acct.User, d(tail))
 	}
-	if acct.Dir != "" {
+	if dirGone(acct.Dir) {
+		line("  %s! 사내 자료 폴더를 찾지 못해 이번에는 읽지 않습니다: %s%s %s", st.warn, short(acct.Dir), st.reset, d("(/folder 로 다시 정합니다)"))
+	} else if acct.Dir != "" {
 		line("  %s", d("사내 자료: "+short(acct.Dir)+" (telescope 서버로는 보내지 않습니다. 읽은 내용은 에이전트 모델로 전달됩니다)"))
 	}
 	line("")

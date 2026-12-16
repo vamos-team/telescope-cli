@@ -44,7 +44,7 @@ import (
 	"stella/internal/web"
 )
 
-const version = "1.2.3"
+const version = "1.2.4"
 const defaultServer = "https://p3-1.skala-ai.com"
 
 func main() {
@@ -60,6 +60,8 @@ func main() {
 		err = runLogin()
 	case "logout":
 		err = runLogout()
+	case "uninstall":
+		err = runUninstall(args[1:])
 	case "status":
 		err = runStatus()
 	case "mcp":
@@ -132,11 +134,15 @@ telescope 페이지에 정리합니다.
   stella --model haiku "질문"   이번 한 번만 그 모델로 답합니다
   stella api                    에이전트를 OpenAI 호환 API 로 돌리는 설정을 봅니다
   stella api <주소> <모델>      그 주소와 모델로 돌립니다 (예: stella api https://host/v1 모델이름)
+                                모델 이름은 서버의 목록과 맞춰 봅니다. 목록에 나오지 않는 별칭이나
+                                배포 이름은 끝에 --force 를 붙입니다
   stella api key                API 키를 키체인에 넣습니다 (화면에 보이지 않습니다)
   stella api set 이름=값        요청에 더할 값을 정합니다 (예: temperature=1.0)
   stella api off                다시 Claude Code 로 돌립니다
   stella status                 로그인과 연결 상태를 봅니다
   stella logout                 로그아웃합니다
+  stella uninstall              이 컴퓨터에서 stella 를 지웁니다 (로그인 정보, 설정, 캐시, 프로그램.
+                                보고서와 Claude Code 에 남은 대화 기록은 따로 묻습니다)
                                 (대화 안에서도 /login, /folder 로 로그인과 폴더를 정할 수 있습니다)
   stella login --server <주소>  다른 telescope 서버에 로그인합니다
   stella tools                  에이전트가 쓸 수 있는 도구 목록을 봅니다
@@ -177,9 +183,9 @@ func tools(cfg *config.Config, agent bool) []tool.Tool {
 	out = append(out, telescope.Tools(c)...)
 	out = append(out, canvas.Tools(c, localPages(cfg), canvas.Pages{Current: current, Set: set, Agent: agent, Confirm: confirmWrite})...)
 	out = append(out, analyst.Tools(c)...)
-	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
-	out = append(out, local.Tools(cfg.InternalDir)...)
-	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.InternalDir), Page: func(ctx context.Context) (*report.Page, error) {
+	out = append(out, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.Internal())})...)
+	out = append(out, local.Tools(cfg.Internal())...)
+	out = append(out, report.Tools(c, report.Options{Dir: reportDir(cfg), Open: openFile, CalcInternal: canvas.InternalLine(cfg.Internal()), Page: func(ctx context.Context) (*report.Page, error) {
 		id, _ := current()
 		if id == "" {
 			return nil, nil
@@ -449,7 +455,9 @@ func runStatus() error {
 	} else {
 		fmt.Printf("로그인      %s%s\n", cfg.EmployeeNo, keepText(cfg))
 	}
-	if cfg.InternalDir != "" {
+	if cfg.InternalGone() {
+		fmt.Printf("사내 자료   %s (폴더를 찾지 못해 읽지 않습니다. 대화에서 /folder 로 다시 정해 주세요)\n", cfg.InternalDir)
+	} else if cfg.InternalDir != "" {
 		fmt.Printf("사내 자료   %s\n", cfg.InternalDir)
 	} else {
 		fmt.Println("사내 자료   정하지 않음")
@@ -475,28 +483,152 @@ func runStatus() error {
 }
 
 // useAPI 는 에이전트를 그 주소와 모델의 OpenAI 호환 API 로 돌리도록 정하고, 알릴 글을 돌려준다.
-func useAPI(base, model string) (string, error) {
+// key 는 모델 목록을 받을 때 쓸 키다. 비면 키 없이 받는다. 사용자가 이 서버에 쓰겠다고 한 키만 넘긴다
+// (앞서 쓰던 서버의 키를 새 주소로 먼저 보내지 않게).
+// force 면 서버 목록과 맞춰 보지 않고 넣은 이름 그대로 정한다(목록에 나오지 않는 별칭이나 배포 이름).
+// 목록에 맞는 이름이 없으면 *chat.UnknownModel 을 돌려주고 설정은 바꾸지 않는다.
+func useAPI(base, model, key string, force bool) (string, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return "", err
 	}
 	base, model = strings.TrimRight(strings.TrimSpace(base), "/"), strings.TrimSpace(model)
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", errors.New("주소는 https://host/v1 모양으로 넣어 주세요")
+	u, err := llm.CheckBase(base)
+	if err != nil {
+		return "", err
 	}
 	if model == "" {
 		return "", errors.New("모델 이름을 넣어 주세요")
+	}
+	note := keptNote
+	if !force {
+		var got string
+		got, note, err = checkModel(base, model, key)
+		var unknown *chat.UnknownModel
+		if errors.As(err, &unknown) {
+			unknown.Keep = func() (string, error) { return useAPI(base, model, key, true) }
+		}
+		if err != nil {
+			return "", err
+		}
+		model = got
 	}
 	cfg.Backend, cfg.APIBase, cfg.APIModel = "api", base, model
 	if err := cfg.Save(); err != nil {
 		return "", err
 	}
 	text := fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.\n  조회한 내용과 사내 자료에서 읽은 내용이 이 서버로 전송됩니다.", u.Host, model)
-	if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" {
-		text += "\n  ! http 주소라 질문과 자료가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요."
+	if note != "" {
+		text += "\n" + note
+	}
+	if llm.PlainHTTP(u) {
+		text += "\n! http 주소라 질문과 자료, API 키가 암호화되지 않고 전송됩니다. 사내망이 아니면 https 를 써 주세요."
 	}
 	return text, nil
+}
+
+// keptNote 는 서버 목록과 맞춰 보지 않고 넣은 이름 그대로 정했을 때 붙이는 말이다.
+const keptNote = "· 서버 목록과 맞춰 보지 않고 넣은 이름 그대로 정했습니다. 이름이 틀렸으면 질문할 때 알려 드립니다."
+
+// apiKey 는 키체인에 넣어 둔 API 키다. 없으면 빈 글이다(시험에서 바꿔 끼운다).
+var apiKey = func() string {
+	key, _ := keychain.Get(apiKeyName)
+	return key
+}
+
+// listCache 는 마지막으로 받은 모델 목록이다. 이 실행의 메모리에만 둔다.
+// /model 목록에서 고른 이름을 다시 맞춰 볼 때나, 비슷한 이름을 고른 뒤 다시 정할 때 서버를 또 기다리지 않게 한다.
+var listCache struct {
+	sync.Mutex
+	base, key string
+	at        time.Time
+	ids       []string
+}
+
+// modelList 는 모델 서버의 모델 목록이다. 같은 주소와 키로 2분 안에 받은 목록이 있으면 그것을 쓴다.
+func modelList(base, key string) ([]string, error) {
+	listCache.Lock()
+	if listCache.ids != nil && listCache.base == base && listCache.key == key && time.Since(listCache.at) < 2*time.Minute {
+		ids := listCache.ids
+		listCache.Unlock()
+		return ids, nil
+	}
+	listCache.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ids, err := llm.Models(ctx, base, key)
+	if err == nil {
+		listCache.Lock()
+		listCache.base, listCache.key, listCache.at, listCache.ids = base, key, time.Now(), ids
+		listCache.Unlock()
+	}
+	return ids, err
+}
+
+// checkModel 은 모델 이름을 서버의 모델 목록과 맞춘다. 쓸 이름과, 알릴 말(이름을 고쳤거나 확인하지 못했을 때)을 돌려준다.
+// 알릴 말은 줄 머리가 "! "(주의), "· "(참고), "  "(앞 줄에 덧붙임) 가운데 하나다.
+// 목록에 맞는 이름이 없으면 *chat.UnknownModel 오류를 돌려주고, 부르는 쪽은 설정을 바꾸지 않는다.
+// 목록을 받지 못하면(키가 없거나 맞지 않음, 목록을 주지 않는 서버, 연결 안 됨) 넣은 이름을 그대로 쓰고 그렇게 알린다.
+func checkModel(base, model, key string) (string, string, error) {
+	ids, err := modelList(base, key)
+	switch {
+	case errors.Is(err, llm.ErrKey) && key == "":
+		return model, "! API 키가 없어 모델 이름이 맞는지는 확인하지 못했습니다. 키를 넣으면 그때 확인합니다.", nil
+	case errors.Is(err, llm.ErrKey):
+		return model, "! 모델 서버가 API 키를 받지 않아 모델 이름이 맞는지는 확인하지 못했습니다. 이 서버의 키인지 확인해 주세요.", nil
+	case errors.Is(err, llm.ErrNoList):
+		return model, "· 이 서버는 모델 목록을 주지 않아 이름이 맞는지는 확인하지 못했습니다.", nil
+	case err != nil:
+		return model, "! " + err.Error() + ". 모델 이름이 맞는지도 확인하지 못했습니다.", nil
+	}
+	got, near := llm.Match(ids, model)
+	switch {
+	case got == model:
+		return got, "", nil
+	case got != "":
+		return got, fmt.Sprintf("  서버에 적힌 이름 %s 로 맞췄습니다(넣은 이름: %s).", got, model), nil
+	}
+	ids = append([]string{}, ids...)
+	sort.Strings(ids)
+	return "", "", &chat.UnknownModel{Name: model, Host: apiHost(base), Similar: chatModels(near), Known: chatModels(ids)}
+}
+
+// recheckModel 은 API 키를 새로 넣은 뒤, 정해 둔 모델 이름을 그 키로 서버 목록과 다시 맞춰 보고 알릴 글을 돌려준다.
+// 대소문자나 이음 기호만 다른 이름이면 서버에 적힌 이름으로 고쳐 저장한다. 목록에 없으면 바꾸지 않고 알리기만 한다.
+func recheckModel(cfg *config.Config, key string) string {
+	got, note, err := checkModel(cfg.APIBase, cfg.APIModel, key)
+	var unknown *chat.UnknownModel
+	switch {
+	case errors.As(err, &unknown):
+		text := fmt.Sprintf("! %s 에는 정해 둔 %s 모델이 없습니다.", unknown.Host, cfg.APIModel)
+		if n := unknown.Names(); n != "" {
+			text += " " + n
+		}
+		return text + "\n  stella api <주소> <모델> 로 다시 정해 주세요(목록에 없는 별칭이면 끝에 --force)."
+	case err != nil:
+		return "! " + err.Error()
+	case got != cfg.APIModel:
+		before := cfg.APIModel
+		cfg.APIModel = got
+		if err := cfg.Save(); err != nil {
+			return "! " + err.Error()
+		}
+		return fmt.Sprintf("✓ 모델 이름을 서버에 적힌 이름 %s 로 맞췄습니다(전에 넣은 이름: %s).", got, before)
+	case note != "":
+		return note
+	}
+	return fmt.Sprintf("✓ 모델 이름 %s 도 서버 목록에서 확인했습니다.", got)
+}
+
+// chatModels 는 이름만 봐도 대화에 쓰지 않는 모델(임베딩, 음성, 그림 등)을 뺀 목록이다.
+func chatModels(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if !notChatModel(id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // useClaude 는 에이전트를 Claude Code 로 돌리도록 정한다. API 설정과 키는 남겨 둔다.
@@ -611,6 +743,9 @@ func runAPI(args []string) error {
 			return err
 		}
 		fmt.Println("✓ API 키를 키체인에 넣었습니다. 설정 파일에는 적지 않습니다.")
+		if cfg.APIBase != "" && cfg.APIModel != "" {
+			fmt.Println(recheckModel(cfg, key))
+		}
 		return nil
 	case "set":
 		if len(args) < 2 {
@@ -644,16 +779,38 @@ func runAPI(args []string) error {
 		show()
 		return nil
 	}
-	if len(args) < 2 {
+	force := false
+	var rest []string
+	for _, a := range args {
+		if a == "--force" {
+			force = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) < 2 {
 		return errors.New("주소와 모델을 함께 넣어 주세요: stella api <주소> <모델>")
 	}
-	text, err := useAPI(args[0], args[1])
+	// 모델 목록은 앞서 같은 주소에 쓰던 키로만 받는다. 주소가 바뀌었으면 키 없이 받는다(그 키는 다른 서버의 것일 수 있다).
+	same := strings.TrimRight(strings.TrimSpace(rest[0]), "/") == strings.TrimRight(cfg.APIBase, "/")
+	key := ""
+	if same {
+		key = apiKey()
+	}
+	text, err := useAPI(rest[0], rest[1], key, force)
+	var unknown *chat.UnknownModel
+	if errors.As(err, &unknown) {
+		return fmt.Errorf("%s\n  서버 목록에 나오지 않는 이름(별칭, 배포 이름)을 그래도 쓰려면 끝에 --force 를 붙입니다", err)
+	}
 	if err != nil {
 		return err
 	}
 	fmt.Println(text)
-	if _, err := keychain.Get(apiKeyName); err != nil {
+	switch {
+	case apiKey() == "":
 		fmt.Println("  API 키가 아직 없습니다. stella api key 로 넣어 주세요.")
+	case !same && cfg.APIBase != "":
+		fmt.Println("  키체인의 API 키는 앞서 쓰던 서버의 것일 수 있습니다. 이 서버의 키가 따로 있으면 stella api key 로 넣어 주세요.")
 	}
 	return nil
 }
@@ -1040,6 +1197,9 @@ func runChat(o chatOpts) error {
 		if _, err := auth.TokenSource(cfg)(); err != nil {
 			return err
 		}
+		if cfg.InternalGone() { // 대화 화면은 첫 화면에서 알린다
+			fmt.Fprintf(os.Stderr, "! 사내 자료 폴더를 찾지 못해 이번에는 읽지 않습니다: %s\n  대화에서 /folder 로 다시 정해 주세요.\n", cfg.InternalDir)
+		}
 	}
 	// 대화 화면은 답하는 모델이 준비되지 않았어도 켠다. 그 안에서 /api 로 고르고 키를 넣을 수 있다.
 	// 질문 하나만 하고 끝내는 실행은 여기서 미리 확인한다.
@@ -1139,9 +1299,9 @@ func runChat(o chatOpts) error {
 		Ask: func(ctx context.Context, prompt, resume string, on func(agent.Event)) (agent.Result, error) {
 			// 작업 중인 페이지가 지워졌으면 이번 질문의 알림(stella hook prompt)이 "없습니다"가 되게 먼저 비운다
 			verify()
-			dir := cfg.InternalDir // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다
+			dir := cfg.Internal() // 대화 중에 /folder 로 바꿀 수 있으니 다시 읽는다. 폴더가 없어졌으면 사내 자료 없이 답한다
 			if c, err := config.Load(); err == nil {
-				dir = c.InternalDir
+				dir = c.Internal()
 			}
 			if c, err := config.Load(); err == nil && c.UseAPI() {
 				return talks.ask(ctx, c, prompt, resume, dialog, on)
@@ -1252,13 +1412,14 @@ func runChat(o chatOpts) error {
 				}, cur, "Claude Code 로 답합니다. 별칭이 가리키는 실제 모델은 Claude Code 가 정합니다", nil
 			}
 			title := fmt.Sprintf("%s 의 모델을 고릅니다 (지금: %s)", apiHost(c.APIBase), c.APIModel)
-			key, _ := keychain.Get(apiKeyName)
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			ids, err := llm.Models(ctx, c.APIBase, key)
+			ids, err := modelList(c.APIBase, apiKey())
+			if errors.Is(err, llm.ErrKey) {
+				err = fmt.Errorf("%w. /api 에서 키를 다시 넣어 주세요", err)
+			}
 			if err != nil {
 				return nil, c.APIModel, title, err
 			}
+			ids = append([]string{}, ids...)
 			sort.Strings(ids)
 			items := make([]chat.Page, 0, len(ids))
 			for _, id := range ids {
@@ -1280,11 +1441,30 @@ func runChat(o chatOpts) error {
 				if id == "" {
 					return "", errors.New("모델 이름을 넣어 주세요")
 				}
-				c.APIModel = id
-				if err := c.Save(); err != nil {
+				save := func(name, note string) (string, error) {
+					c, err := config.Load()
+					if err != nil {
+						return "", err
+					}
+					c.APIModel = name
+					if err := c.Save(); err != nil {
+						return "", err
+					}
+					text := fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.", apiHost(c.APIBase), name)
+					if note != "" {
+						text += "\n" + note
+					}
+					return text, nil
+				}
+				got, note, err := checkModel(c.APIBase, id, apiKey())
+				var unknown *chat.UnknownModel
+				if errors.As(err, &unknown) {
+					unknown.Keep = func() (string, error) { return save(id, keptNote) }
+				}
+				if err != nil {
 					return "", err
 				}
-				return fmt.Sprintf("✓ 이제 %s 의 %s 모델로 답합니다.", apiHost(c.APIBase), id), nil
+				return save(got, note)
 			}
 			once = "" // 대화 중에 바꾸면 --model 보다 새 선택이 이긴다
 			return chatWords(capture(func() error { return runModel([]string{id}) })), nil
@@ -1300,7 +1480,13 @@ func runChat(o chatOpts) error {
 				return st
 			},
 			UseClaude: useClaude,
-			UseAPI:    useAPI,
+			// 대화의 /api 는 키를 먼저 묻는다. 비워 두었으면(넣어 둔 키를 그대로 쓰기) 그 키로 목록을 받는다.
+			UseAPI: func(base, model, key string) (string, error) {
+				if key == "" {
+					key = apiKey()
+				}
+				return useAPI(base, model, key, false)
+			},
 			SetKey: func(key string) (string, error) {
 				if err := keychain.Set(apiKeyName, key); err != nil {
 					return "", err
@@ -1828,7 +2014,7 @@ func runClaude() error {
 	if err != nil {
 		return err
 	}
-	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.InternalDir})
+	cmd, cleanup, err := agent.Command(agent.Options{Self: self, InternalDir: cfg.Internal()})
 	if err != nil {
 		return err
 	}
@@ -1911,6 +2097,7 @@ func markName(m map[string]any) string {
 
 // toolRunner 는 이름으로 조회 도구를 불러 결과를 JSON 모양 그대로 돌려준다. 페이지 화면이 쓴다.
 func toolRunner(c *api.Client, cfg *config.Config) func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+	// 페이지 화면은 정해 둔 폴더를 그대로 넘긴다. 폴더가 없어졌으면 카드마다 "폴더가 있는지 확인해 주세요"로 알리게 된다.
 	lookup := append(telescope.Tools(c), local.Tools(cfg.InternalDir)...)
 	lookup = append(lookup, calc.Tools(c, calc.Options{Internal: canvas.InternalLine(cfg.InternalDir)})...)
 	return func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
@@ -1956,7 +2143,7 @@ func startLocalPage(id string, user *canvas.User, run func(ctx context.Context, 
 		if err != nil {
 			return ""
 		}
-		return cfg.InternalDir
+		return cfg.InternalDir // 없어진 폴더도 그대로 넘겨, 카드에 "정해져 있지 않다"가 아니라 "찾지 못했다"가 보이게 한다
 	}
 	s, err := web.Start(web.Options{ID: id, Page: user, Tool: run, ReadFile: local.ReadText, Dir: dir, Explain: auth.Explain, Chart: chart, Calc: calcRun})
 	if err != nil {
