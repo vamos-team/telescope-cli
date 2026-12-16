@@ -198,6 +198,14 @@ go build -o bin/stella ./cmd/stella
 
 소스에서 빌드했다면 만든 `bin/stella`를 PATH에 있는 폴더로 옮기거나 링크합니다.
 
+### 지우기
+
+```bash
+stella uninstall
+```
+
+키체인의 로그인 정보와 API 키, 설정과 내 컴퓨터 페이지(휴지통 포함), 캐시를 지웁니다. Homebrew로 설치했으면 프로그램(`brew uninstall telescope-cli`)까지 지웁니다. 보고서와 Claude Code에 남은 stella 대화 기록은 따로 묻습니다. telescope 서버의 페이지와 공유는 남으니, 지우려면 먼저 `stella page delete`로 지웁니다. `brew uninstall`만 하면 이 자료들이 컴퓨터에 남습니다.
+
 ### 처음 켜기
 
 ```bash
@@ -227,6 +235,7 @@ stella           # 대화 시작
 | `stella share` / `share add 홍길동 [view]` / `share remove 홍길동` | 함께 쓰는 사람 보기, 초대(기본 편집 권한), 빼기 |
 | `stella model [opus\|sonnet\|haiku\|default]` | 에이전트 모델 보기와 정하기(`default`는 Claude Code 기본값) |
 | `stella tools` | 에이전트가 쓸 수 있는 도구 목록 |
+| `stella uninstall [--yes]` | 이 컴퓨터에서 stella를 지웁니다(키체인, 설정, 캐시, Homebrew로 설치한 프로그램). 보고서와 대화 기록은 따로 묻고, 지우기 전에 "지우기"를 그대로 입력받습니다. 터미널이 아니면 `--yes`가 있어야 하고, 그때는 모두 지웁니다 |
 
 ### 대화 화면 명령
 

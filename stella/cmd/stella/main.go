@@ -60,6 +60,8 @@ func main() {
 		err = runLogin()
 	case "logout":
 		err = runLogout()
+	case "uninstall":
+		err = runUninstall(args[1:])
 	case "status":
 		err = runStatus()
 	case "mcp":
@@ -139,6 +141,8 @@ telescope 페이지에 정리합니다.
   stella api off                다시 Claude Code 로 돌립니다
   stella status                 로그인과 연결 상태를 봅니다
   stella logout                 로그아웃합니다
+  stella uninstall              이 컴퓨터에서 stella 를 지웁니다 (로그인 정보, 설정, 캐시, 프로그램.
+                                보고서와 Claude Code 에 남은 대화 기록은 따로 묻습니다)
                                 (대화 안에서도 /login, /folder 로 로그인과 폴더를 정할 수 있습니다)
   stella login --server <주소>  다른 telescope 서버에 로그인합니다
   stella tools                  에이전트가 쓸 수 있는 도구 목록을 봅니다
