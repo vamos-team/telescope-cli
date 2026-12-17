@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 
 	"stella/internal/api"
 	"stella/internal/picked"
+	"stella/internal/report"
 )
 
 // Ref 는 답에 붙은 근거 하나다. Table 이 있으면 공시 표의 칸(Row 는 행 번호 r, Col 은 값 열의 순서), 없으면 문서의 대목이다.
@@ -178,12 +180,31 @@ func Describe(ctx context.Context, c *api.Client, refs []Ref) []Proof {
 		}
 		val := "값 없음"
 		if r.Col < len(x.Values) && x.Values[r.Col] != nil {
-			val = amount(*x.Values[r.Col], t.Unit)
+			val = cellAmount(*x.Values[r.Col], t.Unit, label)
 		}
 		out[i] = Proof{Text: fmt.Sprintf("%s · %s · %s %s", name, label, col, val), OK: true}
 	}
 	return out
 }
+
+// cellAmount 는 표의 한 칸을 적는다. 금액 표 안에서 단위를 바꾸면 안 되는 행(규칙은 보고서 쪽과 같다)은
+// 억원으로 바꾸지 않고, 그 가운데 주당 금액만 표의 단위를 붙인다. 비율과 주식 수에는 금액 단위를 붙이지 않는다
+// (이자율 0.02 가 "0.02원"으로 보이지 않게).
+func cellAmount(v float64, unit, label string) string {
+	if !report.KeepUnit(label) {
+		return amount(v, unit)
+	}
+	if !perShareRe.MatchString(label) {
+		unit = ""
+	}
+	dec := 0
+	if v != math.Trunc(v) {
+		dec = 2
+	}
+	return strings.TrimSpace(group(v, dec) + unit)
+}
+
+var perShareRe = regexp.MustCompile(`(?i)주당|\b(EPS|BPS|DPS)\b`)
 
 // amount 는 공시 표의 값을 읽기 좋게 적는다. 원, 천원, 백만원 단위의 큰 금액은 억원으로 바꾸고 원래 값도 알 수 있게 단위를 밝힌다.
 func amount(v float64, unit string) string {
