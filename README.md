@@ -328,10 +328,12 @@ stella 는 **SK AX SKALA 4기 판교캠퍼스 팀 VAMOS**가 만들었습니다.
 | PM | 김준영 |
 | Backend | 윤혜정 |
 | AI / Infra | 주윤겸 |
-| AI | 안중범 |
+| AI / Data | 안중범 |
 | Full Stack Helper | 성민기 |
 | AI | 임진섭 |
 
 터미널에서 `stella about`, 대화 화면에서 `/about` 으로도 볼 수 있습니다.
 
 > 🏆 **2026.12.17 최우수상 수상** 🏆
+
+GitHub: [김준영](https://github.com/zzumuchi) · [윤혜정](https://github.com/hjyoon99) · [주윤겸](https://github.com/yuni-ju) · [안중범](https://github.com/yongmaengee) · [성민기](https://github.com/wannagola) · [임진섭](https://github.com/ljs65626)
