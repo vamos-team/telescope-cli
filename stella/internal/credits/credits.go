@@ -24,7 +24,7 @@ type Member struct{ Role, Name string }
 var Members = []Member{
 	{"PM", "김준영"},
 	{"Backend", "윤혜정"},
-	{"Infra", "주윤겸"},
+	{"AI / Infra", "주윤겸"},
 	{"AI", "안중범"},
 	{"Full Stack Helper", "성민기"},
 	{"AI", "임진섭"},

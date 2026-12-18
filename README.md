@@ -329,7 +329,7 @@ stella 는 **SK AX SKALA 4기 판교캠퍼스 팀 VAMOS**가 만들었습니다.
 |---|---|
 | PM | 김준영 |
 | Backend | 윤혜정 |
-| Infra | 주윤겸 |
+| AI / Infra | 주윤겸 |
 | AI | 안중범 |
 | Full Stack Helper | 성민기 |
 | AI | 임진섭 |
