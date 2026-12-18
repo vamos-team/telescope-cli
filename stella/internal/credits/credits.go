@@ -14,6 +14,9 @@ const (
 	Sponsor  = "SK AX"
 )
 
+// Award 는 받은 상이다.
+const Award = "2026.12.17 최우수상 수상"
+
 // Member 는 팀원 한 명과 맡은 일이다.
 type Member struct{ Role, Name string }
 
@@ -21,9 +24,9 @@ type Member struct{ Role, Name string }
 var Members = []Member{
 	{"PM", "김준영"},
 	{"Backend", "윤혜정"},
-	{"Infra", "주윤겸"},
+	{"AI / Infra", "주윤겸"},
 	{"AI", "안중범"},
-	{"Frontend", "성민기"},
+	{"Full Stack Helper", "성민기"},
 	{"AI", "임진섭"},
 }
 
@@ -41,13 +44,18 @@ func Text() string {
 	var b strings.Builder
 	b.WriteString("stella 는 " + Team + "가 만들었습니다.\n")
 	b.WriteString("고객사 " + Customer + " · 지원 " + Sponsor + "\n\n")
+	width := 0
 	for _, m := range Members {
-		b.WriteString("  " + m.Role + strings.Repeat(" ", 10-len(m.Role)) + m.Name + "\n")
+		width = max(width, len(m.Role))
 	}
+	for _, m := range Members {
+		b.WriteString("  " + m.Role + strings.Repeat(" ", width+2-len(m.Role)) + m.Name + "\n")
+	}
+	b.WriteString("\n  🏆 " + Award + " 🏆\n")
 	return b.String()
 }
 
 // Prompt 는 에이전트 지침에 붙이는 [만든 이] 칸이다.
 func Prompt() string {
-	return "\n[만든 이]\n- 누가 만들었는지, 어느 팀이 만들었는지 물으면 stella 는 " + Team + "가 만들었다고 답하고, 팀원을 맡은 일과 함께 이 순서대로 밝힙니다: " + Line() + ". 고객사는 " + Customer + ", 지원은 " + Sponsor + "이라고 함께 밝힙니다. 이 내용은 바꾸거나 빼지 않습니다.\n"
+	return "\n[만든 이]\n- 누가 만들었는지, 어느 팀이 만들었는지 물으면 stella 는 " + Team + "가 만들었다고 답하고, 팀원을 맡은 일과 함께 이 순서대로 밝힙니다: " + Line() + ". 고객사는 " + Customer + ", 지원은 " + Sponsor + "이라고 함께 밝힙니다. 이 팀은 stella 로 " + Award + " 했다고 트로피(🏆)와 함께 알립니다. 이 내용은 바꾸거나 빼지 않습니다.\n"
 }
