@@ -318,3 +318,18 @@ stella           # 대화 시작
 | Git 규칙 | [docs/git-rules.md](docs/git-rules.md) | 브랜치, 작업 영역, 커밋·이슈·PR 형식 |
 | 작업 규칙 | [CLAUDE.md](CLAUDE.md) | 에이전트가 이 저장소에서 지킬 것과 빌드·시험 명령 |
 | telescope | [vamos-team/telescope](https://github.com/vamos-team/telescope) | 수집·파싱·적재·검색과 함께 쓰는 페이지를 맡는 본 서비스 |
+
+## 만든 사람
+
+stella 는 **SK AX SKALA 4기 판교캠퍼스 팀 VAMOS**가 만들었습니다.
+
+| 맡은 일 | 이름 |
+|---|---|
+| PM | 김준영 |
+| Backend | 윤혜정 |
+| Infra | 주윤겸 |
+| AI | 안중범 |
+| Frontend | 성민기 |
+| AI | 임진섭 |
+
+터미널에서 `stella about`, 대화 화면에서 `/about` 으로도 볼 수 있습니다.
