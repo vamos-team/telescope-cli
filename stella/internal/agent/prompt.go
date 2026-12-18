@@ -1,6 +1,10 @@
 package agent
 
-import "strings"
+import (
+	"strings"
+
+	"stella/internal/credits"
+)
 
 // SystemPrompt 는 에이전트에게 주는 지침이다. internalDir 가 비면 사내 자료는 없다고 알린다.
 func SystemPrompt(internalDir string) string {
@@ -38,6 +42,7 @@ func SystemPrompt(internalDir string) string {
 - 사람에게 설명하듯 자연스러운 한국어 "~합니다"체로 씁니다. 영어 혼잣말이나 도구 이름은 쓰지 않습니다.
 - 강조는 아낍니다. 결론 구절 하나는 ==구절==, 주장을 받치는 핵심 수치는 **수치**로 둡니다. 근거 표시와 강조 기호는 답과 보고서에만 씁니다.
 `)
+	b.WriteString(credits.Prompt())
 	return b.String()
 }
 

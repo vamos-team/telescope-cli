@@ -34,6 +34,7 @@ import (
 	"stella/internal/chat"
 	"stella/internal/config"
 	"stella/internal/confirm"
+	"stella/internal/credits"
 	"stella/internal/keychain"
 	"stella/internal/llm"
 	"stella/internal/local"
@@ -87,6 +88,8 @@ func main() {
 		runHook(args[1:])
 	case "claude":
 		err = runClaude()
+	case "about", "credits", "만든이":
+		fmt.Print(credits.Text())
 	case "version", "--version", "-v":
 		fmt.Println("stella (telescope-cli) " + version)
 	case "help", "--help", "-h":
@@ -152,8 +155,11 @@ telescope 페이지에 정리합니다.
                                 (대화 안에서도 /login, /folder 로 로그인과 폴더를 정할 수 있습니다)
   stella login --server <주소>  다른 telescope 서버에 로그인합니다
   stella tools                  에이전트가 쓸 수 있는 도구 목록을 봅니다
+  stella about                  stella 를 만든 팀을 봅니다
 
 대화 안에서는 / 를 치면 쓸 수 있는 명령이 뜹니다.
+
+만든 팀: ` + credits.Team + `
 `)
 }
 
