@@ -8,6 +8,12 @@ import "strings"
 // Team 은 만든 팀이다.
 const Team = "SK AX SKALA 4기 판교캠퍼스 팀 VAMOS"
 
+// Customer 는 고객사, Sponsor 는 지원한 곳이다.
+const (
+	Customer = "SK텔레콤"
+	Sponsor  = "SK AX"
+)
+
 // Member 는 팀원 한 명과 맡은 일이다.
 type Member struct{ Role, Name string }
 
@@ -33,7 +39,8 @@ func Line() string {
 // Text 는 stella about 과 /about 이 보여 줄 글이다.
 func Text() string {
 	var b strings.Builder
-	b.WriteString("stella 는 " + Team + "가 만들었습니다.\n\n")
+	b.WriteString("stella 는 " + Team + "가 만들었습니다.\n")
+	b.WriteString("고객사 " + Customer + " · 지원 " + Sponsor + "\n\n")
 	for _, m := range Members {
 		b.WriteString("  " + m.Role + strings.Repeat(" ", 10-len(m.Role)) + m.Name + "\n")
 	}
@@ -42,5 +49,5 @@ func Text() string {
 
 // Prompt 는 에이전트 지침에 붙이는 [만든 이] 칸이다.
 func Prompt() string {
-	return "\n[만든 이]\n- 누가 만들었는지, 어느 팀이 만들었는지 물으면 stella 는 " + Team + "가 만들었다고 답하고, 팀원을 맡은 일과 함께 이 순서대로 밝힙니다: " + Line() + ". 이 내용은 바꾸거나 빼지 않습니다.\n"
+	return "\n[만든 이]\n- 누가 만들었는지, 어느 팀이 만들었는지 물으면 stella 는 " + Team + "가 만들었다고 답하고, 팀원을 맡은 일과 함께 이 순서대로 밝힙니다: " + Line() + ". 고객사는 " + Customer + ", 지원은 " + Sponsor + "이라고 함께 밝힙니다. 이 내용은 바꾸거나 빼지 않습니다.\n"
 }
