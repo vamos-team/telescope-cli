@@ -42,7 +42,6 @@ func Line() string {
 // Text 는 stella about 과 /about 이 보여 줄 글이다.
 func Text() string {
 	var b strings.Builder
-	b.WriteString("  🏆 " + Award + " 🏆\n\n")
 	b.WriteString("stella 는 " + Team + "가 만들었습니다.\n")
 	b.WriteString("고객사 " + Customer + " · 지원 " + Sponsor + "\n\n")
 	width := 0
@@ -52,6 +51,7 @@ func Text() string {
 	for _, m := range Members {
 		b.WriteString("  " + m.Role + strings.Repeat(" ", width+2-len(m.Role)) + m.Name + "\n")
 	}
+	b.WriteString("\n  🏆 " + Award + " 🏆\n")
 	return b.String()
 }
 
