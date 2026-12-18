@@ -321,7 +321,7 @@ stella           # 대화 시작
 
 ## 만든 사람
 
-stella 는 **SK AX SKALA 4기 판교캠퍼스 팀 VAMOS**가 만들었습니다.
+stella 는 **SK AX SKALA 4기 판교캠퍼스 팀 VAMOS**가 만들었습니다. 고객사는 **SK텔레콤**, 지원은 **SK AX** 입니다.
 
 | 맡은 일 | 이름 |
 |---|---|
