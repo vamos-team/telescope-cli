@@ -201,6 +201,9 @@ func TestCommandInteractiveNoDir(t *testing.T) {
 
 func TestSystemPrompt(t *testing.T) {
 	with := SystemPrompt("/data/inhouse")
+	if !strings.Contains(with, "[만든 이]") || !strings.Contains(with, "팀 VAMOS") || !strings.Contains(SystemPrompt(""), "팀 VAMOS") {
+		t.Fatal("지침에 만든 이가 없습니다")
+	}
 	for _, w := range []string{"/data/inhouse", "밖의 파일", "telescope", "canvas_changes", "open_canvas", "지어내지", "찾지 못했다고", "합니다"} {
 		if !strings.Contains(with, w) {
 			t.Fatalf("지침에 %q 가 없다", w)

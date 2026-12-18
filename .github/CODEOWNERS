@@ -1,0 +1,5 @@
+# 팀 정보(만든 사람)는 담당자의 승인 없이 바꾸지 않습니다.
+# 브랜치 보호에서 "Require review from Code Owners"를 켜야 머지를 막습니다.
+/stella/internal/credits/ @yongmaengee
+/README.md @yongmaengee
+/.github/CODEOWNERS @yongmaengee

@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"stella/internal/agent"
+	"stella/internal/credits"
 	"stella/internal/view"
 
 	"stella/internal/prose"
@@ -424,6 +425,7 @@ const help = `  궁금한 것을 평소 말하듯 쓰면 됩니다. 예:
     /status         로그인, 연결, 폴더 상태를 봅니다
     /logout         로그아웃하고 끝냅니다
     /exit           끝냅니다 (exit 만 쳐도 됩니다)
+    /about          stella 를 만든 팀을 봅니다
 
   페이지 화면(/view)에서는 ↑↓ 로 카드를 고르고, / 로 표와 문서를 찾아 올리고,
   a 로 고른 카드에 대해 질문하고, t 로 표 전체에서 고른 행을 보고, d 로 지우고,
@@ -677,6 +679,9 @@ func (s *Session) Run(live bool) error {
 		case "exit", "quit", "/exit", "/quit", "/q", "종료", "끝":
 			fmt.Fprintf(s.Out, "  %s다음에 또 만나요.%s\n", st.dim, st.reset)
 			return nil
+		case "/about", "/만든이":
+			fmt.Fprintln(s.Out, indent(strings.TrimRight(credits.Text(), "\n"), "  "))
+			continue
 		case "/help", "/?", "?":
 			fmt.Fprintln(s.Out, help)
 			fmt.Fprintln(s.Out)
