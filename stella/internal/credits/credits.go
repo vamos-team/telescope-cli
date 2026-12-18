@@ -17,17 +17,17 @@ const (
 // Award 는 받은 상이다.
 const Award = "2026.12.17 최우수상 수상"
 
-// Member 는 팀원 한 명과 맡은 일이다.
-type Member struct{ Role, Name string }
+// Member 는 팀원 한 명과 맡은 일, 깃허브 계정이다.
+type Member struct{ Role, Name, GitHub string }
 
 // Members 는 팀원이다. 순서는 팀이 정한 그대로다.
 var Members = []Member{
-	{"PM", "김준영"},
-	{"Backend", "윤혜정"},
-	{"AI / Infra", "주윤겸"},
-	{"AI", "안중범"},
-	{"Full Stack Helper", "성민기"},
-	{"AI", "임진섭"},
+	{"PM", "김준영", "zzumuchi"},
+	{"Backend", "윤혜정", "hjyoon99"},
+	{"AI / Infra", "주윤겸", "yuni-ju"},
+	{"AI / Data", "안중범", "yongmaengee"},
+	{"Full Stack Helper", "성민기", "wannagola"},
+	{"AI", "임진섭", "ljs65626"},
 }
 
 // Line 은 팀원을 한 줄로 적는다. 예: "PM 김준영 · Backend 윤혜정 · …"
@@ -51,7 +51,10 @@ func Text() string {
 	for _, m := range Members {
 		b.WriteString("  " + m.Role + strings.Repeat(" ", width+2-len(m.Role)) + m.Name + "\n")
 	}
-	b.WriteString("\n  🏆 " + Award + " 🏆\n")
+	b.WriteString("\n  🏆 " + Award + " 🏆\n\n")
+	for _, m := range Members {
+		b.WriteString("  " + m.Name + "  https://github.com/" + m.GitHub + "\n")
+	}
 	return b.String()
 }
 
