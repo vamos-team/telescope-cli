@@ -159,7 +159,7 @@ telescope 페이지에 정리합니다.
 
 대화 안에서는 / 를 치면 쓸 수 있는 명령이 뜹니다.
 
-만든 팀: ` + credits.Team + ` · 고객사 ` + credits.Customer + ` · 지원 ` + credits.Sponsor + `
+🏆 ` + credits.Award + ` · 만든 팀: ` + credits.Team + ` · 고객사 ` + credits.Customer + ` · 지원 ` + credits.Sponsor + `
 `)
 }
 
